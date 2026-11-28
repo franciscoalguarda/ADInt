@@ -24,6 +24,7 @@ if path.exists(DATABASE_FILE):
 
 engine = create_engine(os.environ.get("USER_DATABASE_URL", 'sqlite:///%s'%(DATABASE_FILE)), echo=False)
 
+# Force foreign key constraints verification in SQLite
 @event.listens_for(engine, "connect")
 def enable_foreign_keys(connection, _):
     connection.execute("PRAGMA foreign_keys=ON")
@@ -85,7 +86,7 @@ def validate_user_id(value):
     except (TypeError, ValueError) as error:
         raise ValueError("invalid_id") from error
 
-    # Validação que é um inteiro positivo, único e não superior ao valor máximo de 64 bits (2^63 - 1)
+    # Require a positive identifier within the signed 64-bit range.
     if user_id <= 0 or user_id > 2**63 - 1:
         raise ValueError("invalid_id_range")
 

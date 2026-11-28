@@ -78,13 +78,13 @@ Exemplo:
 
 ```csv
 id,name,password,role
-1001,Ana Silva,testeAna123,Student
-2001,João Pereira,testeJoao123,Professor|Exam invigilator
-3001,"Costa, Maria",testeMaria123,Exam invigilator
-4001,Pedro Santos,testePedro123,Administrator
+1001,Ana Silva,exemploAna123,Student
+2001,João Pereira,exemploJoao123,Professor|Exam invigilator
+3001,"Costa, Maria",exemploMaria123,Exam invigilator
+4001,Pedro Santos,exemploPedro123,Administrator
 ```
 
-Para testar:
+Para importar:
 
 1. Guarda o exemplo num ficheiro `.csv` com codificação UTF-8.
 2. Abre a página **Bulk Add Users**.
@@ -170,5 +170,5 @@ na base de dados, incluindo o rollback de toda a importação CSV.
 - [templates/](templates/): páginas HTML e estrutura comum da aplicação.
 - [requirements.txt](requirements.txt): dependências Python do serviço.
 - [test_su_app.py](test_su_app.py): testes automatizados do serviço.
-- [test_users.csv](test_users.csv): exemplo de importação com cinco utilizadores,
+- [example_users.csv](example_users.csv): exemplo de importação com cinco utilizadores,
   incluindo um utilizador com vários papéis.

@@ -72,6 +72,10 @@ sem distinguir maiúsculas de minúsculas e devem ser únicos. Cada identificado
 é um inteiro positivo até `9223372036854775807`. Colunas adicionais são aceites
 quando declaradas no cabeçalho.
 
+Para experimentar duas importações no mesmo exame, usar primeiro
+[example_students.csv](example_students.csv) e depois
+[example_students_extra.csv](example_students_extra.csv).
+
 A importação ignora IDs repetidos no ficheiro e alunos já inscritos nesse exame,
 guardando apenas as novas inscrições. Um aluno inscrito noutro exame continua
 a poder ser inscrito no exame selecionado. Dados inválidos continuam a anular
