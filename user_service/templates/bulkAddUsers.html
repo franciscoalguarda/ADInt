@@ -5,8 +5,8 @@
 {% block content %}
     <h2>Bulk add users</h2>
 
-    <p>Upload a UTF-8 CSV file with the columns <code>id</code>, <code>name</code>, <code>password</code> and <code>role</code>.</p>
-    <p>Existing users are skipped when their name, password and roles match. If any of these differ, the entire CSV is rejected and existing users remain unchanged.</p>
+    <p>Upload a UTF-8 CSV file with <code>id</code>, <code>name</code>, <code>password</code>, <code>role</code> and an optional <code>courses</code> column.</p>
+    <p>Existing users are skipped when their name, password, roles and supplied courses match. A conflict rejects the entire CSV.</p>
     <p>Every occurrence of an existing ID is checked for conflicts. For new IDs repeated in the same CSV, only the first occurrence is considered.</p>
 
     <form method="post"
@@ -25,12 +25,12 @@
     </form>
 
     <h3>CSV format</h3>
-    <p>For multiple roles, separate them with <code>|</code> in the role column.</p>
+    <p>Separate multiple roles or course names with <code>|</code>.</p>
 
-    <pre><code>id,name,password,role
-1001,Ana Silva,temporary123,Student
-2001,Joao Pereira,temporary456,Professor|Exam invigilator
-3001,Maria Costa,temporary789,Exam invigilator
-4001,Pedro Santos,temporary012,Administrator</code></pre>
+    <pre><code>id,name,password,role,courses
+1001,Ana Silva,temporary123,Student,Matemática A|Física e Química A
+2001,Joao Pereira,temporary456,Professor|Exam invigilator,Matemática A
+3001,Maria Costa,temporary789,Exam invigilator,
+4001,Pedro Santos,temporary012,Administrator,</code></pre>
 
 {% endblock %}

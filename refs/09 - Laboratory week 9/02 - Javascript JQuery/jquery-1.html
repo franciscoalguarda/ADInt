@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.3.1/dist/jquery.min.js">
+    </script>
+  <link rel="stylesheet" type="text/css" 
+       href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.css">
+    <script 
+      src="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.js">
+    </script>
+
+    <script>
+        $(document).ready(function(){
+            // Initial state: text and Hide are visible; Show is hidden.
+            $("#buttonShow").hide();
+
+            // Part 1: hide the text and switch the visible button.
+            $("#buttonHide").on("click", function(){
+                $("#textToHide").hide();
+                $("#buttonShow").show();
+                $("#buttonHide").hide();
+                $("#mouseNotification").text("");
+            });
+
+            // Part 2: show the text and restore the Hide button.
+            $("#buttonShow").on("click", function(){
+                $("#textToHide").show();
+                $("#buttonHide").show();
+                $("#buttonShow").hide();
+            });
+
+            // Part 3: show a notification while the mouse is over the text.
+            $("#textToHide").on("mouseenter", function(){
+                $("#mouseNotification").text("INSIDE");
+            });
+
+            $("#textToHide").on("mouseleave", function(){
+                $("#mouseNotification").text("");
+            });
+        });
+
+    </script>
+  </head>
+  <body>
+    <button class="ui button" id ="buttonShow">Show</button> <button class="ui button" id ="buttonHide">Hide</button> <br><br>
+
+    <div id="textToHide">
+        this text will dissapear or appear
+    </div>
+    <div id="mouseNotification" aria-live="polite"></div>
+  </body>
+</html>

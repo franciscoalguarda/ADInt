@@ -1,0 +1,25 @@
+<div>
+
+
+  <div class="ui menu">
+    <a href="/" class="item"> Home</a>
+    <a href="/listFiles" class="item"> ListFiles</a>
+    <a href="/json/listFiles" class="item"> ListFiles jSON</a>
+    <a href="/newTextFile" class="item"> New File</a>
+    <a href="/uploadFile" class="item"> Upload File</a>
+
+    <div class="right menu">
+
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('user_info') }}" class="item">
+          <i class="icon user"></i>
+          User info
+        </a>
+        <a href="{{ url_for('logout') }}" class="ui button">Logout</a>
+      {% else %}
+        <a href="{{ url_for('login') }}" class="ui button">Login</a>
+      {% endif %}
+    </div>
+
+  </div>
+</div>

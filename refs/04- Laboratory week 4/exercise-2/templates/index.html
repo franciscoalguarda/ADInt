@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+ 
+<head>
+    <title>Simple Flask Chat</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/semantic-ui/2.2.13/semantic.min.css">
+
+</head>
+ 
+<body>
+ 
+<h1> new message</h1>
+<form class="ui form" action="/post_message" method="get">
+    <div class="field">
+      <label>Message text</label>
+      <input type="text" name="message-text" placeholder="Message Text">
+    </div>
+    <button class="ui button" type="submit">Submit</button>
+  </form>
+
+ 
+<h1> Older messages </h1>
+ 
+<table class="ui celled table">
+    <thead>
+      <tr><th>Date</th>
+      <th>Time</th>
+      <th>Message Text</th>
+    </tr></thead>
+    <tbody>
+      <tr>
+        <td data-label="Date">James</td>
+        <td data-label="Time">24</td>
+        <td data-label="Message Text">Engineer</td>
+      </tr>
+      <tr>
+        <td data-label="Date">Jill</td>
+        <td data-label="Time">26</td>
+        <td data-label="Message Text">Engineer</td>
+      </tr>
+      <tr>
+        <td data-label="Date">Elyse</td>
+        <td data-label="Time">24</td>
+        <td data-label="Message Text">Designer</td>
+      </tr>
+    </tbody>
+  </table>
+ 
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/semantic-ui/2.2.13/semantic.min.js"></script>
+
+</body>
+ 
+</html>

@@ -1,4 +1,4 @@
-from sqlalchemy import Table, Column, Integer, String, ForeignKey
+from sqlalchemy import CheckConstraint, Column, ForeignKey, Integer, String, Table
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -22,6 +22,10 @@ class User(Base):
         secondary=UserRoles,
         back_populates="users"
     )
+    course_memberships = relationship(
+        "UserCourse", back_populates="user", cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     def __repr__(self):
         return "<User(id=%d, name='%s')>" % (self.id, self.name)
@@ -40,3 +44,23 @@ class Role(Base):
 
     def __repr__(self):
         return "<Role(id=%d, name='%s')>" % (self.id, self.name)
+
+
+class Course(Base):
+    __tablename__ = "courses"
+    __table_args__ = (
+        CheckConstraint("name = trim(name) AND length(name) > 0"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String, nullable=False, unique=True)
+
+
+class UserCourse(Base):
+    __tablename__ = "user_courses"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    course_id = Column(Integer, ForeignKey("courses.id"), primary_key=True)
+
+    user = relationship("User", back_populates="course_memberships")
+    course = relationship("Course")

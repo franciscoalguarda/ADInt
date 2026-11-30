@@ -1,0 +1,21 @@
+{% extends 'layout.html' %}
+
+{% block content %}
+
+<h1> Simple template</h4>
+    <div>
+      <p>{{ value }}</p>
+      <p>{{ list }}</p>
+      <ul>
+        {%for v in list%}
+          <li>{{v}}</li>
+        {%endfor%}
+      </ul>
+      
+      <h2>Dictionary</h2>
+        <p>Number: {{ index_dict["index"] }}</p>
+        <p>Text: {{ index_dict["text"] }}</p>
+    </div>
+    
+
+{% endblock %}

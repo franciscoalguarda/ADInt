@@ -1,0 +1,30 @@
+{% extends 'layout.html' %}
+
+{% block title %}
+<h1> {{filename}} ({{id}}) Download data</h1>
+{% endblock %}
+
+{% block content %}
+<h3> Downloads of file {{id}} - </h3>
+
+        <table class="ui celled table">
+                <thead>
+                        <tr>
+                                <th>Download id</th>
+                                <th>Date</th>
+                        </tr>
+                </thead>
+                <tbody>
+                        {% for d in downloads %}
+                        <tr>
+                                <td>{{d.id}}</td>
+                                <td>{{d.date}}</td>
+                        </tr>
+                        {% endfor %}
+                
+                
+                </tbody>
+                </table>
+
+        
+{% endblock %}

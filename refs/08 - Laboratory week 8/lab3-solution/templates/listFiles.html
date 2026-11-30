@@ -1,0 +1,32 @@
+{% extends 'layout.html' %}
+
+{% block title %}
+<h1> List of Files</h1>
+{% endblock %}
+{% block content %}
+      
+<table class="ui celled table">
+<thead>
+        <tr>
+                <th>File Name</th>
+                <th>Download</th>
+                <th>Number of downloads</th>
+                <th>Download info</th>
+                <th>Json download info</th>
+        </tr>
+</thead>
+<tbody>
+        {% for f in files %}
+        <tr>
+                <td>{{f['name']}}</td>
+                <td><a href="/getFile/{{f['id']}}">{{f['name']}}</a></td>
+                <td>{{f['n_downloads']}}</td>
+                <td><a href="/getFileDownloads/{{f.id}}"><button class="ui button">Get</button></a></td>
+                <td><a href="/json/getFileDownloadsJSON/{{f.id}}"><button class="ui button">Get</button></a></td>
+        </tr>
+        {% endfor %}
+
+
+</tbody>
+</table>     
+{% endblock %}

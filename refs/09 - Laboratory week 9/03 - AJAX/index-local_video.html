@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Video.js Local Video Example</title>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <link href="https://vjs.zencdn.net/7.21.5/video-js.css" rel="stylesheet">
+    <script src="https://vjs.zencdn.net/7.21.5/video.min.js"></script>
+  </head>
+  <body>
+    <h1>Video.js Local Video Example</h1>
+    <video
+      id="videoPlayer"
+      class="video-js vjs-default-skin"
+      controls
+      preload="auto"
+      width="640"
+      height="360"
+      data-setup="{}"
+    >
+    </video>
+    <p><a href="https://docs.videojs.com/">Video.js API documentation</a></p>
+    <script>
+      $(document).ready(function () {
+        var videoName = "oceans.mp4";
+        var vPlayer = videojs("videoPlayer");
+        vPlayer.src({
+          src: "./" + videoName,
+          type: "video/mp4"
+        })
+      });
+    </script>
+  </body>
+</html>

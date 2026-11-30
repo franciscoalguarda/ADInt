@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.3.1/dist/jquery.min.js">
+    </script>
+  <link rel="stylesheet" type="text/css" 
+       href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.css">
+    <script 
+      src="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.js">
+    </script>
+    <style>
+      body {
+        box-sizing: border-box;
+        height: auto;
+        min-height: 100vh;
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 32px 24px 96px;
+      }
+
+      h3 {
+        margin-top: 32px;
+        margin-bottom: 12px;
+      }
+
+      h3:first-child {
+        margin-top: 0;
+      }
+
+      #slider-1 {
+        margin-bottom: 16px;
+      }
+
+      #randomText p {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <h3>A button</h3>
+    <button class="ui button" id ="button-1">Button 1</button> <br>
+    <h3>A text input box</h3>
+    <div class="ui input">
+      <input type="text" placeholder="Search..." id = "textInput">
+    </div> 
+    <h3>A calendar input box</h3>
+    <div class="ui calendar" id="calendar-1">
+      <div class="ui input left icon">
+        <i class="calendar icon"></i>
+        <input type="text" id='timeInput' placeholder="Date/Time">
+      </div>
+    </div>
+
+    <h3>Slider</h3>
+    <div class="ui slider" id="slider-1"></div>
+    <div class="ui input">
+      <input type="text" id="slider-input-1" disabled="">
+    </div>
+
+    <h3>A textarea</h3>
+    <div class="ui form">
+      <div class="field">
+        <label for="textarea-1">Text</label>
+        <textarea id="textarea-1" rows="4" placeholder="Write your text..."></textarea>
+      </div>
+    </div>
+
+    <h3>A dropdown list</h3>
+    <select class="ui dropdown" id="dropdown-1" aria-label="Choose an option">
+      <option value="">Choose an option</option>
+      <option value="AA">AA</option>
+      <option value="BB">BB</option>
+      <option value="CC">CC</option>
+      <option value="DD">DD</option>
+    </select>
+
+    <h3>A checkbox</h3>
+    <div class="ui checkbox" id="checkbox-1">
+      <input type="checkbox" id="checkbox-input-1" name="showProfile">
+      <label for="checkbox-input-1">Make my profile visible</label>
+    </div>
+
+    <h3>Random text</h3>
+    <div class="ui segment"id="randomText">
+      This is <span class="ui red text">red</span> inline text and this is <span class="ui blue text">blue</span> inline text and this is <span class="ui purple text">purple</span> inline text
+    </div>
+
+  </body>
+  <script>
+  // Exercise 6: display every input value when the button is clicked.
+  $("#button-1").click(function(){
+    const output = $("#randomText");
+    const selectedDate = $("#calendar-1").calendar("get date");
+
+    // Clear the previous results before displaying the current values.
+    output.empty();
+
+    function addValue(title, value) {
+      output.append($("<h3>").text(title));
+      output.append($("<p>").text(value === "" ? "(empty)" : String(value)));
+    }
+
+    addValue("Text input", $("#textInput").val());
+    addValue("Calendar", selectedDate ? selectedDate.toLocaleString("pt-PT") : "No date selected");
+    addValue("Slider", $("#slider-1").slider("get value"));
+    addValue("Textarea", $("#textarea-1").val());
+    addValue("Dropdown", $("#dropdown-1").dropdown("get value"));
+    addValue("Checkbox", $("#checkbox-1").checkbox("is checked"));
+  });
+
+  $('#calendar-1').calendar();
+
+  $('#slider-1').slider({
+    onChange: function(value) {
+      $('#slider-input-1').val(value);
+    }
+  });
+  $('#slider-input-1').val($('#slider-1').slider('get value'));
+
+  $('#dropdown-1').dropdown();
+  
+  $('#checkbox-1').checkbox();
+  </script>
+</html>

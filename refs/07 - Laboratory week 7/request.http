@@ -1,0 +1,45 @@
+### Criar cadeira
+POST http://localhost:8000/API/courses/
+Content-Type: application/json
+
+{
+    "name": "ADInt",
+    "id": 87886676
+}
+
+### Listar identificadores das cadeiras
+# Resposta: lista de IDs, por exemplo [87886676].
+GET http://localhost:8000/API/courses/
+Accept: application/json
+
+### Consultar informação de uma cadeira
+# Resposta: course, n_files e file_types (sem tipos repetidos).
+GET http://localhost:8000/API/courses/87886676/
+Accept: application/json
+
+### Associar ficheiro a uma cadeira
+POST http://localhost:8000/API/courses/87886676/files/
+Content-Type: application/json
+
+{
+    "file_id": 1,
+    "type": "exam"
+}
+
+### Listar ficheiros de uma cadeira
+# Resposta: lista de objetos com file_id e type.
+GET http://localhost:8000/API/courses/87886676/files/
+Accept: application/json
+
+### Listar identificadores dos ficheiros
+# Resposta: lista de IDs, por exemplo [1].
+GET http://localhost:8000/API/files/
+Accept: application/json
+
+### Consultar informação de um ficheiro
+# Resposta JSON: id, file_name e downloads.
+GET http://localhost:8000/API/files/1/
+Accept: application/json
+
+### Obter conteúdo de um ficheiro
+GET http://localhost:8000/API/files/1/

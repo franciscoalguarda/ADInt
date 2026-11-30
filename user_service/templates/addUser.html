@@ -30,6 +30,11 @@
             {% endfor %}
         </fieldset>
 
+        <label for="courses">Courses (optional)
+            <input type="text" id="courses" name="courses" aria-describedby="courses-help" value="{{ request.form.get('courses', '') }}">
+        </label>
+        <p id="courses-help">Use <code>|</code> between course names.</p>
+
         <button type="submit">Add user</button>
     </form>
 

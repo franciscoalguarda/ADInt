@@ -1,0 +1,13 @@
+{% extends 'layout.html' %}
+
+{% block content %}
+
+<h3>List of Files</h3>
+
+<ul>
+    {% for file in files %}
+        <li> <a href="{{ url_for('getFile', filename=file) }}"> {{ file }} </a></li>
+    {% endfor %}
+</ul>
+
+{% endblock %}

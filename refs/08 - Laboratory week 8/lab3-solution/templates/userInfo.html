@@ -1,0 +1,26 @@
+{% extends 'layout.html' %}
+
+{% block title %}
+<h1>Informação do utilizador</h1>
+{% endblock %}
+
+{% block content %}
+<div class="ui container">
+  <table class="ui definition table">
+    <tbody>
+      <tr><td>Nome</td><td>{{ current_user.name }}</td></tr>
+      <tr><td>Fénix ID (IST-ID)</td><td>{{ current_user.username }}</td></tr>
+      <tr><td>Data de nascimento</td><td>{{ person.get('birthday') or 'Não disponível' }}</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Unidades curriculares em que estás inscrito</h2>
+  <ul>
+    {% for course in courses %}
+      <li>{{ course.get('name') }}{% if course.get('acronym') %} ({{ course.get('acronym') }}){% endif %}</li>
+    {% else %}
+      <li>Não foram encontradas inscrições.</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endblock %}

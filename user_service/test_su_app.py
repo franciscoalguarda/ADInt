@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.security import check_password_hash
@@ -53,6 +53,84 @@ class UserServiceTests(unittest.TestCase):
                 self.assertNotIn(b'class="message success"', response.data)
                 self.assertNotIn("Set-Cookie", response.headers)
 
+    def test_authenticate_returns_account_id_and_all_assigned_roles(self):
+        user_id = "9223372036854775807"
+        password = "  exame-ç  "
+        created = self.client.post("/users/add", data={
+            "id": user_id,
+            "name": "Multi-role User",
+            "password": password,
+            "role": ["Professor", "Exam invigilator"],
+        })
+        self.assertEqual(created.status_code, 302)
+
+        response = self.client.post("/internal/authenticate", json={
+            "user_id": user_id, "password": password,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "user_id": user_id,
+            "roles": ["Exam invigilator", "Professor"],
+        })
+        self.assertNotIn("Set-Cookie", response.headers)
+
+    def test_authenticate_rejects_wrong_password_and_unknown_account_identically(self):
+        with self.session_factory.begin() as session:
+            user = user_service.create_user({
+                "id": "1001", "name": "Test Student", "password": "student-password",
+                "role": "Student",
+            }, session)
+            stored_hash = user.password
+
+        attempts = (
+            ("1001", "wrong-password", stored_hash),
+            ("1002", "student-password", user_service.UNKNOWN_USER_PASSWORD_HASH),
+        )
+        for user_id, password, expected_hash in attempts:
+            with self.subTest(user_id=user_id):
+                with patch.object(user_service, "check_password_hash", wraps=check_password_hash) as verify:
+                    response = self.client.post("/internal/authenticate", json={
+                        "user_id": user_id, "password": password,
+                    })
+                    verify.assert_called_once_with(expected_hash, password)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.get_json(), {"error": "invalid_credentials"})
+                self.assertNotIn("Set-Cookie", response.headers)
+
+    def test_authenticate_rejects_invalid_json_fields(self):
+        valid = {"user_id": "1001", "password": "test-password"}
+        cases = (
+            ("array", [valid]),
+            ("missing ID", {"password": "test-password"}),
+            ("missing password", {"user_id": "1001"}),
+            ("extra role", {**valid, "role": "Administrator"}),
+            ("numeric ID", {**valid, "user_id": 1001}),
+            ("non-decimal ID", {**valid, "user_id": "1_001"}),
+            ("zero ID", {**valid, "user_id": "0"}),
+            ("out-of-range ID", {**valid, "user_id": "9223372036854775808"}),
+            ("numeric password", {**valid, "password": 123}),
+            ("empty password", {**valid, "password": ""}),
+            ("invalid Unicode password", {**valid, "password": "\ud800"}),
+        )
+        for name, payload in cases:
+            with self.subTest(case=name):
+                response = self.client.post("/internal/authenticate", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": "invalid_request"})
+
+    def test_authenticate_rejects_missing_or_malformed_json_body(self):
+        cases = (
+            ("missing body", {"content_type": "application/json"}),
+            ("malformed JSON", {"data": "{", "content_type": "application/json"}),
+            ("form data", {"data": {"user_id": "1001", "password": "test-password"}}),
+        )
+        for name, options in cases:
+            with self.subTest(case=name):
+                response = self.client.post("/internal/authenticate", **options)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": "invalid_request"})
+
     '''
         Verify that two connections from the service engine both enforce SQLite foreign keys.
     '''
@@ -60,6 +138,142 @@ class UserServiceTests(unittest.TestCase):
         with user_service.engine.connect() as first, user_service.engine.connect() as second:
             for connection in (first, second):
                 self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+
+    def test_initialization_adds_course_tables_to_an_existing_database(self):
+        legacy_engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(legacy_engine.dispose)
+        with legacy_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, "
+                "password VARCHAR NOT NULL)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO users (id, name, password) VALUES (1, 'Legacy User', 'original-hash')"
+            )
+
+        user_service.initialize_database(legacy_engine)
+        with sessionmaker(bind=legacy_engine)() as session:
+            user = session.get(user_service.User, 1)
+            self.assertEqual(user.name, "Legacy User")
+            self.assertEqual(user.password, "original-hash")
+            self.assertEqual(user.course_memberships, [])
+        self.assertEqual(
+            {column["name"] for column in inspect(legacy_engine).get_columns("users")},
+            {"id", "name", "password"},
+        )
+
+    def test_initialization_removes_course_sequence_and_preserves_existing_ids(self):
+        legacy_engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(legacy_engine.dispose)
+        event.listen(legacy_engine, "connect", user_service.enable_foreign_keys)
+        with legacy_engine.begin() as connection:
+            user_service.User.__table__.create(connection)
+            connection.exec_driver_sql(
+                "CREATE TABLE courses (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "name VARCHAR NOT NULL UNIQUE)"
+            )
+            user_service.UserCourse.__table__.create(connection)
+            connection.exec_driver_sql("INSERT INTO users VALUES (1, 'Student', 'hash')")
+            connection.exec_driver_sql("INSERT INTO courses (id, name) VALUES (7, 'Biologia')")
+            connection.exec_driver_sql("INSERT INTO user_courses VALUES (1, 7)")
+            self.assertTrue(inspect(connection).has_table("sqlite_sequence"))
+
+        user_service.initialize_database(legacy_engine)
+        user_service.initialize_database(legacy_engine)
+        with legacy_engine.begin() as connection:
+            self.assertFalse(inspect(connection).has_table("sqlite_sequence"))
+            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+            course = connection.exec_driver_sql(
+                "SELECT courses.id, courses.name FROM courses JOIN user_courses "
+                "ON courses.id = user_courses.course_id WHERE user_courses.user_id = 1"
+            ).one()
+            self.assertEqual(course, (7, "Biologia"))
+            new_course = connection.exec_driver_sql("INSERT INTO courses (name) VALUES ('Matemática A')")
+            self.assertEqual(new_course.lastrowid, 8)
+
+    def test_initialization_merges_course_associations_and_preserves_roles(self):
+        legacy_engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(legacy_engine.dispose)
+        event.listen(legacy_engine, "connect", user_service.enable_foreign_keys)
+        with legacy_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, "
+                "password VARCHAR NOT NULL, course VARCHAR)"
+            )
+            user_service.Role.__table__.create(connection)
+            user_service.Course.__table__.create(connection)
+            user_service.Base.metadata.tables["user_roles"].create(connection)
+            connection.exec_driver_sql(
+                "CREATE TABLE user_courses (user_id INTEGER REFERENCES users(id), "
+                "course_id INTEGER REFERENCES courses(id), role_id INTEGER REFERENCES roles(id), "
+                "PRIMARY KEY (user_id, course_id, role_id), "
+                "FOREIGN KEY (user_id, role_id) REFERENCES user_roles (user_id, role_id) ON DELETE CASCADE)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO users (id, name, password, course) VALUES (1, 'Student', 'hash', NULL)"
+            )
+            connection.exec_driver_sql("INSERT INTO roles (id, name) VALUES (1, 'Student'), (2, 'Professor')")
+            connection.exec_driver_sql("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1), (1, 2)")
+            connection.exec_driver_sql("INSERT INTO courses (id, name) VALUES (5, 'Biologia'), (6, 'Matemática A')")
+            connection.exec_driver_sql(
+                "INSERT INTO user_courses (user_id, course_id, role_id) VALUES (1, 5, 1), (1, 5, 2), (1, 6, 2)"
+            )
+
+        user_service.initialize_database(legacy_engine)
+        user_service.initialize_database(legacy_engine)
+        with sessionmaker(bind=legacy_engine)() as session:
+            user = session.get(user_service.User, 1)
+            self.assertEqual({role.name for role in user.roles}, {"Student", "Professor"})
+            self.assertEqual({member.course_id for member in user.course_memberships}, {5, 6})
+        self.assertEqual(
+            {column["name"] for column in inspect(legacy_engine).get_columns("users")},
+            {"id", "name", "password"},
+        )
+        self.assertEqual(
+            {column["name"] for column in inspect(legacy_engine).get_columns("user_courses")},
+            {"user_id", "course_id"},
+        )
+
+    def test_user_courses_support_multiple_courses_independently_of_roles(self):
+        with self.session_factory.begin() as session:
+            user = user_service.create_user({
+                "id": "10", "name": "Dual Role", "password": "secret-password",
+                "role": "Student|Professor",
+            }, session)
+            maths = user_service.Course(name="Matemática A")
+            physics = user_service.Course(name="Física e Química A")
+            user.course_memberships.extend([
+                user_service.UserCourse(course=maths),
+                user_service.UserCourse(course=physics),
+            ])
+
+        with self.session_factory.begin() as session:
+            user = session.get(user_service.User, 10)
+            self.assertEqual(
+                {member.course.name for member in user.course_memberships},
+                {"Matemática A", "Física e Química A"},
+            )
+            user.roles.remove(next(role for role in user.roles if role.name == "Student"))
+
+        with self.session_factory() as session:
+            user = session.get(user_service.User, 10)
+            self.assertEqual(
+                {member.course.name for member in user.course_memberships},
+                {"Matemática A", "Física e Química A"},
+            )
+
+    def test_course_membership_rejects_duplicates_and_unknown_courses(self):
+        with self.session_factory.begin() as session:
+            user_service.create_user({
+                "id": "10", "name": "Student", "password": "secret-password",
+                "role": "Student", "courses": "Matemática A",
+            }, session)
+            course_id = session.scalars(select(user_service.Course.id)).one()
+
+        for candidate_id in (course_id, course_id + 1):
+            with self.subTest(course=candidate_id), self.assertRaises(IntegrityError):
+                with self.session_factory.begin() as session:
+                    session.add(user_service.UserCourse(user_id=10, course_id=candidate_id))
 
     '''
         Verify that foreign keys reject associations with missing users or roles
@@ -199,6 +413,7 @@ class UserServiceTests(unittest.TestCase):
                 "name": "Test Professor",
                 "password": "temporary-password",
                 "role": "Professor",
+                "courses": "  Matemática A  ",
             },
             follow_redirects=True,
         )
@@ -211,6 +426,7 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"User added successfully.", response.data)
         self.assertIn(b"Test Professor", response.data)
         self.assertIn(b"Professor", response.data)
+        self.assertIn("Matemática A".encode(), response.data)
 
         refreshed = self.client.get(response.request.full_path)
         self.assertEqual(refreshed.status_code, 200)
@@ -221,6 +437,10 @@ class UserServiceTests(unittest.TestCase):
             self.assertIsNotNone(user)
             self.assertNotEqual(user.password, "temporary-password")
             self.assertTrue(check_password_hash(user.password, "temporary-password"))
+            self.assertEqual(
+                [member.course.name for member in user.course_memberships],
+                ["Matemática A"],
+            )
 
     '''
         Verify that multiple roles are saved and a duplicate user ID preserves
@@ -269,9 +489,9 @@ class UserServiceTests(unittest.TestCase):
     '''
     def test_bulk_add_imports_csv_users_and_multiple_roles(self):
         csv_contents = (
-            "id,name,password,role\n"
-            "72001,Student One,student-password,Student\n"
-            "72002,Professor Two,professor-password,Professor|Exam invigilator\n"
+            "id,name,password,role,courses\n"
+            "72001,Student One,student-password,Student,Matemática A | Biologia | Biologia\n"
+            "72002,Professor Two,professor-password,Professor|Exam invigilator,  Biologia  \n"
         )
         response = self.client.post(
             "/users/bulk-add",
@@ -290,9 +510,18 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"2 users imported successfully", response.data)
         self.assertIn(b"Student One", response.data)
         self.assertIn(b"Professor Two", response.data)
+        self.assertIn(b"Biologia", response.data)
 
         with self.session_factory() as session:
+            student = session.get(user_service.User, 72001)
             user = session.get(user_service.User, 72002)
+            biology = user.course_memberships[0].course
+            self.assertEqual(biology.name, "Biologia")
+            self.assertEqual(
+                {member.course.name for member in student.course_memberships},
+                {"Matemática A", "Biologia"},
+            )
+            self.assertIn(biology, [member.course for member in student.course_memberships])
             self.assertEqual(
                 {role.name for role in user.roles},
                 {"Professor", "Exam invigilator"},
@@ -300,6 +529,16 @@ class UserServiceTests(unittest.TestCase):
             self.assertTrue(
                 check_password_hash(user.password, "professor-password")
             )
+
+        legacy_csv = (
+            "id,name,password,role,student_courses,professor_courses\n"
+            "72001,Student One,student-password,Student,Biologia|Matemática A,\n"
+            "72002,Professor Two,professor-password,Professor|Exam invigilator,,Biologia\n"
+        )
+        response = self.client.post("/users/bulk-add", data={
+            "file": (io.BytesIO(legacy_csv.encode()), "legacy.csv"),
+        }, follow_redirects=True)
+        self.assertIn(b"No new users were imported.", response.data)
 
     '''
         Verify that an invalid role in a later CSV row rejects the whole batch,
@@ -372,7 +611,7 @@ class UserServiceTests(unittest.TestCase):
         with self.session_factory.begin() as session:
             existing = user_service.create_user({
                 "id": "74001", "name": "Existing User", "password": "original-password",
-                "role": "Student|Professor",
+                "role": "Student|Professor", "courses": "Biologia",
             }, session)
             original_hash = existing.password
         contents = (
@@ -396,17 +635,21 @@ class UserServiceTests(unittest.TestCase):
             existing = session.get(user_service.User, 74001)
             self.assertEqual(existing.name, "Existing User")
             self.assertEqual(existing.password, original_hash)
+            self.assertEqual(
+                [member.course.name for member in existing.course_memberships],
+                ["Biologia"],
+            )
             self.assertEqual({role.name for role in existing.roles}, {"Student", "Professor"})
 
     '''
-        Verify that name, role, or password conflicts with an earlier CSV reject
+        Verify that name, role, password, or course conflicts with an earlier CSV reject
         the entire later import, report the conflicting ID and line without exposing
         passwords, and preserve existing users and role associations.
     '''
     def test_bulk_add_conflicts_with_an_earlier_csv_reject_the_entire_batch(self):
         first_csv = (
-            "id,name,password,role\n"
-            "10,Henrique Matias,original-secret,Student|Professor\n"
+            "id,name,password,role,courses\n"
+            "10,Henrique Matias,original-secret,Student|Professor,Biologia\n"
         )
         response = self.client.post("/users/bulk-add", data={
             "file": (io.BytesIO(first_csv.encode()), "first.csv"),
@@ -416,17 +659,18 @@ class UserServiceTests(unittest.TestCase):
             original_hash = session.get(user_service.User, 10).password
 
         cases = (
-            ("name", "Leonardo", "original-secret", "Student|Professor"),
-            ("roles", "Henrique Matias", "original-secret", "Administrator"),
-            ("password", "Henrique Matias", "replacement-secret", "Student|Professor"),
+            ("name", "Leonardo", "original-secret", "Student|Professor", "Biologia"),
+            ("roles", "Henrique Matias", "original-secret", "Administrator", "Biologia"),
+            ("password", "Henrique Matias", "replacement-secret", "Student|Professor", "Biologia"),
+            ("course", "Henrique Matias", "original-secret", "Student|Professor", "Fisica"),
         )
-        for field, name, password, roles in cases:
+        for field, name, password, roles, course in cases:
             with self.subTest(field=field):
                 second_csv = (
-                    "id,name,password,role\n"
-                    "20,New Before,new-before-secret,Student\n"
-                    f"010,{name},{password},{roles}\n"
-                    "30,New After,new-after-secret,Professor\n"
+                    "id,name,password,role,courses\n"
+                    "20,New Before,new-before-secret,Student,\n"
+                    f"010,{name},{password},{roles},{course}\n"
+                    "30,New After,new-after-secret,Professor,\n"
                 )
                 response = self.client.post("/users/bulk-add", data={
                     "file": (io.BytesIO(second_csv.encode()), "second.csv"),
@@ -447,6 +691,10 @@ class UserServiceTests(unittest.TestCase):
                     existing = session.get(user_service.User, 10)
                     self.assertEqual(existing.name, "Henrique Matias")
                     self.assertEqual(existing.password, original_hash)
+                    self.assertEqual(
+                        [member.course.name for member in existing.course_memberships],
+                        ["Biologia"],
+                    )
                     self.assertEqual({role.name for role in existing.roles}, {"Student", "Professor"})
                     associations = user_service.Base.metadata.tables["user_roles"]
                     self.assertEqual(len(session.execute(select(associations)).all()), 2)

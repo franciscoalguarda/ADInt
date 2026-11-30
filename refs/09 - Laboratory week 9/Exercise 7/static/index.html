@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Video library - Exercise 7</title>
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.3.1/dist/jquery.min.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.css">
+    <script src="https://cdn.jsdelivr.net/npm/fomantic-ui@2.8.7/dist/semantic.js"></script>
+    <link href="https://vjs.zencdn.net/7.21.5/video-js.css" rel="stylesheet">
+    <script src="https://vjs.zencdn.net/7.21.5/video.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/videojs-youtube@3.0.1/dist/Youtube.min.js"></script>
+    <style>
+      body {
+        box-sizing: border-box;
+        height: auto;
+        min-height: 100vh;
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 32px 24px 96px;
+      }
+    </style>
+    <script>
+      function showRequestError(xhr) {
+        var message = "Request failed (HTTP " + xhr.status + ").";
+        if (xhr.status === 404) {
+          message = "Video not found. Check the ID in the table.";
+        } else if (xhr.status === 0) {
+          message = "Could not contact the server. Check that it is running.";
+        }
+        $("#requestStatus").text(message);
+      }
+
+      function updateVideosTable() {
+        $.ajax({
+          url: "/API/videos/",
+          type: "GET",
+          dataType: "json",
+          success: function(data) {
+            var tableBody = $("#videosTable tbody");
+            tableBody.empty();
+            data.videos.forEach(function(video) {
+              // Step 10: include the views returned by the server.
+              var row = $("<tr>");
+              row.append($("<td>").text(video.video_id));
+              row.append($("<td>").text(video.description));
+              row.append($("<td>").text(video.views));
+              tableBody.append(row);
+            });
+          },
+          error: showRequestError
+        });
+      }
+
+      function addNewVideo(url, description) {
+        // Step 4: these property names match the POST endpoint.
+        var requestData = {url: url, description: description};
+        $("#buttonAddVideo").prop("disabled", true);
+        $.ajax({
+          url: "/API/videos/",
+          type: "POST",
+          dataType: "json",
+          contentType: "application/json",
+          data: JSON.stringify(requestData),
+          success: function(data) {
+            $("#newVideoURL, #newVideoDescription").val("");
+            $("#requestStatus").text("Video added with ID " + data.id + ".");
+            // Step 5: refresh only after the server has created the video.
+            updateVideosTable();
+          },
+          error: showRequestError,
+          complete: function() {
+            $("#buttonAddVideo").prop("disabled", false);
+          }
+        });
+      }
+
+      $(document).ready(function() {
+        // Step 1: update the table when Update List is clicked.
+        $("#buttonUpdateVideotable").on("click", updateVideosTable);
+        // Step 2: load the list when the page opens.
+        updateVideosTable();
+
+        $("#buttonAddVideo").on("click", function() {
+          if (!$("#newVideoURL")[0].reportValidity() ||
+              !$("#newVideoDescription")[0].reportValidity()) {
+            return;
+          }
+          // Step 3: read the fields and pass them to addNewVideo.
+          var url = $("#newVideoURL").val().trim();
+          var description = $("#newVideoDescription").val().trim();
+          if (!url || !description) {
+            $("#requestStatus").text("Enter a YouTube URL and a description.");
+            return;
+          }
+          addNewVideo(url, description);
+        });
+
+        var vPlayer = videojs("videoPlayer", {
+          techOrder: ["html5", "youtube"],
+          autoplay: false,
+          fluid: true,
+          aspectRatio: "16:9"
+        });
+        var selectedVideoID = null;
+
+        vPlayer.on("error", function() {
+          var error = vPlayer.error();
+          $("#requestStatus").text("Playback error: " + error.message);
+        });
+
+        function startPlayback() {
+          var playback = vPlayer.play();
+          if (playback && typeof playback.catch === "function") {
+            playback.catch(function(error) {
+              if (error.name === "NotAllowedError") {
+                $("#requestStatus").text("Use the player's Play control to start playback.");
+              } else {
+                $("#requestStatus").text("Playback error: " + error.message);
+              }
+            });
+          }
+        }
+
+        $("#buttonVideoPause").on("click", function() {
+          if (selectedVideoID === null) {
+            $("#requestStatus").text("Select a video first.");
+            return;
+          }
+          vPlayer.pause();
+          $("#resumetime").val(vPlayer.currentTime());
+        });
+
+        $("#buttonVideoResume").on("click", function() {
+          if (selectedVideoID === null) {
+            $("#requestStatus").text("Select a video first.");
+            return;
+          }
+          if (!$("#resumetime")[0].reportValidity()) {
+            return;
+          }
+          var seconds = Number($("#resumetime").val());
+          var duration = vPlayer.duration();
+          if (Number.isFinite(duration) && seconds > duration) {
+            $("#requestStatus").text("Enter a time within the video's duration.");
+            return;
+          }
+          vPlayer.currentTime(seconds);
+          startPlayback();
+        });
+
+        $("#buttonPlayVideo").on("click", function() {
+          if (!$("#playVideoID")[0].reportValidity()) {
+            return;
+          }
+          // Step 6: get the numeric ID entered by the user.
+          var videoID = Number($("#playVideoID").val());
+
+          // Step 7: request the selected video's URL.
+          $.ajax({
+            url: "/API/videos/" + videoID + "/",
+            type: "GET",
+            dataType: "json",
+            success: function(video) {
+              // Step 8: give the returned URL to the player.
+              selectedVideoID = videoID;
+              // Request playback when the YouTube technology becomes ready.
+              vPlayer.autoplay(true);
+              vPlayer.src({type: "video/youtube", src: video.url});
+              $("#resumetime").val(0);
+              $("#requestStatus").text("Selected video: " + video.description);
+              startPlayback();
+
+              // Step 9: record one view for this selection.
+              $.ajax({
+                url: "/API/videos/" + videoID + "/views",
+                type: "PUT",
+                dataType: "json",
+                success: function() {
+                  // Step 11: refresh after the view has been recorded.
+                  updateVideosTable();
+                },
+                error: showRequestError
+              });
+            },
+            error: showRequestError
+          });
+        });
+      });
+    </script>
+  </head>
+  <body>
+    <h3>List of videos</h3>
+    <table class="ui celled table selectable" id="videosTable">
+      <thead>
+        <tr><th>ID</th><th>Description</th><th>Views</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <button class="ui button" id="buttonUpdateVideotable" type="button">Update List</button>
+    <p id="requestStatus" role="status" aria-live="polite"></p>
+
+    <h3>Add a new Video</h3>
+    <div class="ui input">
+      <input type="url" placeholder="Video URL" id="newVideoURL" aria-label="YouTube URL" required>
+    </div>
+    <div class="ui input">
+      <input type="text" placeholder="Video Description" id="newVideoDescription" aria-label="Video description" required>
+    </div>
+    <button class="ui button" id="buttonAddVideo" type="button">Add new Video</button>
+
+    <h3>Play Video</h3>
+    <div class="ui input">
+      <input type="number" min="1" step="1" placeholder="Video id" id="playVideoID" aria-label="Video ID" required>
+    </div>
+    <button class="ui button" id="buttonPlayVideo" type="button">Play</button>
+    <br><br>
+    <video id="videoPlayer" controls class="video-js vjs-default-skin" width="640" height="360"></video>
+
+    <h3>Control Video</h3>
+    <button class="ui button" id="buttonVideoPause" type="button">PAUSE Video</button>
+    <div class="ui input focus">
+      <input type="number" id="resumetime" min="0" step="any" value="0" aria-label="Resume time in seconds" required>
+    </div>
+    <button class="ui button" id="buttonVideoResume" type="button">RESUME Video</button>
+  </body>
+</html>

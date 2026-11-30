@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Portal de exames</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/semantic.min.css">
+</head>
+<body>
+    <main class="ui centered padded grid">
+        <div class="sixteen wide mobile twelve wide tablet eight wide computer column">
+            <section class="ui padded segment" aria-labelledby="portal-title">
+                <h1 id="portal-title" class="ui header">Portal de exames</h1>
+                <dl>
+                    <dt>Identificador</dt>
+                    <dd>{{ user_id }}</dd>
+                    <dt>Papéis da conta</dt>
+                    <dd>{{ roles | join(', ') }}</dd>
+                </dl>
+                <form method="post" action="{{ url_for('logout') }}">
+                    <button class="ui button" type="submit">Terminar sessão</button>
+                </form>
+            </section>
+        </div>
+    </main>
+</body>
+</html>
