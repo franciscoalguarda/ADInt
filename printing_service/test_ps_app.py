@@ -52,11 +52,10 @@ class PrintingServiceTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     '''
-        Verify that XML-RPC printing saves four question pages per student in
-        the database and output PDF, using a unique sheet ID per student and
-        four QR images on each page with the same ID across that student's pages.
+        Verify that XML-RPC printing saves a cover and four answer pages per
+        student, with four copies of the page's QR and a unique sheet ID.
     '''
-    def test_print_exam_creates_four_answer_pages_per_student(self):
+    def test_print_exam_marks_cover_and_each_answer_page(self):
         with patch("qrcode.make", wraps=qrcode.make) as qr_factory:
             result = self.proxy.print_exam(
                 12, self.exam_date.isoformat(), "Algorithms", [10, 20]
@@ -68,9 +67,11 @@ class PrintingServiceTests(unittest.TestCase):
         pdf_contents = pdf_path.read_bytes()
         self.assertTrue(pdf_contents.startswith(b"%PDF-"))
         with pymupdf.open(stream=pdf_contents, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 8)
-            self.assertIn("Question 1", document[0].get_text())
-            self.assertIn("Question 4", document[7].get_text())
+            self.assertEqual(document.page_count, 10)
+            for first_page in (0, 5):
+                self.assertIn("EXAM Instructions", document[first_page].get_text())
+                self.assertIn("Question 1", document[first_page + 1].get_text())
+                self.assertIn("Question 4", document[first_page + 4].get_text())
 
         session_factory = self.app.extensions["printing_session_factory"]
         with session_factory() as session:
@@ -87,10 +88,11 @@ class PrintingServiceTests(unittest.TestCase):
             self.assertEqual(exam.pdf_file, pdf_contents)
             sheet_ids = [sheet.id for sheet in sheets]
 
-        self.assertEqual(
-            [call.args[0] for call in qr_factory.call_args_list],
-            [str(sheet_id) for sheet_id in sheet_ids for _ in range(4)],
-        )
+        expected_payloads = []
+        for sheet_id in sheet_ids:
+            expected_payloads.append(str(sheet_id))
+            expected_payloads.extend(f"{sheet_id}:{question}" for question in range(1, 5))
+        self.assertEqual([call.args[0] for call in qr_factory.call_args_list], expected_payloads)
         with pymupdf.open(stream=pdf_contents, filetype="pdf") as document:
             for page_number in range(document.page_count):
                 self.assertEqual(
@@ -219,7 +221,7 @@ class PrintingServiceTests(unittest.TestCase):
             self.assertEqual([sheet.student_id for sheet in sheets], [10, 20, 30])
             self.assertTrue(old_ids.issubset({sheet.id for sheet in sheets}))
             with pymupdf.open(stream=exam.pdf_file, filetype="pdf") as document:
-                self.assertEqual(document.page_count, 12)
+                self.assertEqual(document.page_count, 15)
 
     '''
         Verify that an impossible calendar date is rejected with an XML-RPC fault.
@@ -247,10 +249,10 @@ class PrintingServiceTests(unittest.TestCase):
                 self.assertIsNotNone(session.get(ResolutionSheet, identifier))
 
     '''
-        Verify that two additional students expand the PDF from eight to sixteen
+        Verify that two additional students expand the PDF from ten to twenty
         pages without changing existing IDs, and stale orders do not remove students.
     '''
-    def test_pdf_grows_from_eight_to_sixteen_pages_and_stale_orders_keep_all_students(self):
+    def test_pdf_grows_from_ten_to_twenty_pages_and_stale_orders_keep_all_students(self):
         self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
         factory = self.app.extensions["printing_session_factory"]
         with factory() as session:
@@ -258,7 +260,7 @@ class PrintingServiceTests(unittest.TestCase):
         self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20, 30, 40])
         expanded_pdf = self.client.get("/exams/12/pdf").data
         with pymupdf.open(stream=expanded_pdf, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 16)
+            self.assertEqual(document.page_count, 20)
         self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
         self.assertEqual(self.client.get("/exams/12/pdf").data, expanded_pdf)
         with factory() as session:
@@ -287,7 +289,7 @@ class PrintingServiceTests(unittest.TestCase):
             self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
         for exam_id in (12, 13):
             with pymupdf.open(stream=self.client.get(f"/exams/{exam_id}/pdf").data, filetype="pdf") as document:
-                self.assertEqual(document.page_count, 8)
+                self.assertEqual(document.page_count, 10)
         with self.app.extensions["printing_session_factory"]() as session:
             sheets = {sheet.student_id: sheet.id for sheet in session.get(PrintedExam, 12).sheets}
             self.assertEqual(set(sheets), {10, 20})
@@ -316,7 +318,7 @@ class PrintingServiceTests(unittest.TestCase):
 
     '''
         Verify that concurrent orders retain both newly added students and the
-        original sheet ID, publishing the same twelve-page PDF stored in the database.
+        original sheet ID, publishing the same fifteen-page PDF stored in the database.
     '''
     def test_concurrent_orders_preserve_existing_students_and_publish_the_latest_pdf(self):
         self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
@@ -336,7 +338,7 @@ class PrintingServiceTests(unittest.TestCase):
             contents = exam.pdf_file
         self.assertEqual((self.output_dir / "exam_12.pdf").read_bytes(), contents)
         with pymupdf.open(stream=contents, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 12)
+            self.assertEqual(document.page_count, 15)
 
     '''
         Verify that a database commit failure restores the previous output PDF
@@ -394,7 +396,7 @@ class PrintingServiceTests(unittest.TestCase):
             self.assertIsNotNone(exam)
             self.assertEqual([sheet.student_id for sheet in exam.sheets], student_ids)
             with pymupdf.open(stream=exam.pdf_file, filetype="pdf") as document:
-                self.assertEqual(document.page_count, 8)
+                self.assertEqual(document.page_count, 10)
         self.assertEqual(self.client.get(f"/exams/{exam_id}/pdf").status_code, 200)
 
     '''

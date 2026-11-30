@@ -11,12 +11,37 @@
         <div class="sixteen wide mobile twelve wide tablet eight wide computer column">
             <section class="ui padded segment" aria-labelledby="portal-title">
                 <h1 id="portal-title" class="ui header">Portal de exames</h1>
-                <dl>
-                    <dt>Identificador</dt>
-                    <dd>{{ user_id }}</dd>
-                    <dt>Papéis da conta</dt>
-                    <dd>{{ roles | join(', ') }}</dd>
-                </dl>
+                <p>Identificador {{ user_id }}</p>
+                <div class="ui divider"></div>
+
+                {% if choosing_role %}
+                <h2 class="ui header">Escolhe o teu papel</h2>
+                <form method="post" action="{{ url_for('select_role') }}">
+                    <div class="ui two column stackable grid">
+                        {% for role, portal in available_roles.items() %}
+                        <div class="column">
+                            <button class="ui primary fluid button" type="submit" name="role" value="{{ role }}">
+                                Entrar como {{ portal.label }}
+                            </button>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </form>
+                {% elif active_menu %}
+                <h2 class="ui header">{{ active_menu.label }}</h2>
+                <ul class="ui relaxed divided list" aria-label="Operações">
+                    {% for operation in active_menu.operations %}
+                    <li class="item">{{ operation }}</li>
+                    {% endfor %}
+                </ul>
+                {% if can_switch_role %}
+                <a class="ui button" href="{{ url_for('index', choose_role=1) }}">Mudar de papel</a>
+                {% endif %}
+                {% else %}
+                <p>A tua conta ainda não tem um papel atribuído.</p>
+                {% endif %}
+
+                <div class="ui divider"></div>
                 <form method="post" action="{{ url_for('logout') }}">
                     <button class="ui button" type="submit">Terminar sessão</button>
                 </form>

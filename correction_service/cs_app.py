@@ -1,5 +1,6 @@
 import math
 import os
+import re
 from io import BytesIO
 from pathlib import Path
 
@@ -18,123 +19,131 @@ else:
     from correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection
 
 
-def split_pdf_into_pages(document: pymupdf.Document) -> list[pymupdf.Document]:
-	"""Create an independent one-page PDF document for every source page.
-
-	Args:
-		document: PDF document whose pages should be separated.
-
-	Returns:
-		A list of open PDF documents, each containing one copied page. The
-		caller is responsible for closing every returned document.
-	"""
-	page_documents = []
-
-	for page_number in range(document.page_count):
-		page_document = pymupdf.open()
-		page_document.insert_pdf(document, from_page=page_number, to_page=page_number)
-		page_documents.append(page_document)
-
-	return page_documents
+QUESTION_NUMBERS = range(1, 5)
+PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18})(?::([1-4]))?")
 
 
-def cover_qr_codes_with_gray_squares(page_documents: list[pymupdf.Document]) -> None:
-    """Cover QR codes found across the page and in overlapping image regions."""
-    detector = cv2.QRCodeDetector()
-    for page_document in page_documents:
-        page = page_document[0]
-        pixmap = page.get_pixmap(
-            matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csGRAY, alpha=False
-        )
-        grayscale = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
-            pixmap.height, pixmap.width
-        )
-        height, width = grayscale.shape
-        tile_width, tile_height = max(1, width // 2), max(1, height // 2)
-        regions = [(0, 0, width, height)]
-        regions.extend(
-            (x, y, tile_width, tile_height)
-            for y in sorted({0, (height - tile_height) // 2, height - tile_height})
-            for x in sorted({0, (width - tile_width) // 2, width - tile_width})
-        )
-        boxes = []
-        for x, y, region_width, region_height in regions:
-            region = grayscale[y:y + region_height, x:x + region_width]
-            # Whole-page multi-code detection can miss repeated codes. Single-code
-            # detection in overlapping regions also finds codes across tile edges.
-            found, points = detector.detectMulti(region)
-            if not found or points is None:
-                found, points = detector.detect(region)
-            if not found or points is None:
-                continue
-            for qr_points in points.reshape(-1, 4, 2):
-                left, right = qr_points[:, 0].min() + x, qr_points[:, 0].max() + x
-                top, bottom = qr_points[:, 1].min() + y, qr_points[:, 1].max() + y
-                center_x, center_y = (left + right) / 2, (top + bottom) / 2
-                if any(old_left <= center_x <= old_right and old_top <= center_y <= old_bottom
-                       for old_left, old_top, old_right, old_bottom in boxes):
-                    continue
-                boxes.append((left, top, right, bottom))
+class ScanPageError(ValueError):
+    def __init__(self, reason, **details):
+        super().__init__(reason)
+        self.details = details
 
-        scale_x, scale_y = width / page.rect.width, height / page.rect.height
-        for left, top, right, bottom in boxes:
-            side = max(right - left, bottom - top) * 1.1
+
+def read_page_qr_codes(page, detector):
+    pixmap = page.get_pixmap(
+        matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csGRAY, alpha=False
+    )
+    height, width = pixmap.height, pixmap.width
+    grayscale = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(height, width)
+    tile_width, tile_height = max(1, width // 2), max(1, height // 2)
+    regions = [(0, 0, width, height)]
+    # Overlapping tiles find repeated codes that whole-page detection can miss.
+    regions.extend(
+        (x, y, tile_width, tile_height)
+        for y in sorted({0, (height - tile_height) // 2, height - tile_height})
+        for x in sorted({0, (width - tile_width) // 2, width - tile_width})
+    )
+    payloads = set()
+    boxes = []
+    for x, y, region_width, region_height in regions:
+        region = grayscale[y:y + region_height, x:x + region_width]
+        _, decoded, points, _ = detector.detectAndDecodeMulti(region)
+        if points is None:
+            payload, points, _ = detector.detectAndDecode(region)
+            decoded = (payload,)
+        payloads.update(payload for payload in decoded if payload)
+        if points is None:
+            continue
+        for qr_points in points.reshape(-1, 4, 2):
+            left, right = qr_points[:, 0].min() + x, qr_points[:, 0].max() + x
+            top, bottom = qr_points[:, 1].min() + y, qr_points[:, 1].max() + y
             center_x, center_y = (left + right) / 2, (top + bottom) / 2
-            page.draw_rect(
-                pymupdf.Rect(
-                    page.rect.x0 + (center_x - side / 2) / scale_x,
-                    page.rect.y0 + (center_y - side / 2) / scale_y,
-                    page.rect.x0 + (center_x + side / 2) / scale_x,
-                    page.rect.y0 + (center_y + side / 2) / scale_y,
-                ),
-                color=None, fill=(0.5, 0.5, 0.5), overlay=True,
-            )
+            if any(old_left <= center_x <= old_right and old_top <= center_y <= old_bottom
+                   for old_left, old_top, old_right, old_bottom in boxes):
+                continue
+            boxes.append((left, top, right, bottom))
+
+    scale_x, scale_y = width / page.rect.width, height / page.rect.height
+    masks = []
+    for left, top, right, bottom in boxes:
+        half_side = max(right - left, bottom - top) * 0.55
+        center_x, center_y = (left + right) / 2, (top + bottom) / 2
+        masks.append(pymupdf.Rect(
+            page.rect.x0 + (center_x - half_side) / scale_x,
+            page.rect.y0 + (center_y - half_side) / scale_y,
+            page.rect.x0 + (center_x + half_side) / scale_x,
+            page.rect.y0 + (center_y + half_side) / scale_y,
+        ))
+    return payloads, masks
+
+
+def identify_page(payloads, pdf_page):
+    if not payloads:
+        raise ScanPageError("missing_page_qr", pdf_page=pdf_page)
+    if len(payloads) != 1:
+        raise ScanPageError("conflicting_page_qr", pdf_page=pdf_page)
+    match = PAGE_QR_PATTERN.fullmatch(next(iter(payloads)))
+    if match is None or int(match[1]) > 2**63 - 1:
+        raise ScanPageError("invalid_page_qr", pdf_page=pdf_page)
+    return int(match[1]), int(match[2]) if match[2] else None
+
+
+def group_scan_pages(document):
+    detector = cv2.QRCodeDetector()
+    sheets = {}
+    for page in document:
+        if page.rotation:
+            page.remove_rotation()
+        payloads, masks = read_page_qr_codes(page, detector)
+        sheet_id, question = identify_page(payloads, page.number + 1)
+        sheet_pages = sheets.setdefault(sheet_id, {})
+        if question in sheet_pages:
+            label = "the cover" if question is None else f"answer page {question}"
+            raise ScanPageError("duplicate_scan_page", sheet_id=sheet_id, label=label)
+        sheet_pages[question] = (page.number, masks)
+
+    for sheet_id, sheet_pages in sorted(sheets.items()):
+        missing = [str(question) for question in QUESTION_NUMBERS if question not in sheet_pages]
+        if missing:
+            raise ScanPageError("missing_answer_pages", sheet_id=sheet_id, questions=", ".join(missing))
+    return sheets
+
+
+def anonymize_page(page, masks):
+    for mask in masks:
+        page.draw_rect(mask, color=None, fill=(0.5, 0.5, 0.5), overlay=True)
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csRGB, alpha=False)
+    png = pixmap.tobytes("png")
+    # Flatten the result so removing PDF overlays cannot recover a QR code.
+    with pymupdf.open() as masked:
+        output_page = masked.new_page(width=page.rect.width, height=page.rect.height)
+        output_page.insert_image(output_page.rect, stream=png)
+        return masked.tobytes(garbage=4, deflate=True), png
 
 
 def process_pdf(contents):
-    """Ignore an introductory page and export four answers per resolution sheet."""
+    """Validate the page QR codes and return the anonymized answers in question order."""
     try:
         document = pymupdf.open(stream=contents, filetype="pdf")
     except (RuntimeError, ValueError) as error:
         raise ValueError("unreadable_pdf") from error
 
-    pages = []
+    answers = []
     with document:
         if document.needs_pass:
             raise ValueError("protected_pdf")
         if not document.page_count:
             raise ValueError("empty_pdf")
-        # The supplied five-page PDFs begin with a page that is not an answer.
-        # Accept either complete four-question sheets or one introductory page
-        # followed by complete sheets. Only this in-memory copy is changed.
-        if document.page_count > 1 and document.page_count % 4 == 1:
-            document.delete_page(0)
-        if document.page_count % 4:
-            raise ValueError("invalid_page_count")
-        # Align drawing coordinates with the rendered page without changing its appearance.
-        for page in document:
-            if page.rotation:
-                page.remove_rotation()
-        page_documents = split_pdf_into_pages(document)
-        try:
-            cover_qr_codes_with_gray_squares(page_documents)
-            for page_document in page_documents:
-                page = page_document[0]
-                pixmap = page.get_pixmap(
-                    matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csRGB, alpha=False
-                )
-                png = pixmap.tobytes("png")
-                # Rebuild from the masked image so QR content cannot be recovered
-                # by removing the original script's PDF overlays.
-                with pymupdf.open() as masked:
-                    output_page = masked.new_page(width=page.rect.width, height=page.rect.height)
-                    output_page.insert_image(output_page.rect, stream=png)
-                    pages.append((masked.tobytes(garbage=4, deflate=True), png))
-        finally:
-            for page_document in page_documents:
-                if not page_document.is_closed:
-                    page_document.close()
-    return pages
+        sheets = group_scan_pages(document)
+        for sheet_id, sheet_pages in sorted(sheets.items()):
+            for question in QUESTION_NUMBERS:
+                page_index, masks = sheet_pages[question]
+                pdf, png = anonymize_page(document[page_index], masks)
+                answers.append(QuestionCorrection(
+                    sheet_id=sheet_id, question_number=question,
+                    page_pdf_file=pdf, page_png_file=png,
+                ))
+    return answers
 
 
 def positive_identifier(value, reason):
@@ -162,7 +171,7 @@ def begin_sqlite_write(session):
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def get_error_message(reason):
+def get_error_message(reason, **details):
     messages = {
         "invalid_exam_id": "Exam identifier must be a positive 64-bit integer.",
         "invalid_professor_id": "Professor identifier must be a positive 64-bit integer.",
@@ -179,14 +188,15 @@ def get_error_message(reason):
         "unreadable_pdf": "The uploaded file is not a readable PDF.",
         "protected_pdf": "Password-protected PDFs are not supported.",
         "empty_pdf": "The PDF contains no pages.",
-        "invalid_page_count": (
-            "The PDF must contain four answer pages per sheet, "
-            "optionally preceded by one introductory page."
-        ),
+        "missing_page_qr": "PDF page {pdf_page} has no readable QR code.",
+        "conflicting_page_qr": "PDF page {pdf_page} has conflicting QR codes.",
+        "invalid_page_qr": "PDF page {pdf_page} has an invalid sheet or answer number in its QR code.",
+        "duplicate_scan_page": "Sheet {sheet_id} contains {label} more than once.",
+        "missing_answer_pages": "Sheet {sheet_id} is missing answer pages: {questions}.",
         "pdf_processing_failed": "The PDF could not be processed. Please check the file and try again.",
         "invalid_grade": "Grade must be a finite, non-negative number.",
     }
-    return messages.get(reason, "Could not complete the operation.")
+    return messages.get(reason, "Could not complete the operation.").format(**details)
 
 
 def create_app(database_url=None):
@@ -307,25 +317,22 @@ def create_app(database_url=None):
                 contents = upload.read()
                 if not contents:
                     raise ValueError("empty_upload")
-                pages = process_pdf(contents)
+                answers = process_pdf(contents)
                 # Store the complete batch only after every page has been processed.
                 with Session.begin() as session:
                     source = ExamCorrectionPdf(
                         exam_id=exam_id, filename=secure_filename(upload.filename) or "scan.pdf",
-                        pdf_file=contents,
+                        pdf_file=contents, corrections=answers,
                     )
-                    source.corrections = [QuestionCorrection(
-                        sheet_number=index // 4 + 1,
-                        question_number=index % 4 + 1,
-                        page_pdf_file=pdf, page_png_file=png,
-                    ) for index, (pdf, png) in enumerate(pages)]
                     session.add(source)
+            except ScanPageError as error:
+                error_message = get_error_message(str(error), **error.details)
             except ValueError as error:
                 error_message = get_error_message(str(error))
             except RuntimeError:
                 error_message = get_error_message("pdf_processing_failed")
             else:
-                return redirect(url_for("scans_success", count=len(pages)))
+                return redirect(url_for("scans_success", count=len(answers)))
         return render_template("uploadScan.html", error=error_message)
 
     def correction_rows(evaluated=None):
@@ -337,7 +344,7 @@ def create_app(database_url=None):
             & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
         )).order_by(
             ExamCorrectionPdf.id,
-            QuestionCorrection.sheet_number,
+            QuestionCorrection.sheet_id,
             QuestionCorrection.question_number,
         )
         if evaluated is not None:

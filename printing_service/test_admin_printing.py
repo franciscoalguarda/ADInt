@@ -97,7 +97,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post("/exams/1/order-printing").status_code, 302)
         original_pdf, original_ids = self.snapshot()
         with pymupdf.open(stream=original_pdf, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 8)
+            self.assertEqual(document.page_count, 10)
             original_page_images = [page.get_pixmap().tobytes("png") for page in document]
         self.assertEqual(self.client.post("/exams/1/order-printing").status_code, 302)
         self.assertEqual(self.snapshot(), (original_pdf, original_ids))
@@ -120,7 +120,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.assertEqual(set(updated_ids), {10, 20, 30, 40})
         self.assertEqual({student: updated_ids[student] for student in original_ids}, original_ids)
         with pymupdf.open(stream=updated_pdf, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 16)
+            self.assertEqual(document.page_count, 20)
             for index, image in enumerate(original_page_images):
                 self.assertEqual(document[index].get_pixmap().tobytes("png"), image)
         self.assertEqual(self.printing_app.test_client().get("/exams/1/pdf").data, updated_pdf)
@@ -147,7 +147,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post("/exams/1/order-printing").status_code, 302)
         updated_pdf, updated_ids = self.snapshot()
         with pymupdf.open(stream=updated_pdf, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 16)
+            self.assertEqual(document.page_count, 20)
         self.assertEqual({student: updated_ids[student] for student in original_ids}, original_ids)
 
     '''
@@ -171,7 +171,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
             restarted.extensions["admin_engine"].dispose()
         updated_pdf, updated_ids = self.snapshot()
         with pymupdf.open(stream=updated_pdf, filetype="pdf") as document:
-            self.assertEqual(document.page_count, 12)
+            self.assertEqual(document.page_count, 15)
         self.assertEqual({student: updated_ids[student] for student in original_ids}, original_ids)
 
     '''

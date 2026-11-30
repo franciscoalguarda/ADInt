@@ -1,8 +1,8 @@
 # Printing Service
 
 Serviço Flask com uma página de consulta e métodos XML-RPC para
-gerar folhas de resolução. Cada aluno tem quatro páginas de resposta com o
-mesmo identificador único em QR code.
+gerar cadernos de resolução. Cada aluno recebe uma capa e quatro páginas de
+resposta identificadas por QR code.
 
 ## Executar
 
@@ -50,14 +50,16 @@ Os PDFs guardados continuam disponíveis para consulta.
 
 ## PDFs e QR codes
 
-O modelo é `printing_service/Exam-template.pdf`. A primeira página de instruções
-é omitida; as quatro páginas de questões são copiadas para cada aluno. O PDF
-tem exatamente `4 × número de alunos` páginas.
+O modelo é `printing_service/Exam-template.pdf`. Para cada aluno, o PDF inclui
+a página de instruções e as quatro páginas de resposta. A capa usa o `sheet_id`
+como conteúdo do QR, por exemplo `42`. As respostas usam `sheet_id:question_number`,
+de `42:1` a `42:4`. Os quatro cantos de cada página recebem o mesmo QR.
+O Correction descarta a capa ao preparar as respostas para os professores.
 
 Cada par exame/aluno mantém a mesma folha e o mesmo identificador em pedidos
 posteriores. Repetir um pedido sem alterações devolve o PDF existente, com os
-mesmos QR codes. Num novo pedido após inscrever mais alunos, são criadas apenas as novas folhas:
-dois alunos produzem oito páginas e quatro alunos produzem dezasseis.
+mesmos QR codes. Num novo pedido após inscrever mais alunos, são criadas apenas
+as novas folhas. Dois alunos produzem dez páginas e quatro alunos produzem vinte.
 
 Pedidos com listas anteriores não removem alunos nem invalidam QR codes já
 emitidos. Os novos alunos são acrescentados depois das folhas existentes.
@@ -93,6 +95,8 @@ Configuração opcional:
 - `PRINTING_OUTPUT_DIR`: diretoria para a cópia dos PDFs gerados.
 
 Reiniciar o Admin e o Printing Service depois de atualizar o código.
+Para testar o novo formato, gerar as folhas através do Admin com uma base de
+impressão nova após o `clean.py`.
 
 ## Testes
 
@@ -105,4 +109,4 @@ os QR codes estáveis, pedidos repetidos e simultâneos, a impressão após o ex
 as falhas na escrita da cópia. Os testes cobrem também falhas na confirmação da
 transação e a recuperação da cópia de output. `test_admin_printing.py` testa os
 dois serviços com o protocolo XML-RPC real, incluindo a preservação do PDF após novas inscrições
-e a atualização de oito para dezasseis páginas apenas após um novo pedido.
+e a atualização de dez para vinte páginas apenas após um novo pedido.

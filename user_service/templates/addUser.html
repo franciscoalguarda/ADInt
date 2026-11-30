@@ -6,8 +6,8 @@
     <h2>Add user</h2>
 
     <form method="post" action="{{ url_for('add_user') }}">
-        <label for="id">Identifier
-            <input type="number" id="id" name="id" min="1" max="9223372036854775807" required value="{{ request.form.get('id', '') }}">
+        <label for="civil_id">Civil ID number (students only)
+            <input type="text" id="civil_id" name="civil_id" autocomplete="off">
         </label>
 
         <label for="name">Name
@@ -20,7 +20,7 @@
 
         <fieldset aria-describedby="roles-help">
             <legend>Roles</legend>
-            <p id="roles-help">Select at least one role.</p>
+            <p id="roles-help">Select one role. Professor and Exam invigilator can also be selected together.</p>
             {% for role in roles %}
                 <label class="checkbox">
                     <input type="checkbox" name="role" value="{{ role }}"
@@ -37,5 +37,30 @@
 
         <button type="submit">Add user</button>
     </form>
+
+    <script>
+        const roleInputs = document.querySelectorAll('input[name="role"]');
+        const studentRole = document.querySelector('input[name="role"][value="Student"]');
+        const civilId = document.getElementById('civil_id');
+        const exclusiveRoles = new Set(['Student', 'Administrator']);
+
+        function updateFormFields() {
+            const selectedRoles = Array.from(roleInputs).filter(role => role.checked);
+            const exclusiveSelected = selectedRoles.some(role => exclusiveRoles.has(role.value));
+
+            for (const role of roleInputs) {
+                const incompatible = exclusiveSelected || (selectedRoles.length > 0 && exclusiveRoles.has(role.value));
+                role.disabled = !role.checked && incompatible;
+            }
+
+            civilId.disabled = !studentRole.checked;
+            civilId.required = studentRole.checked;
+        }
+
+        for (const role of roleInputs) {
+            role.addEventListener('change', updateFormFields);
+        }
+        updateFormFields();
+    </script>
 
 {% endblock %}

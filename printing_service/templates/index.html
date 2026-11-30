@@ -82,7 +82,7 @@
                   <td class="printing-course">{{ row.exam.course }}</td>
                   <td><time datetime="{{ row.exam.exam_date.isoformat() }}">{{ row.exam.exam_date.isoformat() }}</time></td>
                   <td class="printing-number">{{ row.sheet_count }}</td>
-                  <td class="printing-number">{{ row.sheet_count * 4 }}</td>
+                  <td class="printing-number">{{ row.page_count }}</td>
                   <td>
                     <div class="printing-pdf-actions">
                       <a class="printing-pdf-link" href="{{ url_for('view_exam_pdf', exam_id=row.exam.id) }}" aria-label="Open PDF for {{ row.exam.course }}, exam {{ row.exam.id }}">
@@ -120,7 +120,7 @@
         <li><div><strong>Order printing</strong><p>Request the exam resolution sheets from the exam list.</p></div></li>
         <li><div><strong>View or save</strong><p>Open the PDF or save its latest version to the output folder.</p></div></li>
       </ol>
-      <p class="printing-note">Each resolution sheet contains four answer pages. Existing QR codes remain unchanged when the PDF is updated.</p>
+      <p class="printing-note">Each resolution sheet contains a cover page and four answer pages.</p>
     </section>
   </div>
 {% endblock %}

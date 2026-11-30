@@ -7,9 +7,8 @@ Implementa as funcionalidades da primeira parte do projeto:
 - **SU_2:** adicionar um utilizador através de um formulário.
 - **SU_3:** importar vários utilizadores através de um ficheiro CSV.
 
-Um utilizador pode ter vários papéis. As páginas de gestão da Parte 1 ainda são
-acessíveis sem autenticação. Na Parte 2, a A02 disponibiliza a validação REST
-das credenciais para o Proxy.
+As páginas de gestão da Parte 1 ainda são acessíveis sem autenticação. Na Parte 2,
+a A02 disponibiliza a validação REST das credenciais para o Proxy.
 
 ## Executar
 
@@ -64,13 +63,14 @@ desconhecida, usa um hash auxiliar em memória para reduzir a diferença de temp
 entre as duas falhas. Em caso de sucesso, a resposta contém apenas o ID e os
 papéis atribuídos à conta.
 
-Para experimentar, inicia o serviço, importa [test_users.csv](test_users.csv)
-numa base de teste pela página **Bulk Add Users** e corre na raiz do projeto o
-seguinte pedido em PowerShell.
+Para experimentar, inicia o serviço com uma base vazia e importa
+[test_users.csv](test_users.csv) pela página **Bulk Add Users**. Eva Martins
+recebe o ID `5`. Se já houver contas, confirma o ID em **List Users**.
+Corre na raiz do projeto o seguinte pedido em PowerShell.
 
 ```powershell
-$conta = Import-Csv .\user_service\test_users.csv -Encoding UTF8 | Where-Object id -eq '1005'
-$pedido = @{ user_id = $conta.id; password = $conta.password } | ConvertTo-Json -Compress
+$conta = Import-Csv .\user_service\test_users.csv -Encoding UTF8 | Where-Object name -eq 'Eva Martins'
+$pedido = @{ user_id = '5'; password = $conta.password } | ConvertTo-Json -Compress
 Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:5001/internal/authenticate' -ContentType 'application/json; charset=utf-8' -Body $pedido |
     ConvertTo-Json -Compress
 ```
@@ -78,13 +78,22 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:5001/internal/authenticate
 A resposta esperada tem este conteúdo.
 
 ```json
-{"user_id":"1005","roles":["Administrator","Professor"]}
+{"user_id":"5","roles":["Exam invigilator","Professor"]}
 ```
 
 ## Dados dos utilizadores
 
-O identificador é introduzido no formulário ou fornecido no CSV. A aplicação
-valida que é um inteiro positivo, único e não superior a `2**63 - 1`.
+O SQLite gera o identificador interno de cada conta na criação. É esse ID que
+o utilizador introduz no login e que o Admin usa para identificar o aluno nas
+inscrições.
+
+O registo de um aluno pede o número de identificação civil no campo `civil_id`.
+O User guarda-o como `civil_id_number` em `student_identities`, ligado ao ID
+interno e com uma restrição de unicidade.
+O número é texto para preservar zeros à esquerda. A validação de identidade está
+prevista para quando o vigilante lê o QR do exame e introduz o número civil do
+aluno. O User devolve o `student_id` para identificar o aluno no serviço de
+presenças. A listagem e a autenticação usam o ID interno.
 
 O nome e a password são obrigatórios e não podem conter apenas espaços.
 As passwords são guardadas como hashes, gerados por `generate_password_hash`,
@@ -102,9 +111,10 @@ Os papéis disponíveis são:
 - `Exam invigilator`
 - `Student`
 
-No formulário de criação, seleciona um ou mais papéis através das checkboxes.
-Os nomes dos papéis no CSV têm de corresponder exatamente aos valores acima.
-Papéis repetidos para o mesmo utilizador são considerados apenas uma vez.
+No formulário, seleciona um papel ou a combinação `Professor` e `Exam invigilator`.
+`Student` e `Administrator` são papéis exclusivos. O User aplica a mesma regra
+no formulário e no CSV. Os nomes dos papéis no CSV têm de corresponder exatamente
+aos valores acima. Papéis repetidos para o mesmo utilizador contam uma vez.
 Antes de guardar, a aplicação confirma que todos os papéis selecionados existem
 na base de dados. Se algum estiver em falta, apresenta uma mensagem
 e não cria o utilizador nem guarda parcialmente os seus papéis. 
@@ -113,11 +123,11 @@ No CSV, a mesma situação num utilizador novo anula toda a importação.
 ## Importação CSV
 
 O ficheiro deve ter extensão `.csv`, usar codificação **UTF-8** (com ou sem BOM)
-e separar as colunas por vírgulas. O cabeçalho deve conter as colunas
-`id`, `name`, `password` e `role`, sem nomes de colunas repetidos. A coluna
-`courses` é opcional. Quando está no cabeçalho, cada linha inclui o campo e pode
-deixá-lo vazio. As colunas de disciplinas dos formatos anteriores são lidas como
-um único conjunto.
+e separar as colunas por vírgulas. O cabeçalho deve conter `name`, `password`
+e `role`, com nomes de colunas únicos. A coluna `courses` é opcional.
+Coloca `civil_id` na primeira coluna sempre que o ficheiro tenha alunos e deixa
+esse campo vazio nas restantes contas. O SQLite atribui o ID interno durante a
+importação. O importador lê cada campo pelo nome no cabeçalho.
 
 Separa vários papéis ou disciplinas com `|` na coluna correspondente.
 Campos que contenham vírgulas devem estar entre aspas.
@@ -125,11 +135,11 @@ Campos que contenham vírgulas devem estar entre aspas.
 Exemplo:
 
 ```csv
-id,name,password,role,courses
-1001,Ana Silva,exemploAna123,Student,Matemática A|Física e Química A
-2001,João Pereira,exemploJoao123,Professor|Exam invigilator,Matemática A
-3001,"Costa, Maria",exemploMaria123,Exam invigilator,
-4001,Pedro Santos,exemploPedro123,Administrator,
+civil_id,name,password,role,courses
+01000001,Ana Silva,exemploAna123,Student,Matemática A|Física e Química A
+,João Pereira,exemploJoao123,Professor|Exam invigilator,Matemática A
+,"Costa, Maria",exemploMaria123,Exam invigilator,
+,Pedro Santos,exemploPedro123,Administrator,
 ```
 
 Para importar:
@@ -139,35 +149,27 @@ Para importar:
 3. Seleciona o ficheiro e carrega em **Import Users**.
 4. Confirma a mensagem de sucesso e os quatro utilizadores na listagem.
 
-Para importar os quatro utilizadores do exemplo, os seus identificadores devem
-estar livres na base de dados.
+Os números civis dos CSV de teste são fictícios. Ao importar `test_users.csv`
+numa base nova, os quatro alunos recebem os IDs internos `1` a `4`, usados nos
+CSV de inscrições de teste do Admin. Numa base que já tenha contas, consulta a
+listagem para saber os IDs gerados.
 
-A importação ignora utilizadores já existentes quando coincidem o nome, a
-password, os papéis e as disciplinas fornecidas. Se algum dado diferir,
-todo o novo CSV é rejeitado: a mensagem identifica o ID e a linha do conflito,
-sem apresentar passwords. Os utilizadores existentes mantêm todos os seus dados.
-O nome é comparado após remover espaços nas extremidades; os papéis são
-comparados sem considerar a ordem ou repetições; a password é verificada contra
-o hash guardado e deve coincidir exatamente.
+A importação procura contas pelo nome e ignora uma linha quando todos os dados
+coincidem. Para um aluno, confirma também se o número civil coincide com o que
+foi registado nessa conta. Se a linha tentar associar um número já registado a
+uma nova conta, o serviço rejeita o lote e indica a linha do conflito. Pessoas
+com o mesmo nome podem ter contas distintas.
 
-Um campo de disciplinas vazio declara que a conta tem zero disciplinas. Se o
-cabeçalho omitir o campo, a comparação usa o nome, a password e os papéis.
-Os nomes das disciplinas são comparados depois de remover espaços nas
-extremidades. A ordem dos nomes e as repetições são ignoradas.
-
-Para utilizadores que já existiam antes da importação, todas as ocorrências do
-ID são comparadas com os dados guardados. Uma linha correta não esconde um
-conflito numa ocorrência posterior. Para IDs novos repetidos no mesmo ficheiro,
-considera apenas a primeira ocorrência, mesmo que as seguintes tenham dados
-diferentes. Os IDs são comparados como inteiros: `1001` e `01001` identificam o
-mesmo utilizador.
+O nome e as disciplinas são comparados após remover espaços nas extremidades.
+A comparação dos papéis e das disciplinas ignora a ordem e as repetições.
+Um campo `courses` vazio ou omitido corresponde a zero disciplinas. A password
+é verificada contra o hash guardado e deve coincidir exatamente.
 
 Os utilizadores novos são guardados numa única transação. Dados inválidos num
-utilizador novo anulam todas as novas inserções dessa importação. Erros na
-estrutura do CSV ou nos identificadores também rejeitam o lote inteiro.
-A confirmação conta apenas os utilizadores novos. Se todos já existirem e os dados coincidirem,
-apresenta `No new users were imported.` (`count=0`). A criação individual pelo
-formulário continua a rejeitar identificadores já existentes.
+utilizador novo ou erros na estrutura do CSV anulam todas as novas inserções
+dessa importação. A confirmação conta apenas os utilizadores novos. Se todos
+já existirem e os dados coincidirem, apresenta `No new users were imported.`
+(`count=0`).
 
 Ficheiros sem utilizadores, cabeçalhos inválidos, linhas com um número incorreto
 de campos e ficheiros com codificação inválida são rejeitados. Linhas vazias são
@@ -189,6 +191,7 @@ As tabelas inexistentes e os papéis predefinidos são criados no arranque:
 | `users` | `id`, `name` e `password` com hash. |
 | `roles` | `id` e `name`, sendo o nome único. |
 | `user_roles` | Associação entre `user_id` e `role_id`, com chave primária composta. |
+| `student_identities` | Associação entre `student_id` e o `civil_id_number` único, para validação de identidade. |
 | `courses` | Catálogo com `id` inteiro gerado pelo SQLite e `name` único. |
 | `user_courses` | Associação entre `user_id` e `course_id`, com chave primária composta. |
 
@@ -203,7 +206,7 @@ Parte 1 regista a autorização do docente para esta organização. [Enunciado d
 | Nome | `User.name`, em `users.name`. |
 | Identificador | `User.id`, chave primária de `users`. Na autenticação, é transportado em `user_id`. |
 | Palavra-passe | `User.password`, que guarda o hash em `users.password`. |
-| Papel | `User.roles` consulta `Role.name` em `roles` através de `UserRoles` (`user_roles.user_id`, `user_roles.role_id`). Uma conta pode ter vários papéis. |
+| Papel | `User.roles` consulta `Role.name` em `roles` através de `UserRoles` (`user_roles.user_id`, `user_roles.role_id`). A combinação permitida é `Professor` com `Exam invigilator`. |
 
 A relação entre utilizadores e papéis é de muitos para muitos, permitindo que
 um utilizador tenha vários papéis e que um papel pertença a vários utilizadores.
@@ -229,10 +232,9 @@ incorreta e conta desconhecida.
 Também são verificadas as contagens da página inicial, incluindo utilizadores
 com vários papéis, a preservação dos campos após erros e os redirecionamentos
 de sucesso.
-Os testes de importação verificam também a exclusão de IDs duplicados, a
-preservação dos dados existentes, a primeira ocorrência no CSV e a confirmação
-quando não há novos utilizadores. Conflitos de nome, papéis ou password com um
-CSV anterior rejeitam todo o lote novo e preservam os registos originais.
+Os testes de importação verificam os IDs gerados, a preservação dos dados
+existentes e a confirmação quando não há novos utilizadores. Conflitos nos
+dados associados ao mesmo número civil rejeitam todo o lote novo.
 São ainda verificadas as chaves estrangeiras e a rejeição de papéis em falta
 na base de dados, incluindo o rollback de toda a importação CSV.
 

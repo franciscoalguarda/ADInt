@@ -106,7 +106,8 @@ com XML inválido ou sem uma resposta XML-RPC válida também apresentam uma
 mensagem de erro, sem provocar HTTP 500. Após sucesso, a aplicação apresenta
 uma confirmação padrão. Os PDFs podem ser consultados
 no Printing Service, que gera quatro páginas por aluno, com um identificador
-único em QR code por folha. Consultar `printing_service/README.md` para executar
+único em QR code por caderno e acrescenta o número da questão nas quatro páginas
+de resposta. Consultar `printing_service/README.md` para executar
 esse serviço.
 
 As chamadas XML-RPC usam um timeout de 30 segundos para as operações de rede,

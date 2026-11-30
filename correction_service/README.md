@@ -67,10 +67,14 @@ As rotas normais das listagens não apresentam mensagens de sucesso.
 
 ## Processamento e correção
 
-- Cada folha tem quatro questões, pela ordem 1–4. Os PDFs produzidos pelo
-  Printing Service contêm exatamente `4 × n` páginas. Também se aceitam os
-  exemplos de cinco páginas do ZIP, ignorando a primeira página introdutória
-  (`4 × n + 1`). Outros totais são rejeitados.
+- O serviço agrupa as páginas pelo `sheet_id` lido no QR e ordena as respostas
+  de cada caderno pelos números 1 a 4. A capa tem só o `sheet_id`, é opcional na
+  digitalização e fica excluída das páginas de correção, mesmo se chegar fora de ordem.
+- Uma página sem QR legível, um QR inválido ou QR diferentes na mesma página
+  impedem o upload. O serviço verifica cada caderno e indica o seu ID e o número
+  das páginas em falta ou repetidas. Estas verificações abrangem os cadernos
+  identificados no ficheiro. A confirmação de que pertencem ao exame requer
+  a integração REST do plano de trabalho (C02/D06).
 - O PDF original é preservado. As páginas usadas para correção são guardadas
   como PDF e PNG, com os QR codes detetados cobertos a cinzento.
   Antes de ocultar os códigos, normaliza-se a rotação das páginas sem alterar
@@ -90,7 +94,7 @@ intervalo e registos inexistentes devolvem 404.
 
 | Ficheiro | Conteúdo |
 | --- | --- |
-| `cs_app.py` | Configuração, rotas, validação e processamento dos PDFs. `split_pdf_into_pages()` mantém o exemplo fornecido; `cover_qr_codes_with_gray_squares()` reforça a deteção com regiões sobrepostas e códigos individuais. |
+| `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` valida cada caderno e associa as páginas às respetivas questões. |
 | `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf` e `QuestionCorrection`: atribuições, PDFs originais, páginas e correções. |
 | `templates/` | Formulários, listagens e visualização das respostas. |
 
@@ -100,11 +104,16 @@ Por omissão, usa-se o SQLite na pasta do serviço.
 As novas bases incluem restrições de unicidade para os pares exame/questão e
 exame/professor.
 
-Cada resposta guarda apenas `sheet_number` e `question_number` para identificar
-a sua posição. O trio upload/folha/questão é único. `page_number` é uma propriedade
-calculada por `(sheet_number - 1) * 4 + question_number`, sem coluna na base de
-dados. As listagens são ordenadas por upload, folha e questão.
+Cada resposta guarda o `sheet_id` e o `question_number` lidos no QR. O par é
+único dentro de cada digitalização. As listagens são ordenadas por digitalização,
+`sheet_id` e questão e apresentam os identificadores locais da digitalização
+e da resposta.
+
+Para experimentar, inicia o serviço com uma base criada após o `clean.py` e
+carrega um PDF gerado pelo Printing atual. O `Exam-resolution.pdf` fornecido
+com o projeto usa os QR da Parte 1.
 
 Os testes usam bases temporárias e inicializam o módulo com uma base em memória,
-sem criar nem modificar `correction_service/corrections.sqlite`. Incluem códigos
-QR repetidos do Printing Service e verificam cada canto das páginas PDF e PNG.
+sem criar nem modificar `correction_service/corrections.sqlite`. Cobrem páginas
+intercaladas, em falta ou duplicadas, bem como a ocultação dos QR em páginas
+rodadas nas versões PDF e PNG.

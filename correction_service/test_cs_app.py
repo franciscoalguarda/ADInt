@@ -1,4 +1,3 @@
-import base64
 import io
 import os
 import sqlite3
@@ -45,14 +44,26 @@ class CorrectionServiceTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     @staticmethod
-    def make_pdf(page_count):
-        document = pymupdf.open()
-        for number in range(1, page_count + 1):
-            page = document.new_page()
-            page.insert_text((72, 72), f"Answer page {number}")
-        contents = document.tobytes()
-        document.close()
-        return contents
+    def qr_image(payload):
+        qr = cv2.QRCodeEncoder_create().encode(payload)
+        qr = cv2.copyMakeBorder(qr, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+        qr = cv2.resize(qr, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+        return cv2.imencode(".png", qr)[1].tobytes()
+
+    @classmethod
+    def make_scan(cls, payloads):
+        with pymupdf.open() as document:
+            for payload in payloads:
+                page = document.new_page(width=300, height=400)
+                page.insert_text((110, 110), "Scanned content")
+                for corner, code in enumerate(payload.split("|") if payload else []):
+                    x = 18 + corner * 190
+                    page.insert_image(pymupdf.Rect(x, 18, x + 72, 90), stream=cls.qr_image(code))
+            return document.tobytes()
+
+    @classmethod
+    def make_pdf(cls, page_count):
+        return cls.make_scan(f"{index // 4 + 1}:{index % 4 + 1}" for index in range(page_count))
 
     def upload_pdf(self, contents, filename="scan.pdf"):
         return self.client.post(
@@ -450,7 +461,7 @@ class CorrectionServiceTests(unittest.TestCase):
             source = session.get(ExamCorrectionPdf, 1)
             answers = session.scalars(
                 select(QuestionCorrection).order_by(
-                    QuestionCorrection.sheet_number, QuestionCorrection.question_number
+                    QuestionCorrection.sheet_id, QuestionCorrection.question_number
                 )
             ).all()
             self.assertEqual(source.exam_id, 81001)
@@ -476,44 +487,44 @@ class CorrectionServiceTests(unittest.TestCase):
         )
 
     '''
-        Verify that only sheet and question positions are stored, while multiple
-        sheets remain ordered and their derived page numbers appear in the UI.
+        Verify that interleaved pages with covers at arbitrary positions are
+        grouped by sheet ID and displayed in question order.
     '''
-    def test_multiple_sheets_use_normalized_positions_and_derived_page_numbers(self):
+    def test_multiple_sheets_are_ordered_by_qr_sheet_and_question(self):
         columns = inspect(self.app.extensions["correction_engine"]).get_columns(
             "question_corrections"
         )
-        self.assertNotIn("page_number", {column["name"] for column in columns})
-        self.assertEqual(self.upload_pdf(self.make_pdf(8)).status_code, 302)
+        self.assertTrue({"sheet_number", "page_number"}.isdisjoint(column["name"] for column in columns))
+        scan = self.make_scan(("82:2", "41:4", "41:1", "82", "41:2", "82:4", "41", "82:3", "41:3", "82:1"))
+        self.assertEqual(self.upload_pdf(scan).status_code, 302)
         with self.session_factory() as session:
             answers = session.scalars(select(QuestionCorrection).order_by(
-                QuestionCorrection.sheet_number, QuestionCorrection.question_number
+                QuestionCorrection.sheet_id, QuestionCorrection.question_number
             )).all()
             self.assertEqual(
-                [(answer.sheet_number, answer.question_number) for answer in answers],
-                [(sheet, question) for sheet in (1, 2) for question in range(1, 5)],
+                [(answer.sheet_id, answer.question_number) for answer in answers],
+                [(sheet_id, question) for sheet_id in (41, 82) for question in range(1, 5)],
             )
-            self.assertEqual([answer.page_number for answer in answers], list(range(1, 9)))
             answer_id = answers[5].id
         for path in ("/answers", "/scans"):
             listing = self.client.get(path).data
             positions = [listing.index(
-                f"<td>1 / {answer.sheet_number} / {answer.page_number}</td>".encode()
+                f"<td>1 / {answer.id}</td>".encode()
             ) for answer in answers]
             self.assertEqual(positions, sorted(positions))
         self.assign_professor(question_number=2)
         response = self.client.get(f"/answers/{answer_id}/correct")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"sheet 2, page 6.", response.data)
+        self.assertIn(f"scan 1, answer {answer_id}.".encode(), response.data)
 
     '''
         Verify that a scan cannot contain the same sheet/question twice, while
-        the same question on other sheets or scans is valid and positions are checked.
+        the same question on other sheets or scans is valid.
     '''
     def test_answer_location_is_unique_per_scan_and_validated(self):
-        def answer(sheet, question):
+        def answer(sheet_id, question):
             return QuestionCorrection(
-                sheet_number=sheet, question_number=question,
+                sheet_id=sheet_id, question_number=question,
                 page_pdf_file=b"pdf", page_png_file=b"png",
             )
 
@@ -530,11 +541,11 @@ class CorrectionServiceTests(unittest.TestCase):
             session.flush()
             source_id = source.id
 
-        for sheet, question in ((1, 2), (0, 1), (1, 0), (1, 5)):
-            with self.subTest(sheet=sheet, question=question):
+        for sheet_id, question in ((1, 2), (0, 1), (1, 0), (1, 5)):
+            with self.subTest(sheet_id=sheet_id, question=question):
                 with self.assertRaises(IntegrityError):
                     with self.session_factory.begin() as session:
-                        duplicate_or_invalid = answer(sheet, question)
+                        duplicate_or_invalid = answer(sheet_id, question)
                         duplicate_or_invalid.exam_correction_pdf_id = source_id
                         session.add(duplicate_or_invalid)
         with self.session_factory() as session:
@@ -549,16 +560,12 @@ class CorrectionServiceTests(unittest.TestCase):
         detector = cv2.QRCodeDetector()
         rotations = (0, 90, 180, 270)
         with pymupdf.open() as document:
-            for rotation in rotations:
+            for question, rotation in enumerate(rotations, start=1):
                 page = document.new_page(width=595, height=842)
                 page.insert_text((200, 400), "Visible answer content")
-                for number, (x, y) in enumerate(((18, 18), (505, 18), (18, 752), (505, 752))):
-                    qr = cv2.QRCodeEncoder_create().encode(f"sheet-{rotation}-{number}")
-                    qr = cv2.copyMakeBorder(qr, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
-                    qr = cv2.resize(qr, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
-                    encoded, png = cv2.imencode(".png", qr)
-                    self.assertTrue(encoded)
-                    page.insert_image(pymupdf.Rect(x, y, x + 72, y + 72), stream=png.tobytes())
+                qr_png = self.qr_image(f"42:{question}")
+                for x, y in ((18, 18), (505, 18), (18, 752), (505, 752)):
+                    page.insert_image(pymupdf.Rect(x, y, x + 72, y + 72), stream=qr_png)
                 page.set_rotation(rotation)
             contents = document.tobytes()
 
@@ -578,7 +585,7 @@ class CorrectionServiceTests(unittest.TestCase):
         with self.session_factory() as session:
             answers = session.scalars(
                 select(QuestionCorrection).order_by(
-                    QuestionCorrection.sheet_number, QuestionCorrection.question_number
+                    QuestionCorrection.sheet_id, QuestionCorrection.question_number
                 )
             ).all()
             self.assertEqual(len(answers), 4)
@@ -608,11 +615,11 @@ class CorrectionServiceTests(unittest.TestCase):
         adding any source or answer records.
     '''
     def test_scan_with_intro_page_is_supported_and_invalid_scan_is_atomic(self):
-        self.assertEqual(self.upload_pdf(self.make_pdf(5)).status_code, 302)
+        self.assertEqual(self.upload_pdf(self.make_scan(("1", "1:1", "1:2", "1:3", "1:4"))).status_code, 302)
         with self.session_factory() as session:
             self.assertEqual(
                 session.scalar(select(QuestionCorrection.id).order_by(
-                    QuestionCorrection.sheet_number.desc(),
+                    QuestionCorrection.sheet_id.desc(),
                     QuestionCorrection.question_number.desc(),
                 )),
                 4,
@@ -620,7 +627,7 @@ class CorrectionServiceTests(unittest.TestCase):
 
         response = self.upload_pdf(self.make_pdf(3), "incomplete.pdf")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"must contain four answer pages", response.data)
+        self.assertIn(b"Sheet 1 is missing answer pages: 4.", response.data)
         self.assertNotIn("Location", response.headers)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b'value="81001"', response.data)
@@ -638,24 +645,34 @@ class CorrectionServiceTests(unittest.TestCase):
                 4,
             )
 
+    def test_scan_rejects_wrong_page_qrs_and_duplicate_or_missing_pages(self):
+        cases = (
+            (("", "1:2", "1:3", "1:4"), b"PDF page 1 has no readable QR code."),
+            (("1:5",), b"PDF page 1 has an invalid sheet or answer number"),
+            (("9223372036854775808:1",), b"PDF page 1 has an invalid sheet or answer number"),
+            (("1:1|2:1",), b"PDF page 1 has conflicting QR codes."),
+            (("1:1", "1:2", "1:2", "1:4"), b"Sheet 1 contains answer page 2 more than once."),
+            (("1", "1"), b"Sheet 1 contains the cover more than once."),
+            (("1",), b"Sheet 1 is missing answer pages: 1, 2, 3, 4."),
+            (("1:1", "1:2", "1:3", "1:4", "2", "2:2", "2:3", "2:4"),
+             b"Sheet 2 is missing answer pages: 1."),
+        )
+        for payloads, message in cases:
+            with self.subTest(payloads=payloads):
+                response = self.upload_pdf(self.make_scan(payloads))
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("Location", response.headers)
+                self.assertIn(message, response.data)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
+            self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
+
     '''
-        Verify that repeated QR codes produced by the Printing Service for sheet
-        10 are hidden in every corner of rotated PNG and PDF answer pages, even
+        Verify that repeated page QR codes for sheet 10 are hidden in every
+        corner of rotated PNG and PDF answer pages, even
         when whole-page detection misses them, while the original scan is preserved.
     '''
     def test_repeated_printing_qr_codes_are_hidden_in_every_corner(self):
-        # PNG fixture generated with the Printing Service's qrcode.make("10").
-        qr_png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAASIAAAEiAQAAAAB1xeIbAAABg0lEQVR4nO1ay26DMBCc"
-            "NUg9mj/op5BPx5/SD6iEj5GItlo/kjSHNhewsXcOCMxIGY3Xy2BCjP/hzBskQFkZ6"
-            "kSGOpGhTmSoE6WdoIQRRNON6OLzyKWori5YMwtWOfsaZWAIA3wO9Sdn+XuNZ4RlUFx"
-            "Xy6zx5ZrdJ4PK6zIdek/AuFWgy3TkvZXW7gGGn2LZ8wnUmxZYLoSaCaALBnH9FmNO"
-            "aV0d1D3frxm4UloGJXWZDliIUXLmR5OXurcyFiKn3F5qVW9aYDn6SBMw/wr5pXV"
-            "1UPe82A28xJGBeYm2DzIfWvc7e89r8DlNQJqPx1mtlWMaYJFEHMCHxiM7CT71HN3"
-            "POSbnMLClV9p5uRLDfmvGPCDnJEjjke4TEB+92nP2z5iCYLuVtBkP+Yb2+2P2MWe"
-            "Jl3LgJTb9vX7xb/S4lwYXnro2bWZy3epNUywOkJJnXuULViW6WmbZFOjh5IuJe9p"
-            "VK6urq5zzVPz6brWv96T/jap8dRhlJagTGepEhjqR8Z4TP78pzlgAMh3bAAAAAElFTkSuQmCC"
-        )
         detector = cv2.QRCodeDetector()
 
         def corners(image):
@@ -664,23 +681,25 @@ class CorrectionServiceTests(unittest.TestCase):
                 yield image[y - 16:y + 160, x - 16:x + 160]
 
         with pymupdf.open() as document:
-            for rotation in (0, 90, 180, 270):
+            for question, rotation in enumerate((0, 90, 180, 270), start=1):
                 page = document.new_page(width=595, height=842)
                 page.insert_text((200, 400), "Visible answer content")
+                payload = f"10:{question}"
+                qr_png = self.qr_image(payload)
                 for x, y in ((18, 18), (505, 18), (18, 752), (505, 752)):
                     page.insert_image(pymupdf.Rect(x, y, x + 72, y + 72), stream=qr_png)
                 page.set_rotation(rotation)
                 pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csGRAY, alpha=False)
                 image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width)
                 for corner in corners(image):
-                    self.assertEqual(detector.detectAndDecode(corner)[0], "10")
+                    self.assertEqual(detector.detectAndDecode(corner)[0], payload)
             contents = document.tobytes()
 
         self.assertEqual(self.upload_pdf(contents).status_code, 302)
         self.assertEqual(self.client.get("/scans/1/original.pdf").data, contents)
         with self.session_factory() as session:
             answers = session.scalars(select(QuestionCorrection).order_by(
-                QuestionCorrection.sheet_number, QuestionCorrection.question_number
+                QuestionCorrection.sheet_id, QuestionCorrection.question_number
             )).all()
             self.assertEqual(len(answers), 4)
             for answer in answers:
@@ -960,7 +979,7 @@ class CorrectionServiceTests(unittest.TestCase):
         with self.session_factory.begin() as session:
             source = ExamCorrectionPdf(id=identifier, exam_id=81001, filename="scan.pdf", pdf_file=pdf)
             source.corrections = [QuestionCorrection(
-                id=identifier, sheet_number=1, question_number=1,
+                id=identifier, sheet_id=1, question_number=1,
                 page_pdf_file=pdf, page_png_file=png,
             )]
             session.add(source)

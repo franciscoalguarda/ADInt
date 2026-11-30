@@ -1,11 +1,11 @@
 {% if rows %}
   <div class="table-container">
     <table>
-      <thead><tr><th>Question</th><th>Exam</th><th>Scan / sheet / page</th><th>Professor</th><th>Grade</th><th>Comment</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Question</th><th>Exam</th><th>Scan / answer</th><th>Professor</th><th>Grade</th><th>Comment</th><th>Actions</th></tr></thead>
       <tbody>{% for answer, source, assignment in rows %}
         <tr>
           <td>{{ answer.question_number }}</td><td>{{ source.exam_id }}</td>
-          <td>{{ source.id }} / {{ answer.sheet_number }} / {{ answer.page_number }}</td>
+          <td>{{ source.id }} / {{ answer.id }}</td>
           <td>{{ assignment.professor_id if assignment else 'Unassigned' }}</td>
           <td>{{ answer.grade if answer.evaluated else 'Pending' }}</td>
           <td class="comment">{{ answer.comment }}</td>

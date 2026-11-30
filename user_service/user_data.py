@@ -13,7 +13,7 @@ UserRoles = Table(
 class User(Base):
     __tablename__ = "users"
     
-    id = Column(Integer, primary_key=True)
+    id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String, nullable=False)
     password = Column(String, nullable=False)
 
@@ -25,6 +25,9 @@ class User(Base):
     course_memberships = relationship(
         "UserCourse", back_populates="user", cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+    student_identity = relationship(
+        "StudentIdentity", uselist=False, cascade="all, delete-orphan", passive_deletes=True,
     )
 
     def __repr__(self):
@@ -44,6 +47,16 @@ class Role(Base):
 
     def __repr__(self):
         return "<Role(id=%d, name='%s')>" % (self.id, self.name)
+
+
+class StudentIdentity(Base):
+    __tablename__ = "student_identities"
+    __table_args__ = (CheckConstraint("length(trim(civil_id_number)) > 0"),)
+
+    student_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False,
+    )
+    civil_id_number = Column(String, nullable=False, unique=True)
 
 
 class Course(Base):

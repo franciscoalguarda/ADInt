@@ -20,6 +20,7 @@ else:
 
 
 MAX_IDENTIFIER = 2**63 - 1
+PAGES_PER_SHEET = 5
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().with_name("printing.sqlite")
 DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().with_name("Exam-template.pdf")
 
@@ -57,9 +58,9 @@ def create_database_engine(database_url):
     return engine
 
 
-# Add the resolution sheet's identifier as a QR code in all four page corners.
-def add_qr_code(page, identifier):
-    image = qrcode.make(str(identifier))
+# Add the page's QR code in all four corners.
+def add_qr_code(page, payload):
+    image = qrcode.make(payload)
     image_data = BytesIO()
     image.save(image_data, format="PNG")
     image_bytes = image_data.getvalue()
@@ -80,10 +81,10 @@ def add_qr_code(page, identifier):
         )
 
 
-# Generate four question pages per resolution sheet, each marked with its QR code.
+# Generate one cover and four numbered answer pages per resolution sheet.
 def create_exam_pdf(template_path, sheet_ids):
     with pymupdf.open(template_path) as template:
-        if template.page_count < 5:
+        if template.page_count < PAGES_PER_SHEET:
             raise ValueError(
                 "The exam template must have an instructions page and four question pages."
             )
@@ -91,9 +92,10 @@ def create_exam_pdf(template_path, sheet_ids):
         try:
             for sheet_id in sheet_ids:
                 first_page = document.page_count
-                document.insert_pdf(template, from_page=1, to_page=4)
-                for page_number in range(first_page, first_page + 4):
-                    add_qr_code(document[page_number], sheet_id)
+                document.insert_pdf(template, from_page=0, to_page=PAGES_PER_SHEET - 1)
+                add_qr_code(document[first_page], str(sheet_id))
+                for question_number in range(1, PAGES_PER_SHEET):
+                    add_qr_code(document[first_page + question_number], f"{sheet_id}:{question_number}")
             return document.tobytes(garbage=4, deflate=True)
         finally:
             document.close()
@@ -271,6 +273,7 @@ def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLAT
                 {
                     "exam": exam,
                     "sheet_count": len(exam.sheets),
+                    "page_count": len(exam.sheets) * PAGES_PER_SHEET,
                 }
                 for exam in exams
             ]

@@ -5,9 +5,8 @@
 {% block content %}
     <h2>Bulk add users</h2>
 
-    <p>Upload a UTF-8 CSV file with <code>id</code>, <code>name</code>, <code>password</code>, <code>role</code> and an optional <code>courses</code> column.</p>
-    <p>Existing users are skipped when their name, password, roles and supplied courses match. A conflict rejects the entire CSV.</p>
-    <p>Every occurrence of an existing ID is checked for conflicts. For new IDs repeated in the same CSV, only the first occurrence is considered.</p>
+    <p>Upload a UTF-8 CSV file. Put <code>civil_id</code> first for students and leave it empty for other users. Include <code>name</code>, <code>password</code> and <code>role</code>. The <code>courses</code> column is optional.</p>
+    <p>User identifiers are generated automatically. Conflicting data for the same student civil ID rejects the entire CSV.</p>
 
     <form method="post"
           action="{{ url_for('bulk_add_users') }}"
@@ -25,12 +24,12 @@
     </form>
 
     <h3>CSV format</h3>
-    <p>Separate multiple roles or course names with <code>|</code>.</p>
+    <p>Use <code>Professor|Exam invigilator</code> for a user with both roles. Assign <code>Student</code> or <code>Administrator</code> on its own. Separate multiple course names with <code>|</code>.</p>
 
-    <pre><code>id,name,password,role,courses
-1001,Ana Silva,temporary123,Student,Matemática A|Física e Química A
-2001,Joao Pereira,temporary456,Professor|Exam invigilator,Matemática A
-3001,Maria Costa,temporary789,Exam invigilator,
-4001,Pedro Santos,temporary012,Administrator,</code></pre>
+    <pre><code>civil_id,name,password,role,courses
+01000001,Ana Silva,temporary123,Student,Matemática A|Física e Química A
+,Joao Pereira,temporary456,Professor|Exam invigilator,Matemática A
+,Maria Costa,temporary789,Exam invigilator,
+,Pedro Santos,temporary012,Administrator,</code></pre>
 
 {% endblock %}

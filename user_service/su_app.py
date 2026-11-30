@@ -12,9 +12,9 @@ from os import path
 from werkzeug.security import check_password_hash, generate_password_hash
 
 if __package__:
-    from .user_data import Base, Course, Role, User, UserCourse
+    from .user_data import Base, Course, Role, StudentIdentity, User, UserCourse
 else:
-    from user_data import Base, Course, Role, User, UserCourse
+    from user_data import Base, Course, Role, StudentIdentity, User, UserCourse
 
 app = Flask(__name__)
 
@@ -56,9 +56,6 @@ def initialize_database(database_engine):
         autoincrement_tables = set(connection.exec_driver_sql(
             "SELECT name FROM sqlite_schema WHERE type = 'table' AND upper(sql) LIKE '% AUTOINCREMENT%'"
         ).scalars())
-        if "courses" in autoincrement_tables:
-            migrate_courses(connection)
-            autoincrement_tables.remove("courses")
         remove_sequence = not autoincrement_tables and schema.has_table("sqlite_sequence")
 
     if remove_sequence:
@@ -74,7 +71,6 @@ Session = sessionmaker(bind=engine)
 
 # Database access functions
 ROLES = ["Administrator", "Professor", "Exam invigilator", "Student"]
-COURSE_COLUMNS = ("courses", "course", "student_courses", "professor_courses")
 UNKNOWN_USER_PASSWORD_HASH = generate_password_hash(token_hex(32))
 
 # Function to create default roles in the database if they do not already exist.
@@ -163,14 +159,12 @@ def validate_role_names(role_names):
     for role_name in role_names:
         if role_name not in ROLES:
             raise ValueError("invalid_role")
+    if len(role_names) > 1 and set(role_names) != {"Professor", "Exam invigilator"}:
+        raise ValueError("incompatible_roles")
 
 
 def get_course_names(user_data):
-    # Import previous CSV formats as a single list of courses.
-    values = [user_data[column] or "" for column in COURSE_COLUMNS if column in user_data]
-    if not values:
-        return None
-    return {name.strip() for value in values for name in value.split("|")} - {""}
+    return {name.strip() for name in (user_data.get("courses") or "").split("|")} - {""}
 
 
 def add_user_courses(user, names, session):
@@ -185,22 +179,47 @@ def add_user_courses(user, names, session):
     user.course_memberships.extend(UserCourse(course_id=course_id) for course_id in course_ids)
 
 
-def courses_match(user, user_data):
-    names = get_course_names(user_data)
-    return names is None or names == {member.course.name for member in user.course_memberships}
+def csv_row_matches(user, user_data, civil_id):
+    return (
+        user.name == (user_data.get("name") or "").strip()
+        and {role.name for role in user.roles} == set(get_role_names(user_data))
+        and {member.course.name for member in user.course_memberships} == get_course_names(user_data)
+        and (not civil_id or (
+            user.student_identity is not None and user.student_identity.civil_id_number == civil_id
+        ))
+        and check_password_hash(user.password, user_data.get("password") or "")
+    )
+
+
+class DuplicateCivilIdError(ValueError):
+    def __init__(self, line_number=None):
+        super().__init__("duplicate_civil_id" if line_number is None else "duplicate_csv_civil_id")
+        self.line_number = line_number
+
+
+def get_civil_id(user_data, role_names):
+    civil_id = (user_data.get("civil_id") or "").strip()
+    if "Student" in role_names:
+        if not civil_id:
+            raise ValueError("missing_civil_id")
+    elif civil_id:
+        raise ValueError("civil_id_student_only")
+    return civil_id
 
 
 # User creation and saving
 def create_user(user_data, session):
-    user_id = validate_user_id(user_data.get("id", ""))
     name = (user_data.get("name") or "").strip()
     password = user_data.get("password") or ""
     role_names = get_role_names(user_data)
 
     validate_user_details(name, password)
     validate_role_names(role_names)
-    if session.get(User, user_id) is not None:
-        raise ValueError("duplicate_id")
+    civil_id = get_civil_id(user_data, role_names)
+    if civil_id:
+        already_registered = select(StudentIdentity).where(StudentIdentity.civil_id_number == civil_id).exists()
+        if session.scalar(select(already_registered)):
+            raise DuplicateCivilIdError()
 
     role_query = select(Role).where(Role.name.in_(role_names))
     roles = session.scalars(role_query).all()
@@ -208,13 +227,15 @@ def create_user(user_data, session):
         raise ValueError("unavailable_role")
 
     user = User(
-        id=user_id,
         name=name,
         password=generate_password_hash(password),
         roles=roles,
     )
+    if civil_id:
+        user.student_identity = StudentIdentity(civil_id_number=civil_id)
     session.add(user)
     add_user_courses(user, get_course_names(user_data), session)
+    session.flush()
     return user
 
 # CSV import
@@ -227,11 +248,12 @@ def validate_csv_upload(upload):
 
 # CSV header validation
 def validate_csv_headers(headers):
-    required_columns = {"id", "name", "password", "role"}
-    missing_columns = not required_columns.issubset(headers)
-    duplicate_columns = len(headers) != len(set(headers))
+    required_columns = {"name", "password", "role"}
+    allowed_columns = required_columns | {"courses", "civil_id"}
+    actual_columns = set(headers)
+    duplicate_columns = len(headers) != len(actual_columns)
 
-    if missing_columns or duplicate_columns:
+    if not required_columns <= actual_columns <= allowed_columns or duplicate_columns:
         raise ValueError("invalid_csv_headers")
 
 # CSV reading
@@ -259,38 +281,25 @@ def get_csv_user_rows(reader):
         if any(value.strip() for value in row.values()):
             yield line_number, row
 
-class CsvUserConflictError(ValueError):
-    def __init__(self, user_id, line_number):
-        super().__init__("conflicting_csv_user")
-        self.user_id = user_id
-        self.line_number = line_number
-
-
 # CSV user saving
 def save_csv_users(reader, session):
     count = 0
-    original_users = {}
+    found_rows = False
     for line_number, row in get_csv_user_rows(reader):
-        user_id = validate_user_id(row.get("id", ""))
-        if user_id not in original_users:
-            original_users[user_id] = session.get(User, user_id)
-        elif original_users[user_id] is None:
-            # For users first created by this upload, keep the first occurrence.
+        found_rows = True
+        role_names = get_role_names(row)
+        validate_role_names(role_names)
+        civil_id = get_civil_id(row, role_names)
+        same_name = session.scalars(select(User).where(User.name == row["name"].strip()))
+        if any(csv_row_matches(user, row, civil_id) for user in same_name):
             continue
-        existing_user = original_users[user_id]
-        if existing_user is not None:
-            if (
-                existing_user.name != (row.get("name") or "").strip()
-                or {role.name for role in existing_user.roles} != set(get_role_names(row))
-                or not check_password_hash(existing_user.password, row.get("password") or "")
-                or not courses_match(existing_user, row)
-            ):
-                raise CsvUserConflictError(user_id, line_number)
-            continue
-        create_user(row, session)
+        try:
+            create_user(row, session)
+        except DuplicateCivilIdError as error:
+            raise DuplicateCivilIdError(line_number) from error
         count += 1
 
-    if not original_users:
+    if not found_rows:
         raise ValueError("empty_csv")
 
     return count
@@ -300,8 +309,7 @@ def import_users_from_csv(upload):
     try:
         reader = read_users_csv(upload)
         with Session.begin() as session:
-            # Serialize imports before checking IDs so overlapping uploads
-            # validate users committed by the previous import.
+            # Check duplicates after getting the write lock to serialize overlapping uploads.
             if session.bind.dialect.name == "sqlite":
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             return save_csv_users(reader, session)
@@ -315,22 +323,24 @@ def import_users_from_csv(upload):
 
 def get_error_message(reason, **details):
     messages = {
-        "duplicate_id": "User identifier already exists.",
+        "missing_civil_id": "A civil ID number is required for a student.",
+        "duplicate_civil_id": "This civil ID number is already registered.",
+        "civil_id_student_only": "A civil ID number can only be registered for a student.",
         "invalid_role": "Invalid user role.",
+        "incompatible_roles": "Only Professor and Exam invigilator can be combined.",
         "unavailable_role": "One or more selected roles are unavailable. Please try again later.",
         "invalid_csv": "Invalid CSV file.",
-        "invalid_id": "Invalid user identifier.",
-        "invalid_id_range": "Identifier must be a positive 64-bit integer.",
         "missing_details": "Name and password are required.",
         "missing_role": "Select at least one user role.",
         "missing_file": "Please select a CSV file.",
-        "invalid_csv_headers": "CSV must contain unique id, name, password and role columns.",
+        "invalid_csv_headers": "CSV must contain name, password and role. Only courses and civil_id are optional.",
         "invalid_csv_row": "Invalid number of CSV fields.",
         "empty_csv": "CSV file contains no users.",
         "csv_integrity_error": "Could not save the CSV import. No users were imported.",
-        "conflicting_csv_user": (
-            "User identifier {user_id} conflicts with existing user data on CSV line "
-            "{line_number}. No users were imported."
+        "user_integrity_error": "Could not save the user.",
+        "duplicate_csv_civil_id": (
+            "CSV line {line_number} contains a civil ID number that is already registered. "
+            "No users were imported."
         ),
     }
     return messages.get(
@@ -410,11 +420,13 @@ def add_user():
     if request.method == "POST":
         try:
             with Session.begin() as session:
+                if session.bind.dialect.name == "sqlite":
+                    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 create_user(request.form, session)
         except ValueError as error:
             error_message = get_error_message(str(error))
         except IntegrityError:
-            error_message = get_error_message("duplicate_id")
+            error_message = get_error_message("user_integrity_error")
         else:
             return redirect(url_for("list_users_success"))
 
@@ -427,10 +439,8 @@ def bulk_add_users():
     if request.method == "POST":
         try:
             count = import_users_from_csv(request.files.get("file"))
-        except CsvUserConflictError as error:
-            error_message = get_error_message(
-                str(error), user_id=error.user_id, line_number=error.line_number
-            )
+        except DuplicateCivilIdError as error:
+            error_message = get_error_message(str(error), line_number=error.line_number)
         except ValueError as error:
             error_message = get_error_message(str(error))
         else:

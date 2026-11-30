@@ -56,13 +56,14 @@ class UserServiceTests(unittest.TestCase):
     def test_authenticate_returns_account_id_and_all_assigned_roles(self):
         user_id = "9223372036854775807"
         password = "  exame-ç  "
-        created = self.client.post("/users/add", data={
-            "id": user_id,
-            "name": "Multi-role User",
-            "password": password,
-            "role": ["Professor", "Exam invigilator"],
-        })
-        self.assertEqual(created.status_code, 302)
+        with self.session_factory.begin() as session:
+            roles = session.scalars(select(user_service.Role).where(
+                user_service.Role.name.in_(["Professor", "Exam invigilator"]),
+            )).all()
+            session.add(user_service.User(
+                id=int(user_id), name="Multi-role User",
+                password=user_service.generate_password_hash(password), roles=roles,
+            ))
 
         response = self.client.post("/internal/authenticate", json={
             "user_id": user_id, "password": password,
@@ -78,13 +79,14 @@ class UserServiceTests(unittest.TestCase):
     def test_authenticate_rejects_wrong_password_and_unknown_account_identically(self):
         with self.session_factory.begin() as session:
             user = user_service.create_user({
-                "id": "1001", "name": "Test Student", "password": "student-password",
-                "role": "Student",
+                "name": "Test Student", "password": "student-password",
+                "role": "Student", "civil_id": "00000001",
             }, session)
+            student_id = str(user.id)
             stored_hash = user.password
 
         attempts = (
-            ("1001", "wrong-password", stored_hash),
+            (student_id, "wrong-password", stored_hash),
             ("1002", "student-password", user_service.UNKNOWN_USER_PASSWORD_HASH),
         )
         for user_id, password, expected_hash in attempts:
@@ -162,35 +164,6 @@ class UserServiceTests(unittest.TestCase):
             {"id", "name", "password"},
         )
 
-    def test_initialization_removes_course_sequence_and_preserves_existing_ids(self):
-        legacy_engine = create_engine("sqlite:///:memory:")
-        self.addCleanup(legacy_engine.dispose)
-        event.listen(legacy_engine, "connect", user_service.enable_foreign_keys)
-        with legacy_engine.begin() as connection:
-            user_service.User.__table__.create(connection)
-            connection.exec_driver_sql(
-                "CREATE TABLE courses (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "name VARCHAR NOT NULL UNIQUE)"
-            )
-            user_service.UserCourse.__table__.create(connection)
-            connection.exec_driver_sql("INSERT INTO users VALUES (1, 'Student', 'hash')")
-            connection.exec_driver_sql("INSERT INTO courses (id, name) VALUES (7, 'Biologia')")
-            connection.exec_driver_sql("INSERT INTO user_courses VALUES (1, 7)")
-            self.assertTrue(inspect(connection).has_table("sqlite_sequence"))
-
-        user_service.initialize_database(legacy_engine)
-        user_service.initialize_database(legacy_engine)
-        with legacy_engine.begin() as connection:
-            self.assertFalse(inspect(connection).has_table("sqlite_sequence"))
-            self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
-            course = connection.exec_driver_sql(
-                "SELECT courses.id, courses.name FROM courses JOIN user_courses "
-                "ON courses.id = user_courses.course_id WHERE user_courses.user_id = 1"
-            ).one()
-            self.assertEqual(course, (7, "Biologia"))
-            new_course = connection.exec_driver_sql("INSERT INTO courses (name) VALUES ('Matemática A')")
-            self.assertEqual(new_course.lastrowid, 8)
-
     def test_initialization_merges_course_associations_and_preserves_roles(self):
         legacy_engine = create_engine("sqlite:///:memory:")
         self.addCleanup(legacy_engine.dispose)
@@ -237,9 +210,10 @@ class UserServiceTests(unittest.TestCase):
     def test_user_courses_support_multiple_courses_independently_of_roles(self):
         with self.session_factory.begin() as session:
             user = user_service.create_user({
-                "id": "10", "name": "Dual Role", "password": "secret-password",
-                "role": "Student|Professor",
+                "name": "Dual Role", "password": "secret-password",
+                "role": "Professor|Exam invigilator",
             }, session)
+            user_id = user.id
             maths = user_service.Course(name="Matemática A")
             physics = user_service.Course(name="Física e Química A")
             user.course_memberships.extend([
@@ -248,15 +222,15 @@ class UserServiceTests(unittest.TestCase):
             ])
 
         with self.session_factory.begin() as session:
-            user = session.get(user_service.User, 10)
+            user = session.get(user_service.User, user_id)
             self.assertEqual(
                 {member.course.name for member in user.course_memberships},
                 {"Matemática A", "Física e Química A"},
             )
-            user.roles.remove(next(role for role in user.roles if role.name == "Student"))
+            user.roles.remove(next(role for role in user.roles if role.name == "Exam invigilator"))
 
         with self.session_factory() as session:
-            user = session.get(user_service.User, 10)
+            user = session.get(user_service.User, user_id)
             self.assertEqual(
                 {member.course.name for member in user.course_memberships},
                 {"Matemática A", "Física e Química A"},
@@ -264,16 +238,17 @@ class UserServiceTests(unittest.TestCase):
 
     def test_course_membership_rejects_duplicates_and_unknown_courses(self):
         with self.session_factory.begin() as session:
-            user_service.create_user({
-                "id": "10", "name": "Student", "password": "secret-password",
-                "role": "Student", "courses": "Matemática A",
+            user = user_service.create_user({
+                "name": "Student", "password": "secret-password",
+                "role": "Student", "courses": "Matemática A", "civil_id": "00000001",
             }, session)
+            student_id = user.id
             course_id = session.scalars(select(user_service.Course.id)).one()
 
         for candidate_id in (course_id, course_id + 1):
             with self.subTest(course=candidate_id), self.assertRaises(IntegrityError):
                 with self.session_factory.begin() as session:
-                    session.add(user_service.UserCourse(user_id=10, course_id=candidate_id))
+                    session.add(user_service.UserCourse(user_id=student_id, course_id=candidate_id))
 
     '''
         Verify that foreign keys reject associations with missing users or roles
@@ -281,18 +256,19 @@ class UserServiceTests(unittest.TestCase):
     '''
     def test_database_rejects_orphaned_user_role_associations(self):
         with self.session_factory.begin() as session:
-            user_service.create_user({
-                "id": "77001", "name": "Existing Student", "password": "test-password",
-                "role": "Student",
+            user = user_service.create_user({
+                "name": "Existing Student", "password": "test-password",
+                "role": "Student", "civil_id": "00000001",
             }, session)
+            student_id = user.id
             role_id = session.scalar(select(user_service.Role.id).where(
                 user_service.Role.name == "Student"
             ))
         associations = user_service.Base.metadata.tables["user_roles"]
         statements = (
-            associations.insert().values(user_id=77002, role_id=role_id),
-            associations.insert().values(user_id=77001, role_id=999999),
-            user_service.User.__table__.delete().where(user_service.User.id == 77001),
+            associations.insert().values(user_id=student_id + 1, role_id=role_id),
+            associations.insert().values(user_id=student_id, role_id=999999),
+            user_service.User.__table__.delete().where(user_service.User.id == student_id),
             user_service.Role.__table__.delete().where(user_service.Role.id == role_id),
         )
         for index, statement in enumerate(statements):
@@ -301,7 +277,7 @@ class UserServiceTests(unittest.TestCase):
                     with self.engine.begin() as connection:
                         connection.execute(statement)
         with self.session_factory() as session:
-            user = session.get(user_service.User, 77001)
+            user = session.get(user_service.User, student_id)
             self.assertEqual([role.name for role in user.roles], ["Student"])
             self.assertEqual(len(session.execute(select(associations)).all()), 1)
 
@@ -314,31 +290,30 @@ class UserServiceTests(unittest.TestCase):
             session.delete(session.scalar(select(user_service.Role).where(
                 user_service.Role.name == "Professor"
             )))
-        form = {"id": "77003", "name": "Missing Role User", "password": "temporary-password"}
-        for roles in (["Professor"], ["Student", "Professor"]):
+        form = {"name": "Missing Role User", "password": "temporary-password"}
+        for roles in (["Professor"], ["Exam invigilator", "Professor"]):
             with self.subTest(roles=roles):
                 response = self.client.post("/users/add", data={**form, "role": roles})
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertIn(b"One or more selected roles are unavailable. Please try again later.", response.data)
-                self.assertIn(b'value="77003"', response.data)
                 self.assertIn(b'value="Missing Role User"', response.data)
                 self.assertNotIn(b"temporary-password", response.data)
                 for role in roles:
                     self.assertRegex(response.data, f'value="{role}"\\s+checked'.encode())
                 with self.session_factory() as session:
-                    self.assertIsNone(session.get(user_service.User, 77003))
+                    self.assertIsNone(session.scalar(select(user_service.User.id)))
                     self.assertEqual(session.execute(select(
                         user_service.Base.metadata.tables["user_roles"]
                     )).all(), [])
         user_service.create_roles()
         self.assertEqual(self.client.post("/users/add", data={
-            **form, "role": ["Student", "Professor"],
+            **form, "role": ["Exam invigilator", "Professor"],
         }).status_code, 302)
         with self.session_factory() as session:
-            self.assertEqual({role.name for role in session.get(user_service.User, 77003).roles},
-                             {"Student", "Professor"})
+            self.assertEqual({role.name for role in session.scalars(select(user_service.User)).one().roles},
+                             {"Exam invigilator", "Professor"})
 
     '''
         Verify that a missing role rolls back every new user in a CSV import
@@ -349,14 +324,15 @@ class UserServiceTests(unittest.TestCase):
             session.delete(session.scalar(select(user_service.Role).where(
                 user_service.Role.name == "Professor"
             )))
-            user_service.create_user({
-                "id": "78000", "name": "Existing Student", "password": "existing-password",
-                "role": "Student",
+            existing = user_service.create_user({
+                "name": "Existing Student", "password": "existing-password",
+                "role": "Student", "civil_id": "00000001",
             }, session)
+            student_id = existing.id
         contents = (
-            "id,name,password,role\n"
-            "78001,Valid Student,first-password,Student\n"
-            "78002,Missing Role,second-password,Student|Professor\n"
+            "civil_id,name,password,role,courses\n"
+            "00000002,Valid Student,first-password,Student,\n"
+            ",Missing Role,second-password,Exam invigilator|Professor,\n"
         )
         response = self.client.post("/users/bulk-add", data={
             "file": (io.BytesIO(contents.encode()), "users.csv"),
@@ -365,8 +341,8 @@ class UserServiceTests(unittest.TestCase):
         self.assertNotIn("Location", response.headers)
         self.assertIn(b"One or more selected roles are unavailable. Please try again later.", response.data)
         with self.session_factory() as session:
-            self.assertEqual(session.scalars(select(user_service.User.id)).all(), [78000])
-            self.assertEqual([role.name for role in session.get(user_service.User, 78000).roles], ["Student"])
+            self.assertEqual(session.scalars(select(user_service.User.id)).all(), [student_id])
+            self.assertEqual([role.name for role in session.get(user_service.User, student_id).roles], ["Student"])
 
     '''
         Verify empty and populated dashboard counts, counting each user once
@@ -381,21 +357,21 @@ class UserServiceTests(unittest.TestCase):
 
         with self.session_factory.begin() as session:
             user_service.create_user({
-                "id": "76001", "name": "First User", "password": "first-password",
-                "role": "Professor|Student",
+                "name": "First User", "password": "first-password",
+                "role": "Professor|Exam invigilator",
             }, session)
             user_service.create_user({
-                "id": "76002", "name": "Second User", "password": "second-password",
-                "role": "Student",
+                "name": "Second User", "password": "second-password",
+                "role": "Student", "civil_id": "00000002",
             }, session)
 
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'id="total-users">2</dd>', response.data)
         self.assertIn(b'id="role-professor-count">1</dd>', response.data)
-        self.assertIn(b'id="role-student-count">2</dd>', response.data)
+        self.assertIn(b'id="role-student-count">1</dd>', response.data)
         self.assertIn(b'id="role-administrator-count">0</dd>', response.data)
-        self.assertIn(b'id="role-exam-invigilator-count">0</dd>', response.data)
+        self.assertIn(b'id="role-exam-invigilator-count">1</dd>', response.data)
         self.assertIn(b'href="/list_users"', response.data)
         self.assertIn(b'href="/users/add"', response.data)
         self.assertIn(b'href="/users/bulk-add"', response.data)
@@ -409,7 +385,6 @@ class UserServiceTests(unittest.TestCase):
         response = self.client.post(
             "/users/add",
             data={
-                "id": "71001",
                 "name": "Test Professor",
                 "password": "temporary-password",
                 "role": "Professor",
@@ -433,7 +408,7 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"User added successfully.", refreshed.data)
 
         with self.session_factory() as session:
-            user = session.get(user_service.User, 71001)
+            user = session.get(user_service.User, 1)
             self.assertIsNotNone(user)
             self.assertNotEqual(user.password, "temporary-password")
             self.assertTrue(check_password_hash(user.password, "temporary-password"))
@@ -442,46 +417,114 @@ class UserServiceTests(unittest.TestCase):
                 ["Matemática A"],
             )
 
+    def test_student_registration_generates_ids_and_keeps_civil_numbers_private(self):
+        form = self.client.get("/users/add")
+        self.assertLess(form.data.index(b'name="civil_id"'), form.data.index(b'name="name"'))
+        self.assertNotIn(b'name="id"', form.data)
+        for name, number in (("Ana", "00123456"), ("Bruno", "00123457")):
+            response = self.client.post("/users/add", data={
+                "name": name, "password": "test-password", "role": "Student", "civil_id": number,
+            }, follow_redirects=True)
+            self.assertIn(b"User added successfully.", response.data)
+            self.assertNotIn(number.encode(), response.data)
+        with self.session_factory() as session:
+            identities = session.scalars(select(user_service.StudentIdentity).order_by(
+                user_service.StudentIdentity.student_id,
+            )).all()
+            self.assertEqual([(entry.student_id, entry.civil_id_number) for entry in identities], [
+                (1, "00123456"), (2, "00123457"),
+            ])
+            self.assertFalse(inspect(session.connection()).has_table("sqlite_sequence"))
+        logged_in = self.client.post("/internal/authenticate", json={"user_id": "1", "password": "test-password"})
+        self.assertEqual(logged_in.get_json(), {"user_id": "1", "roles": ["Student"]})
+        rejected = self.client.post("/internal/authenticate", json={
+            "user_id": "00123456", "password": "test-password",
+        })
+        self.assertEqual(rejected.status_code, 401)
+
+    def test_registration_validates_student_civil_id(self):
+        form = {"name": "Student", "password": "test-password", "role": "Student", "civil_id": "00123456"}
+        self.assertEqual(self.client.post("/users/add", data=form).status_code, 302)
+        cases = (
+            ({"civil_id": ""}, b"A civil ID number is required"),
+            ({"name": "Another student"}, b"This civil ID number is already registered"),
+            ({"role": "Professor"}, b"can only be registered for a student"),
+        )
+        for changes, message in cases:
+            with self.subTest(changes=changes):
+                rejected = self.client.post("/users/add", data={**form, **changes})
+                self.assertEqual(rejected.status_code, 200)
+                self.assertIn(message, rejected.data)
+                self.assertNotIn(b"00123456", rejected.data)
+        with self.session_factory() as session:
+            self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+
+    def test_bulk_add_rejects_internal_id_column(self):
+        contents = b"id,name,password,role,civil_id\n42,Student,test-password,Student,00123456\n"
+        response = self.client.post("/users/bulk-add", data={
+            "file": (io.BytesIO(contents), "users.csv"),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"CSV must contain name, password and role.", response.data)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(user_service.User.id)))
+
     '''
-        Verify that multiple roles are saved and a duplicate user ID preserves
-        the error form and selected roles without redisplaying the password.
+        Verify that multiple roles are saved and the ID is generated by SQLite
+        even when a form submission includes an ID.
     '''
-    def test_add_user_accepts_multiple_roles_and_rejects_duplicate_id(self):
+    def test_add_user_accepts_multiple_roles_and_ignores_supplied_id(self):
         form = {
-            "id": "71002",
+            "id": "42",
             "name": "Multi-role User",
             "password": "temporary-password",
-            "role": ["Professor", "Administrator"],
+            "role": ["Professor", "Exam invigilator"],
         }
         response = self.client.post("/users/add", data=form)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/list_users/sucess")
         self.assertNotIn("Set-Cookie", response.headers)
-        duplicate_response = self.client.post(
-            "/users/add",
-            data={**form, "name": "Duplicate User"},
-            follow_redirects=True,
-        )
-        self.assertEqual(duplicate_response.status_code, 200)
-        self.assertEqual(duplicate_response.history, ())
-        self.assertEqual(duplicate_response.request.path, "/users/add")
-        self.assertNotIn("Location", duplicate_response.headers)
-        self.assertIn(b"already exists", duplicate_response.data)
-        self.assertIn(b'class="message error"', duplicate_response.data)
-        self.assertIn(b'value="71002"', duplicate_response.data)
-        self.assertIn(b'value="Duplicate User"', duplicate_response.data)
-        self.assertRegex(duplicate_response.data, rb'value="Professor"\s+checked')
-        self.assertRegex(duplicate_response.data, rb'value="Administrator"\s+checked')
-        self.assertNotIn(b"temporary-password", duplicate_response.data)
-        self.assertNotIn("Set-Cookie", duplicate_response.headers)
 
         with self.session_factory() as session:
-            user = session.get(user_service.User, 71002)
+            user = session.get(user_service.User, 1)
             self.assertEqual(
                 {role.name for role in user.roles},
-                {"Professor", "Administrator"},
+                {"Professor", "Exam invigilator"},
             )
-            self.assertIsNone(session.get(user_service.User, 71003))
+            self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+
+    def test_registration_rejects_incompatible_roles_in_form_and_csv(self):
+        cases = (
+            ("Student", "Professor"),
+            ("Student", "Exam invigilator"),
+            ("Student", "Administrator"),
+            ("Administrator", "Professor"),
+            ("Administrator", "Exam invigilator"),
+            ("Professor", "Exam invigilator", "Administrator"),
+        )
+        message = b"Only Professor and Exam invigilator can be combined."
+        for roles in cases:
+            with self.subTest(roles=roles):
+                civil_id = "01000001" if "Student" in roles else ""
+                form = self.client.post("/users/add", data={
+                    "civil_id": civil_id, "name": "Incompatible Roles", "password": "temporary-password",
+                    "role": list(roles),
+                })
+                self.assertEqual(form.status_code, 200)
+                self.assertIn(message, form.data)
+
+                contents = (
+                    "civil_id,name,password,role,courses\n"
+                    ",Valid First Row,first-password,Professor|Exam invigilator,\n"
+                    f"{civil_id},Incompatible Roles,temporary-password,{'|'.join(roles)},\n"
+                )
+                imported = self.client.post("/users/bulk-add", data={
+                    "file": (io.BytesIO(contents.encode()), "users.csv"),
+                })
+                self.assertEqual(imported.status_code, 200)
+                self.assertIn(message, imported.data)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(user_service.User.id)))
 
     '''
         Verify that CSV import confirms the imported count, lists both users,
@@ -489,9 +532,9 @@ class UserServiceTests(unittest.TestCase):
     '''
     def test_bulk_add_imports_csv_users_and_multiple_roles(self):
         csv_contents = (
-            "id,name,password,role,courses\n"
-            "72001,Student One,student-password,Student,Matemática A | Biologia | Biologia\n"
-            "72002,Professor Two,professor-password,Professor|Exam invigilator,  Biologia  \n"
+            "civil_id,name,password,role,courses\n"
+            "00000001,Student One,student-password,Student,Matemática A | Biologia | Biologia\n"
+            ",Professor Two,professor-password,Professor|Exam invigilator,  Biologia  \n"
         )
         response = self.client.post(
             "/users/bulk-add",
@@ -513,8 +556,8 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"Biologia", response.data)
 
         with self.session_factory() as session:
-            student = session.get(user_service.User, 72001)
-            user = session.get(user_service.User, 72002)
+            student = session.get(user_service.User, 1)
+            user = session.get(user_service.User, 2)
             biology = user.course_memberships[0].course
             self.assertEqual(biology.name, "Biologia")
             self.assertEqual(
@@ -530,13 +573,13 @@ class UserServiceTests(unittest.TestCase):
                 check_password_hash(user.password, "professor-password")
             )
 
-        legacy_csv = (
-            "id,name,password,role,student_courses,professor_courses\n"
-            "72001,Student One,student-password,Student,Biologia|Matemática A,\n"
-            "72002,Professor Two,professor-password,Professor|Exam invigilator,,Biologia\n"
+        same_users = (
+            "name,password,role,courses,civil_id\n"
+            "Student One,student-password,Student,Biologia|Matemática A,00000001\n"
+            "Professor Two,professor-password,Exam invigilator|Professor,Biologia,\n"
         )
         response = self.client.post("/users/bulk-add", data={
-            "file": (io.BytesIO(legacy_csv.encode()), "legacy.csv"),
+            "file": (io.BytesIO(same_users.encode()), "users.csv"),
         }, follow_redirects=True)
         self.assertIn(b"No new users were imported.", response.data)
 
@@ -547,10 +590,10 @@ class UserServiceTests(unittest.TestCase):
     '''
     def test_bulk_add_rejects_invalid_batch_atomically(self):
         csv_contents = (
-            "id,name,password,role\n"
-            "73001,Valid First,first-password,Student\n"
-            "73001,Repeated First,another-password,Professor\n"
-            "73002,Invalid Second,second-password,Not a role\n"
+            "name,password,role\n"
+            "Valid First,first-password,Professor\n"
+            "Valid First,first-password,Professor\n"
+            "Invalid Second,second-password,Not a role\n"
         )
         response = self.client.post(
             "/users/bulk-add",
@@ -566,20 +609,18 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b'enctype="multipart/form-data"', response.data)
         self.assertIn(b"Invalid user role", response.data)
         with self.session_factory() as session:
-            self.assertIsNone(session.get(user_service.User, 73001))
-            self.assertIsNone(session.get(user_service.User, 73002))
+            self.assertIsNone(session.scalar(select(user_service.User.id)))
 
     '''
-        Verify that repeated CSV IDs, including equivalent numeric forms, are
-        imported once with the first occurrence's name, password, and roles.
+        Verify that repeated staff rows are skipped and staff with the same name
+        and different account details receive separate IDs.
     '''
-    def test_bulk_add_skips_duplicate_ids_and_keeps_first_occurrence(self):
+    def test_bulk_add_skips_identical_staff_rows_and_allows_homonyms(self):
         duplicate_csv = (
-            "id,name,password,role\n"
-            "74001,First User,first-password,Student\n"
-            "074001,Second User,second-password,Administrator|Professor\n"
-            "74001,,,Unknown\n"
-            "74002,New User,new-password,Professor\n"
+            "name,password,role\n"
+            "Alex Silva,first-password,Exam invigilator\n"
+            "Alex Silva,first-password,Exam invigilator\n"
+            "Alex Silva,second-password,Professor\n"
         )
         response = self.client.post(
             "/users/bulk-add",
@@ -595,13 +636,13 @@ class UserServiceTests(unittest.TestCase):
         self.assertEqual(response.request.args.get("count"), "2")
         self.assertIn(b"2 users imported successfully.", response.data)
         with self.session_factory() as session:
-            self.assertEqual(session.scalars(select(user_service.User.id).order_by(user_service.User.id)).all(),
-                             [74001, 74002])
-            user = session.get(user_service.User, 74001)
-            self.assertEqual(user.name, "First User")
-            self.assertTrue(check_password_hash(user.password, "first-password"))
-            self.assertFalse(check_password_hash(user.password, "second-password"))
-            self.assertEqual([role.name for role in user.roles], ["Student"])
+            first, second = session.scalars(select(user_service.User).order_by(user_service.User.id)).all()
+            self.assertEqual((first.id, second.id), (1, 2))
+            self.assertEqual(first.name, second.name)
+            self.assertTrue(check_password_hash(first.password, "first-password"))
+            self.assertTrue(check_password_hash(second.password, "second-password"))
+            self.assertEqual([role.name for role in first.roles], ["Exam invigilator"])
+            self.assertEqual([role.name for role in second.roles], ["Professor"])
 
     '''
         Verify that matching existing users are skipped, ignoring surrounding
@@ -610,16 +651,16 @@ class UserServiceTests(unittest.TestCase):
     def test_bulk_add_skips_existing_users_and_preserves_their_data(self):
         with self.session_factory.begin() as session:
             existing = user_service.create_user({
-                "id": "74001", "name": "Existing User", "password": "original-password",
-                "role": "Student|Professor", "courses": "Biologia",
+                "name": "Existing User", "password": "original-password",
+                "role": "Professor|Exam invigilator", "courses": "Biologia",
             }, session)
             original_hash = existing.password
         contents = (
-            "id,name,password,role\n"
-            "74002,New First,first-password,Student\n"
-            "74001, Existing User ,original-password, Professor|Student|Professor \n"
-            "074001,Existing User,original-password,Student|Professor\n"
-            "74003,New Last,last-password,Professor\n"
+            "civil_id,name,password,role,courses\n"
+            "00000002,New First,first-password,Student,\n"
+            ", Existing User ,original-password, Professor|Exam invigilator|Professor ,Biologia\n"
+            ",Existing User,original-password,Exam invigilator|Professor,Biologia\n"
+            ",New Last,last-password,Professor,\n"
         )
         response = self.client.post("/users/bulk-add", data={
             "file": (io.BytesIO(contents.encode()), "users.csv"),
@@ -631,46 +672,45 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"2 users imported successfully.", response.data)
         with self.session_factory() as session:
             self.assertEqual(session.scalars(select(user_service.User.id).order_by(user_service.User.id)).all(),
-                             [74001, 74002, 74003])
-            existing = session.get(user_service.User, 74001)
+                             [1, 2, 3])
+            existing = session.get(user_service.User, 1)
             self.assertEqual(existing.name, "Existing User")
             self.assertEqual(existing.password, original_hash)
             self.assertEqual(
                 [member.course.name for member in existing.course_memberships],
                 ["Biologia"],
             )
-            self.assertEqual({role.name for role in existing.roles}, {"Student", "Professor"})
+            self.assertEqual({role.name for role in existing.roles}, {"Professor", "Exam invigilator"})
 
     '''
-        Verify that name, role, password, or course conflicts with an earlier CSV reject
-        the entire later import, report the conflicting ID and line without exposing
-        passwords, and preserve existing users and role associations.
+        Verify that name, password, or course conflicts with an earlier CSV reject
+        the entire later import, report the line, and preserve existing users
+        and role associations while keeping civil IDs and passwords private.
     '''
     def test_bulk_add_conflicts_with_an_earlier_csv_reject_the_entire_batch(self):
         first_csv = (
-            "id,name,password,role,courses\n"
-            "10,Henrique Matias,original-secret,Student|Professor,Biologia\n"
+            "civil_id,name,password,role,courses\n"
+            "00000001,Henrique Matias,original-secret,Student,Biologia\n"
         )
         response = self.client.post("/users/bulk-add", data={
             "file": (io.BytesIO(first_csv.encode()), "first.csv"),
         }, content_type="multipart/form-data")
         self.assertEqual(response.status_code, 302)
         with self.session_factory() as session:
-            original_hash = session.get(user_service.User, 10).password
+            original_hash = session.get(user_service.User, 1).password
 
         cases = (
-            ("name", "Leonardo", "original-secret", "Student|Professor", "Biologia"),
-            ("roles", "Henrique Matias", "original-secret", "Administrator", "Biologia"),
-            ("password", "Henrique Matias", "replacement-secret", "Student|Professor", "Biologia"),
-            ("course", "Henrique Matias", "original-secret", "Student|Professor", "Fisica"),
+            ("name", "Leonardo", "original-secret", "Biologia"),
+            ("password", "Henrique Matias", "replacement-secret", "Biologia"),
+            ("course", "Henrique Matias", "original-secret", "Fisica"),
         )
-        for field, name, password, roles, course in cases:
+        for field, name, password, course in cases:
             with self.subTest(field=field):
                 second_csv = (
-                    "id,name,password,role,courses\n"
-                    "20,New Before,new-before-secret,Student,\n"
-                    f"010,{name},{password},{roles},{course}\n"
-                    "30,New After,new-after-secret,Professor,\n"
+                    "civil_id,name,password,role,courses\n"
+                    ",New Before,new-before-secret,Professor,\n"
+                    f"00000001,{name},{password},Student,{course}\n"
+                    ",New After,new-after-secret,Professor,\n"
                 )
                 response = self.client.post("/users/bulk-add", data={
                     "file": (io.BytesIO(second_csv.encode()), "second.csv"),
@@ -679,32 +719,33 @@ class UserServiceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertIn(
-                    b"User identifier 10 conflicts with existing user data on CSV line 3. "
+                    b"CSV line 3 contains a civil ID number that is already registered. "
                     b"No users were imported.", response.data,
                 )
                 self.assertNotIn(b'class="message success"', response.data)
                 self.assertNotIn(b"original-secret", response.data)
                 self.assertNotIn(b"replacement-secret", response.data)
                 self.assertNotIn(b"new-before-secret", response.data)
+                self.assertNotIn(b"00000001", response.data)
                 with self.session_factory() as session:
-                    self.assertEqual(session.scalars(select(user_service.User.id)).all(), [10])
-                    existing = session.get(user_service.User, 10)
+                    self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+                    existing = session.get(user_service.User, 1)
                     self.assertEqual(existing.name, "Henrique Matias")
                     self.assertEqual(existing.password, original_hash)
                     self.assertEqual(
                         [member.course.name for member in existing.course_memberships],
                         ["Biologia"],
                     )
-                    self.assertEqual({role.name for role in existing.roles}, {"Student", "Professor"})
+                    self.assertEqual({role.name for role in existing.roles}, {"Student"})
                     associations = user_service.Base.metadata.tables["user_roles"]
-                    self.assertEqual(len(session.execute(select(associations)).all()), 2)
+                    self.assertEqual(len(session.execute(select(associations)).all()), 1)
 
     '''
         Verify that importing the same users again adds no records, preserves
         existing data, and shows a repeatable zero-import confirmation.
     '''
     def test_bulk_add_only_existing_users_reports_no_new_imports(self):
-        contents = b"id,name,password,role\n74001,First User,first-password,Student\n"
+        contents = b"name,password,role,civil_id\nFirst User,first-password,Student,00000001\n"
         for expected_count in ("1", "0"):
             response = self.client.post("/users/bulk-add", data={
                 "file": (io.BytesIO(contents), "users.csv"),
@@ -716,9 +757,9 @@ class UserServiceTests(unittest.TestCase):
             self.assertNotIn("Set-Cookie", response.history[0].headers)
             self.assertNotIn("Set-Cookie", response.headers)
             with self.session_factory() as session:
-                user = session.get(user_service.User, 74001)
+                user = session.get(user_service.User, 1)
                 current = (user.name, user.password, {role.name for role in user.roles})
-                self.assertEqual(session.scalars(select(user_service.User.id)).all(), [74001])
+                self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
             if expected_count == "1":
                 original = current
             else:
@@ -730,27 +771,26 @@ class UserServiceTests(unittest.TestCase):
         self.assertIn(b"No new users were imported.", refreshed.data)
 
     '''
-        Verify that every occurrence of an existing ID is checked, so a matching
-        row cannot hide a later name, role, or password conflict in the same CSV.
+        Verify that every occurrence of a student's civil ID is checked, so a matching
+        row cannot hide a later name or password conflict in the same CSV.
         The complete new batch must be rejected without altering existing users.
     '''
-    def test_repeated_existing_ids_cannot_hide_conflicting_data(self):
-        first_csv = b"id,name,password,role\n10,Henrique Matias,original-secret,Student\n"
+    def test_repeated_civil_ids_cannot_hide_conflicting_data(self):
+        first_csv = b"civil_id,name,password,role,courses\n00000001,Henrique Matias,original-secret,Student,\n"
         self.assertEqual(self.client.post("/users/bulk-add", data={
             "file": (io.BytesIO(first_csv), "first.csv"),
         }).status_code, 302)
         cases = (
-            ("Leonardo", "original-secret", "Student"),
-            ("Henrique Matias", "replacement-secret", "Student"),
-            ("Henrique Matias", "original-secret", "Professor"),
+            ("Leonardo", "original-secret"),
+            ("Henrique Matias", "replacement-secret"),
         )
-        for name, password, role in cases:
-            with self.subTest(name=name, role=role, changed_password=password != "original-secret"):
+        for name, password in cases:
+            with self.subTest(name=name, changed_password=password != "original-secret"):
                 contents = (
-                    "id,name,password,role\n"
-                    "10,Henrique Matias,original-secret,Student\n"
-                    "20,New User,new-secret,Student\n"
-                    f"010,{name},{password},{role}\n"
+                    "civil_id,name,password,role,courses\n"
+                    "00000001,Henrique Matias,original-secret,Student,\n"
+                    ",New User,new-secret,Professor,\n"
+                    f"00000001,{name},{password},Student,\n"
                 )
                 response = self.client.post("/users/bulk-add", data={
                     "file": (io.BytesIO(contents.encode()), "second.csv"),
@@ -758,13 +798,13 @@ class UserServiceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertIn(
-                    b"User identifier 10 conflicts with existing user data on CSV line 4.",
+                    b"CSV line 4 contains a civil ID number that is already registered.",
                     response.data,
                 )
                 self.assertIn(b"No users were imported.", response.data)
                 with self.session_factory() as session:
-                    self.assertEqual(session.scalars(select(user_service.User.id)).all(), [10])
-                    existing = session.get(user_service.User, 10)
+                    self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+                    existing = session.get(user_service.User, 1)
                     self.assertEqual(existing.name, "Henrique Matias")
                     self.assertTrue(check_password_hash(existing.password, "original-secret"))
                     self.assertEqual([assigned.name for assigned in existing.roles], ["Student"])
@@ -774,7 +814,7 @@ class UserServiceTests(unittest.TestCase):
         mistaken for valid imports containing only existing users.
     '''
     def test_bulk_add_rejects_files_without_users(self):
-        for contents in (b"id,name,password,role\n", b"id,name,password,role\n\n,,,\n"):
+        for contents in (b"name,password,role\n", b"name,password,role\n\n,,\n"):
             with self.subTest(contents=contents):
                 response = self.client.post("/users/bulk-add", data={
                     "file": (io.BytesIO(contents), "empty.csv"),
@@ -798,17 +838,15 @@ class UserServiceTests(unittest.TestCase):
         self.assertNotIn(b'class="message error"', listing.data)
 
     '''
-        Verify that invalid IDs, missing details, and invalid or missing roles
+        Verify that missing details and invalid or missing roles
         display specific form errors without redirects or password disclosure.
     '''
     def test_add_user_renders_form_with_validation_messages(self):
         form = {
-            "id": "75001", "name": "Test User", "password": "test-password",
-            "role": "Student",
+            "name": "Test User", "password": "test-password",
+            "role": "Professor",
         }
         cases = (
-            ({"id": "invalid"}, b"Invalid user identifier."),
-            ({"id": "0"}, b"Identifier must be a positive 64-bit integer."),
             ({"name": ""}, b"Name and password are required."),
             ({"role": ""}, b"Select at least one user role."),
             ({"role": "Unknown"}, b"Invalid user role."),

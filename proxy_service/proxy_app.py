@@ -8,7 +8,7 @@ from time import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from flask import Flask, make_response, redirect, render_template, request, url_for
+from flask import Flask, abort, make_response, redirect, render_template, request, url_for
 from sqlalchemy import create_engine, delete, inspect, update
 from sqlalchemy.orm import sessionmaker
 
@@ -56,6 +56,55 @@ AUTH_ERRORS = {
     400: "Indica um identificador e uma palavra-passe válidos.",
     401: "Identificador ou palavra-passe incorretos.",
     503: "O serviço de utilizadores está indisponível. Tenta novamente.",
+}
+
+PORTAL_ROLES = {
+    "Administrator": {
+        "label": "Administrador",
+        "operations": (
+            "Agendar exames",
+            "Inscrever alunos",
+            "Pedir a impressão de cadernos",
+            "Atribuir professores à correção",
+            "Carregar digitalizações",
+            "Consultar estatísticas dos exames",
+        ),
+    },
+    "Professor": {
+        "label": "Professor",
+        "operations": ("Respostas por corrigir", "Respostas corrigidas"),
+    },
+    "Exam invigilator": {
+        "label": "Vigilante",
+        "operations": ("Registar a entrega de um caderno",),
+    },
+    "Student": {
+        "label": "Aluno",
+        "operations": ("Consultar os meus exames", "Consultar notas finais", "Consultar provas e correções"),
+    },
+}
+
+PORTAL_OPERATIONS = {
+    "schedule_exam": ("/admin/exams/schedule", ("GET", "POST"), ("Administrator",)),
+    "list_exams": ("/admin/exams", ("GET",), ("Administrator",)),
+    "enroll_students": ("/admin/exams/<int:exam_id>/enroll", ("GET", "POST"), ("Administrator",)),
+    "order_printing": ("/admin/exams/<int:exam_id>/order-printing", ("POST",), ("Administrator",)),
+    "exam_statistics": ("/admin/dashboard", ("GET",), ("Administrator",)),
+    "list_enrollments": ("/admin/enrollments", ("GET",), ("Student", "Administrator")),
+    "list_printed_exams": ("/printing/exams", ("GET",), ("Administrator",)),
+    "view_printed_exam": ("/printing/exams/<int:exam_id>/pdf", ("GET",), ("Administrator",)),
+    "save_printed_exam": ("/printing/exams/<int:exam_id>/pdf/save", ("POST",), ("Administrator",)),
+    "exam_presence": ("/exam-presence/", ("GET",), ("Exam invigilator",)),
+    "register_presence": ("/exam-presence/api/presences", ("POST",), ("Exam invigilator",)),
+    "assign_corrections": ("/correction/assignments", ("GET", "POST"), ("Administrator",)),
+    "upload_scan": ("/correction/scans/upload", ("GET", "POST"), ("Administrator",)),
+    "view_original_scan": ("/correction/scans/<int:scan_id>/original.pdf", ("GET",), ("Administrator",)),
+    "list_pending_answers": ("/correction/answers", ("GET",), ("Professor",)),
+    "list_corrected_answers": ("/correction/answers/corrected", ("GET",), ("Professor",)),
+    "correct_answer": ("/correction/answers/<int:answer_id>/correct", ("GET", "POST"), ("Professor",)),
+    "view_answer_page": ("/correction/answers/<int:answer_id>/page.<any(pdf,png):extension>", ("GET",), ("Professor",)),
+    "list_results": ("/grades/results", ("GET",), ("Student",)),
+    "view_resolution": ("/grades/results/<int:exam_id>/resolution.pdf", ("GET",), ("Student",)),
 }
 
 
@@ -110,20 +159,44 @@ def clear_session_cookie(response):
     return response
 
 
-@app.get("/")
-def index():
+def get_current_session(database):
     token = request.cookies.get(app.config["SESSION_COOKIE_NAME"])
     if not token:
-        return redirect(url_for("login"))
+        return None
     token_hash = hash_session_token(token)
+    user_session = database.get(ProxySession, token_hash)
+    if user_session is not None and user_session.expires_at <= int(time()):
+        database.execute(delete(ProxySession).where(ProxySession.token_hash == token_hash))
+        return None
+    return user_session
+
+
+def redirect_to_login(code=302):
+    response = redirect(url_for("login"), code=code)
+    if request.cookies.get(app.config["SESSION_COOKIE_NAME"]):
+        return clear_session_cookie(response)
+    return response
+
+
+@app.get("/")
+def index():
     with Session.begin() as database:
-        user_session = database.get(ProxySession, token_hash)
-        if user_session is None or user_session.expires_at <= int(time()):
-            if user_session is not None:
-                database.execute(delete(ProxySession).where(ProxySession.token_hash == token_hash))
-            return clear_session_cookie(redirect(url_for("login")))
+        user_session = get_current_session(database)
+        if user_session is None:
+            return redirect_to_login()
+        available_roles = {
+            role: portal for role, portal in PORTAL_ROLES.items() if role in user_session.roles
+        }
+        active_menu = available_roles.get(user_session.active_role)
+        can_switch_role = len(available_roles) > 1
+        choosing_role = can_switch_role and (active_menu is None or request.args.get("choose_role") == "1")
         response = make_response(render_template(
-            "home.html", user_id=str(user_session.user_id), roles=user_session.roles,
+            "home.html",
+            user_id=str(user_session.user_id),
+            available_roles=available_roles,
+            active_menu=active_menu,
+            can_switch_role=can_switch_role,
+            choosing_role=choosing_role,
         ))
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -143,6 +216,7 @@ def login():
     token = token_urlsafe(32)
     cookie_name = app.config["SESSION_COOKIE_NAME"]
     previous_token = request.cookies.get(cookie_name)
+    roles = identity["roles"]
     now = int(time())
     lifetime = app.config["SESSION_TTL_SECONDS"]
     with Session.begin() as database:
@@ -154,7 +228,8 @@ def login():
         database.add(ProxySession(
             token_hash=hash_session_token(token),
             user_id=int(identity["user_id"]),
-            roles=identity["roles"],
+            roles=roles,
+            active_role=roles[0] if len(roles) == 1 else None,
             expires_at=now + lifetime,
         ))
 
@@ -169,6 +244,25 @@ def login():
     return response
 
 
+@app.post("/session/role")
+def select_role():
+    requested_role = request.form.get("role")
+    with Session.begin() as database:
+        user_session = get_current_session(database)
+        if user_session is None:
+            return redirect_to_login(code=303)
+        if requested_role not in user_session.roles:
+            abort(403)
+
+        result = database.execute(update(ProxySession).where(
+            ProxySession.token_hash == user_session.token_hash,
+            ProxySession.expires_at > int(time()),
+        ).values(active_role=requested_role))
+        if result.rowcount == 0:
+            return redirect_to_login(code=303)
+    return redirect(url_for("index"), code=303)
+
+
 @app.post("/logout")
 def logout():
     token = request.cookies.get(app.config["SESSION_COOKIE_NAME"])
@@ -178,6 +272,24 @@ def logout():
                 ProxySession.token_hash == hash_session_token(token),
             ))
     return clear_session_cookie(redirect(url_for("login"), code=303))
+
+
+def portal_operation(allowed_roles, **route_values):
+    with Session.begin() as database:
+        user_session = get_current_session(database)
+        if user_session is None:
+            return redirect_to_login(code=303 if request.method == "POST" else 302)
+        if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
+            abort(403)
+    # B02 will forward the authorized request to the destination service.
+    abort(501)
+
+
+for endpoint, (path, methods, allowed_roles) in PORTAL_OPERATIONS.items():
+    app.add_url_rule(
+        path, endpoint=endpoint, view_func=portal_operation, methods=methods,
+        defaults={"allowed_roles": allowed_roles}, provide_automatic_options=False,
+    )
 
 
 if __name__ == "__main__":

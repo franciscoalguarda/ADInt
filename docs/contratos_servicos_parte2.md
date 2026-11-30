@@ -6,12 +6,12 @@ O [enunciado da Parte 2](../refs/26-27-projecto-p2.pdf) exige um identificador �
 
 | Identificador | Autoridade e âmbito | Estado no repositório ou decisão do grupo |
 | --- | --- | --- |
-| `user_id` | O superutilizador seleciona o valor ao criar a conta. O User valida e regista `User.id`, único no catálogo de contas. | Já existe. `student_id` e `professor_id` referenciam o mesmo `User.id`, validado com o papel `Student` ou `Professor`. `Role.id` é local ao User. |
-| `civil_id_number` | O número provém do documento de identificação civil. O User mantém a correspondência com a conta de aluno. | Proposto. Texto para preservar os zeros à esquerda. A correspondência é única entre números civis e contas de aluno que já tenham essa associação. |
+| `user_id` | O SQLite gera `User.id` para cada conta nova. | `student_id` e `professor_id` referenciam o mesmo `User.id`, validado com o papel correspondente. Os IDs já atribuídos mantêm-se. `Role.id` é local ao User. |
+| `civil_id_number` | O número provém do documento de identificação civil. O superutilizador fornece-o em `civil_id` e o User guarda a correspondência em `StudentIdentity`. | A associação é obrigatória para novos alunos e única por número civil. O valor é texto para preservar zeros à esquerda. A pesquisa de um aluno pelo número civil está reservada à validação de identidade pelo vigilante (C02). O sistema identifica a conta pelo `student_id`. |
 | `course_id` | O User gera `Course.id` no catálogo de disciplinas. Uma associação liga uma conta a uma disciplina pelo par `(user_id, course_id)`. | O catálogo e as associações existem no User. Os papéis são associados à conta. Os exames no Admin ainda guardam a disciplina em texto. |
 | `exam_id` | O Admin gera `Exam.id` ao agendar. Os restantes serviços referenciam esse mesmo ID. | Já existe. Uma inscrição é identificada pelo par `(exam_id, student_id)`, gerido pelo Admin. |
-| `sheet_id` | O Printing gera `ResolutionSheet.id`, único entre todos os cadernos emitidos. O QR das quatro páginas transporta esse ID. | Já existe. A reimpressão reutiliza o ID. O Printing é a fonte para validar a pertença do caderno ao exame. |
-| `assignment_id`, `scan_id`, `answer_id` | O Correction gera `ProfessorAssignment.id`, `ExamCorrectionPdf.id` e `QuestionCorrection.id`, respetivamente. | Já existem. São IDs locais do Correction. `sheet_number` indica a posição do caderno no lote. A referência a usar entre serviços para uma questão é `(exam_id, sheet_id, question_number)`, com números de questão de 1 a 4. |
+| `sheet_id` | O Printing gera `ResolutionSheet.id`, único entre todos os cadernos emitidos. O QR da capa contém `sheet_id` e o de cada resposta contém `sheet_id:question_number`. | A reimpressão reutiliza o ID. O Correction lê o QR para ordenar as respostas e detetar faltas ou duplicados. A validação do exame através do Printing está prevista para C02/D06. |
+| `assignment_id`, `scan_id`, `answer_id` | O Correction gera `ProfessorAssignment.id`, `ExamCorrectionPdf.id` e `QuestionCorrection.id`, respetivamente. | São IDs locais do Correction. A referência a usar entre serviços para uma questão é `(exam_id, sheet_id, question_number)`, com números de questão de 1 a 4. |
 | Presença | O Exam Presence confirma e mantém a associação `(exam_id, student_id, sheet_id)`. | Proposto. `(exam_id, student_id)` identifica uma presença. Cada `sheet_id` pode ter um único titular. |
 | Nota por questão | O Grades identifica cada nota pela referência `(exam_id, sheet_id, question_number)`. | Proposto, de acordo com D10 do Excel. Cada componente é uma referência ao exame, ao caderno ou à questão. A chave identifica a nota mesmo quando o seu valor muda. |
 | `event_id` | O Log atribui um ID a cada evento persistido. | Proposto, de acordo com F01 do Excel. O ID do evento permite reconciliar os registos. A referência ao recurso do pedido é interpretada no âmbito do serviço e do tipo de recurso. |
@@ -24,7 +24,7 @@ O Proxy usa o `user_id` emitido no User e o papel ativo da sessão. A opção po
 2. No exame, o vigilante seleciona a prova, indica o número civil e lê o QR. O Exam Presence resolve o número no User, confirma a inscrição no Admin e verifica no Printing se o caderno pertence ao exame.
 3. O Exam Presence guarda o número civil, `student_id`, `exam_id`, `sheet_id` e a data/hora da confirmação. O Printing mantém a associação da encomenda. É a entrega confirmada que liga o aluno à resolução para a consulta dos resultados.
 
-Por exemplo, se a conta `1001` estiver inscrita no exame `42` e o vigilante lhe entregar o caderno `702`, o registo associa `(42, 1001)` a `702`. As correções e as notas referenciam o `702` pelas suas questões. O Grades resolve a entrega a partir da conta autenticada para encontrar o caderno certo.
+Por exemplo, se a conta `1` estiver inscrita no exame `42` e o vigilante lhe entregar o caderno `702`, o registo associa `(42, 1)` a `702`. As correções e as notas referenciam o `702` pelas suas questões. O Grades resolve a entrega a partir da conta autenticada para encontrar o caderno certo.
 
 ## Convenções dos contratos
 
@@ -73,6 +73,8 @@ O Admin resolverá o nome da disciplina para compor o argumento `course` da impr
 | Correction · `GET /internal/exams/{exam_id}/scan-stats` (E01) | Admin | `exam_id` na rota | `complete_pdf_count` e `missing_pages_pdf_count`, por ficheiro distinto. Um ficheiro com falta confirmada conta uma vez. |
 | Grades · `GET /internal/exams/{exam_id}/grade-stats` (E01) | Admin | `exam_id` na rota | `corrected_sheet_count`, número de cadernos com as quatro notas confirmadas. Zero é uma nota válida. |
 
+O grupo usa o `student_id` como referência do aluno nas APIs e na chave da presença. O §2.6.1 pede também o número civil na tabela de presenças. A decisão sobre guardar esse campo na base do Exam Presence fica para C03.
+
 No fluxo de notas, o Correction conserva os comentários e as páginas. O Grades recebe a referência à questão, o valor e a revisão. No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do aluno ao `sheet_id`. O Admin combina as quatro contagens recebidas com o número de inscritos obtido localmente em `Enrollment` para construir AD_6.
 
 ### Log
@@ -92,7 +94,7 @@ O Proxy encaminha as operações públicas previstas nesta tabela. Um pedido do 
 | Serviço e operação | Papel autorizado | Dados do pedido e da resposta |
 | --- | --- | --- |
 | Proxy · `GET/POST /login`, `POST /session/role` e `POST /logout` (A03, B01) | Login para o visitante, seleção de papel e saída para o utilizador autenticado | O login recebe `user_id` e `password`. A escolha recebe apenas o nome de um papel autorizado para a sessão. A saída termina a sessão. |
-| User · `GET /list_users`, `GET/POST /users/add`, `GET/POST /users/bulk-add` (SU_1–SU_3) | Superutilizador autenticado no User | Páginas de listagem e gestão. A criação aceita `id`, `name`, `password`, `role` e as disciplinas em `courses` quando indicadas. O CSV segue os mesmos campos. A listagem apresenta IDs, nomes, papéis e disciplinas. |
+| User · `GET /list_users`, `GET/POST /users/add`, `GET/POST /users/bulk-add` (SU_1–SU_3) | Superutilizador autenticado no User | O primeiro campo do formulário e do CSV de exemplo é `civil_id`, preenchido para alunos. Seguem-se `name`, `password`, `role` e `courses`. O SQLite gera o ID interno de cada conta. A listagem apresenta IDs internos, nomes, papéis e disciplinas. |
 | Admin · `GET/POST /exams/schedule`, `GET /exams`, `GET/POST /exams/{exam_id}/enroll` (AD_1, AD_2) | `Administrator` | Agendamento com data e `course_id` proposto. Inscrição com o CSV de IDs de aluno. As páginas mostram exames, confirmações ou erros de validação. |
 | Admin · `POST /exams/{exam_id}/order-printing` e `GET /dashboard` (AD_3, AD_6) | `Administrator` | A impressão recebe o ID na rota e apresenta o resultado da encomenda. O dashboard apresenta as cinco contagens por exame. |
 | Printing · `GET /exams`, `GET /exams/{exam_id}/pdf` e `POST /exams/{exam_id}/pdf/save` (páginas existentes, §2.3) | `Administrator` | Lista com exame e número de folhas. Consulta devolve o PDF de impressão. O pedido de gravação usa o ID na rota e apresenta uma confirmação. |
@@ -110,15 +112,15 @@ Os percursos seguintes verificam os dados e as permissões previstos nos contrat
 
 ### Cadernos trocados (T01)
 
-O exame `42` é de Matemática A (`course_id` `7`). A Ana (`1001`) e o Bruno (`1002`) têm o papel `Student`, estão associados à disciplina e estão inscritos no exame. Os quatro professores têm o papel `Professor`, estão associados à mesma disciplina e cada um corrige uma questão. O Printing emitiu `701` e `702` para o exame `42`.
+O exame `42` é de Matemática A (`course_id` `7`). A Ana (`1`) e o Bruno (`2`) têm o papel `Student`, estão associados à disciplina e estão inscritos no exame. Os quatro professores têm o papel `Professor`, estão associados à mesma disciplina e cada um corrige uma questão. O Printing emitiu `701` e `702` para o exame `42`.
 
 | Aluno | Caderno previsto na encomenda | Caderno entregue e registado | Notas Q1–Q4 do caderno entregue | Resultado esperado |
 | --- | --- | --- | --- | --- |
-| Ana (`1001`) | `701` | `702` | 3, 0, 4, 2 | Nota `9` e PDF do `702` |
-| Bruno (`1002`) | `702` | `701` | 2, 1, 3, 2 | Nota `8` e PDF do `701` |
+| Ana (`1`) | `701` | `702` | 3, 0, 4, 2 | Nota `9` e PDF do `702` |
+| Bruno (`2`) | `702` | `701` | 2, 1, 3, 2 | Nota `8` e PDF do `701` |
 
 1. O vigilante envia o número civil, `exam_id` e o `sheet_id` lido. O Exam Presence recebe o `student_id` do User, confirma `enrolled: true` no Admin e recebe do Printing o `exam_id` de cada caderno. A resposta `201` confirma a entrega identificada por `(exam_id, student_id, sheet_id)`.
-2. O Correction valida os QR da digitalização antes de os ocultar e identifica as quatro questões. Cada professor recebe a sua página pelo `answer_id`, com os campos da correção. O Correction sincroniza com o Grades pela referência `(exam_id, sheet_id, question_number)`, com `grade` e `revision`.
+2. O Correction lê os QR antes de os ocultar, ignora as capas na correção e identifica as quatro questões de cada caderno, mesmo fora de ordem. Cada professor recebe a sua página pelo `answer_id`, com os campos da correção. O Correction sincroniza com o Grades pela referência `(exam_id, sheet_id, question_number)`, com `grade` e `revision`.
 3. Nas duas sessões de aluno, o caminho do PDF tem o mesmo `exam_id`. O Grades obtém a conta da sessão, confirma a inscrição e consulta o Exam Presence por `(exam_id, student_id)`. Recebe `702` para a Ana e `701` para o Bruno. Usa esse ID para escolher as notas e pedir ao Correction o PDF correspondente. A propriedade do caderno vem da entrega registada.
 
 ### QR de outro exame (C03, T02)
@@ -127,6 +129,6 @@ O vigilante seleciona `42` para a Ana, que está inscrita nesse exame, e lê `70
 
 ### Tentativa de obter o PDF de outro aluno (D13, T02)
 
-1. Na sessão da Ana, `GET /grades/results/42/resolution.pdf` devolve o PDF do `702`. O Grades usa `student_id` `1001` do contexto autenticado.
-2. Acrescentar `?student_id=1002` ou `?sheet_id=701` ao URL dá `400` com `invalid_query`. O Grades rejeita o pedido antes de consultar o ficheiro no Correction.
+1. Na sessão da Ana, `GET /grades/results/42/resolution.pdf` devolve o PDF do `702`. O Grades usa `student_id` `1` do contexto autenticado.
+2. Acrescentar `?student_id=2` ou `?sheet_id=701` ao URL dá `400` com `invalid_query`. O Grades rejeita o pedido antes de consultar o ficheiro no Correction.
 3. Pedir `GET /correction/internal/exams/42/sheets/701/correction.pdf` ao Proxy dá `404`. O endpoint de PDF do Correction aceita chamadas internas do Grades, depois de este confirmar a inscrição e a entrega. A sessão do aluno dá acesso à operação pública de ST_3.
