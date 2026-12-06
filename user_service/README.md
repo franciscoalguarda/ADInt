@@ -87,7 +87,8 @@ O SQLite gera o identificador interno de cada conta na criação. É esse ID que
 o utilizador introduz no login e que o Admin usa para identificar o aluno nas
 inscrições.
 
-O registo de um aluno pede o número de identificação civil no campo `civil_id`.
+O registo de um aluno pede exatamente oito algarismos (0 a 9) do número de
+identificação civil no campo `civil_id`, no formulário e no CSV.
 O User guarda-o como `civil_id_number` em `student_identities`, ligado ao ID
 interno e com uma restrição de unicidade.
 O número é texto para preservar zeros à esquerda. A validação de identidade está
@@ -103,8 +104,10 @@ e não são apresentadas na listagem.
 O modelo aceita várias disciplinas por conta. `Course.id` identifica a disciplina
 no catálogo e `UserCourse` liga-a à conta. Por exemplo, a mesma Matemática A pode
 estar associada às contas de Ana (`Student`) e João (`Professor`). Estas funções
-exigem pelo menos uma disciplina. No formulário, preenche **Disciplina** e
-separa os nomes com `|`.
+exigem pelo menos uma disciplina. No formulário **Adicionar utilizador**, pesquisa e
+seleciona as disciplinas do catálogo. Para criar uma disciplina, escreve o nome e
+escolhe **Adicionar «nome»**. A disciplina fica no catálogo quando guardas o utilizador.
+Se o seletor estiver indisponível, escreve os nomes no campo de texto e separa-os com `|`.
 
 Os papéis disponíveis são:
 

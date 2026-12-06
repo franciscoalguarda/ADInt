@@ -7,7 +7,7 @@
 
     <p>Carrega um ficheiro CSV em UTF-8 com as colunas <code>name</code>, <code>password</code> e <code>role</code>.</p>
     <p>Indica pelo menos uma disciplina em <code>courses</code> nas linhas de alunos e professores. Nas restantes contas, deixa esse campo vazio.</p>
-    <p> Para alunos, coloca o número de Cartão de Cidadão na última coluna, <code>civil_id</code>. Nas restantes contas, deixa esse campo vazio.</p>
+    <p>Para alunos, coloca os {{ civil_id_length }} algarismos do número de Cartão de Cidadão na última coluna, <code>civil_id</code>. Nas restantes contas, deixa esse campo vazio.</p>
 
     <form method="post"
           action="{{ url_for('bulk_add_users') }}"

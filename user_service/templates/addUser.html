@@ -2,6 +2,12 @@
 {% extends 'layout.html' %}
 {% block title %}Adicionar utilizador — Serviço de utilizadores{% endblock %}
 
+{% block page_styles %}
+    {% for component in ('dropdown', 'label', 'icon', 'transition') %}
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/components/{{ component }}.min.css">
+    {% endfor %}
+{% endblock %}
+
 {% block content %}
     {% set student_selected = 'Student' in selected_roles %}
     {% set courses_allowed = student_selected or 'Professor' in selected_roles %}
@@ -31,35 +37,118 @@
         <div id="civil-id-field"{% if not student_selected %} hidden{% endif %}>
             <label for="civil_id">Número de Cartão de Cidadão
                 <input type="text" id="civil_id" name="civil_id" autocomplete="off"
+                       inputmode="numeric" pattern="{{ civil_id_pattern }}" aria-describedby="civil-id-help"
                        {% if student_selected %}required{% else %}disabled{% endif %}>
             </label>
+            <p id="civil-id-help">Introduz exatamente {{ civil_id_length }} algarismos.</p>
         </div>
 
         <div id="courses-field"{% if not courses_allowed %} hidden{% endif %}>
-            <label for="courses">Disciplina
-                <input type="text" id="courses" name="courses" aria-describedby="courses-help"
-                       value="{{ request.form.get('courses', '') if courses_allowed else '' }}"
-                       {% if courses_allowed %}required{% else %}disabled{% endif %}>
-            </label>
+            <label for="courses">Disciplinas</label>
+            <input type="text" id="courses" name="courses" aria-describedby="courses-help"
+                   value="{{ selected_courses | sort | join(' | ') }}"
+                   {% if courses_allowed %}required{% else %}disabled{% endif %}>
+            <template id="course-picker">
+                <select id="courses" name="courses" multiple class="ui fluid search dropdown"
+                        {% if not courses_allowed %}disabled{% endif %}>
+                    {% for course in course_options %}
+                        <option value="{{ course }}"{% if course in selected_courses %} selected{% endif %}>{{ course }}</option>
+                    {% endfor %}
+                </select>
+            </template>
             <p id="courses-help">Indica pelo menos uma disciplina. Separa os nomes com <code>|</code>.</p>
         </div>
 
         <button type="submit">Adicionar utilizador</button>
     </form>
 
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/semantic.min.js"></script>
     <script>
         const roleInputs = document.querySelectorAll('input[name="role"]');
         const civilIdField = document.getElementById('civil-id-field');
         const civilId = document.getElementById('civil_id');
         const coursesField = document.getElementById('courses-field');
-        const courses = document.getElementById('courses');
+        const coursesHelp = document.getElementById('courses-help');
+        let courses = document.getElementById('courses');
         const exclusiveRoles = new Set(['Student', 'Administrator']);
+        let courseDropdown;
+        let courseSearch;
+
+        const $ = window.jQuery;
+        if ($?.fn.dropdown) {
+            const newCourseNames = new Map();
+            let searchTerm = '';
+            const picker = document.getElementById('course-picker').content.firstElementChild.cloneNode(true);
+            courses.replaceWith(picker);
+            courses = picker;
+            $(courses).dropdown({
+                placeholder: 'Pesquisa ou escreve uma disciplina',
+                fullTextSearch: 'exact',
+                ignoreDiacritics: true,
+                preserveHTML: false,
+                allowAdditions: true,
+                hideAdditions: false,
+                forceSelection: false,
+                message: {
+                    addResult: 'Adicionar «{term}»',
+                    noResults: 'Nenhuma disciplina encontrada.',
+                },
+                onSearch(term) {
+                    searchTerm = term;
+                },
+                onAdd(value, text, item) {
+                    // Fomantic escapes the text of new options before storing their values.
+                    if (item?.hasClass('addition')) newCourseNames.set(value, searchTerm);
+                },
+                onChange: updateCourseValidity,
+            });
+            courses.form.addEventListener('formdata', ({ formData }) => {
+                if (courses.disabled) return;
+                formData.delete(courses.name);
+                for (const option of courses.selectedOptions) {
+                    const name = newCourseNames.get(option.value) ?? option.value;
+                    formData.append(courses.name, name);
+                }
+            });
+            courseDropdown = $(courses.parentElement);
+            courseSearch = courses.parentElement.querySelector('input.search');
+            courseSearch.id = 'course-search';
+            courseSearch.setAttribute('aria-describedby', 'courses-help');
+            courseSearch.setAttribute('aria-required', 'true');
+            coursesField.querySelector('label').htmlFor = courseSearch.id;
+            coursesHelp.textContent = 'Seleciona uma disciplina do catálogo ou escreve um nome e escolhe «Adicionar».';
+        }
 
         function updateField(field, input, visible) {
             field.hidden = !visible;
             input.disabled = !visible;
             input.required = visible;
             if (!visible) input.value = '';
+        }
+
+        function updateCourseValidity() {
+            if (courseSearch) {
+                const missingSelection = !courses.disabled && courses.selectedOptions.length === 0;
+                courseSearch.setCustomValidity(missingSelection ? 'Seleciona pelo menos uma disciplina.' : '');
+            }
+        }
+
+        function updateCourseField(visible) {
+            if (!courseDropdown) {
+                updateField(coursesField, courses, visible);
+                return;
+            }
+
+            if (!visible && !courses.disabled) {
+                courseDropdown.dropdown('hide and clear');
+                courseDropdown.dropdown('clear');
+            }
+            coursesField.hidden = !visible;
+            courses.disabled = !visible;
+            courseSearch.disabled = !visible;
+            courseDropdown.toggleClass('disabled', !visible);
+            updateCourseValidity();
         }
 
         function updateFormFields() {
@@ -73,7 +162,7 @@
 
             const studentSelected = selectedRoles.includes('Student');
             updateField(civilIdField, civilId, studentSelected);
-            updateField(coursesField, courses, studentSelected || selectedRoles.includes('Professor'));
+            updateCourseField(studentSelected || selectedRoles.includes('Professor'));
         }
 
         for (const role of roleInputs) {

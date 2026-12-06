@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+import re
 from secrets import token_hex
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
@@ -13,9 +14,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import HTTPException
 
 if __package__:
-    from .user_data import Base, Course, Role, StudentIdentity, User, UserCourse
+    from .user_data import CIVIL_ID_LENGTH, Base, Course, Role, StudentIdentity, User, UserCourse
 else:
-    from user_data import Base, Course, Role, StudentIdentity, User, UserCourse
+    from user_data import CIVIL_ID_LENGTH, Base, Course, Role, StudentIdentity, User, UserCourse
 
 app = Flask(__name__)
 
@@ -78,6 +79,7 @@ ROLE_LABELS = {
     "Student": "Aluno",
 }
 ROLES = list(ROLE_LABELS)
+CIVIL_ID_PATTERN = rf"[0-9]{{{CIVIL_ID_LENGTH}}}"
 UNKNOWN_USER_PASSWORD_HASH = generate_password_hash(token_hex(32))
 
 
@@ -177,8 +179,16 @@ def validate_role_names(role_names):
         raise ValueError("incompatible_roles")
 
 
+def parse_course_names(values):
+    return {name.strip() for value in values for name in value.split("|")} - {""}
+
+
 def get_course_names(user_data, role_names):
-    course_names = {name.strip() for name in (user_data.get("courses") or "").split("|")} - {""}
+    if hasattr(user_data, "getlist"):
+        values = user_data.getlist("courses")
+    else:
+        values = [user_data.get("courses") or ""]
+    course_names = parse_course_names(values)
     requires_courses = not {"Student", "Professor"}.isdisjoint(role_names)
     if requires_courses and not course_names:
         raise ValueError("missing_courses")
@@ -218,10 +228,13 @@ class DuplicateCivilIdError(ValueError):
 
 
 def get_civil_id(user_data, role_names):
-    civil_id = (user_data.get("civil_id") or "").strip()
+    submitted_civil_id = user_data.get("civil_id") or ""
+    civil_id = submitted_civil_id.strip()
     if "Student" in role_names:
         if not civil_id:
             raise ValueError("missing_civil_id")
+        if not re.fullmatch(CIVIL_ID_PATTERN, submitted_civil_id):
+            raise ValueError("invalid_civil_id")
     elif civil_id:
         raise ValueError("civil_id_student_only")
     return civil_id
@@ -346,6 +359,7 @@ def import_users_from_csv(upload):
 def get_error_message(reason, **details):
     messages = {
         "missing_civil_id": "O número de Cartão de Cidadão é obrigatório para alunos.",
+        "invalid_civil_id": f"O número de Cartão de Cidadão deve ter exatamente {CIVIL_ID_LENGTH} algarismos.",
         "duplicate_civil_id": "Este número de Cartão de Cidadão já está registado.",
         "civil_id_student_only": "O número de Cartão de Cidadão só pode ser registado para alunos.",
         "missing_courses": "Indica pelo menos uma disciplina para alunos e professores.",
@@ -459,8 +473,18 @@ def add_user():
         else:
             return redirect(url_for("list_users_success"))
 
+    selected_roles = get_role_names(request.form)
+    selected_courses = set()
+    if {"Student", "Professor"}.intersection(selected_roles):
+        selected_courses = parse_course_names(request.form.getlist("courses"))
+
+    with Session() as session:
+        catalog_names = set(session.scalars(select(Course.name)))
+
     return render_template(
-        "addUser.html", roles=ROLES, selected_roles=get_role_names(request.form), error=error_message,
+        "addUser.html", roles=ROLES, selected_roles=selected_roles, error=error_message,
+        course_options=sorted(catalog_names | selected_courses, key=lambda name: (name.casefold(), name)),
+        selected_courses=selected_courses, civil_id_pattern=CIVIL_ID_PATTERN, civil_id_length=CIVIL_ID_LENGTH,
     )
 
 # SU_3 - Bulk add users
@@ -477,7 +501,7 @@ def bulk_add_users():
         else:
             return redirect(url_for("list_users_success", count=count))
 
-    return render_template("bulkAddUsers.html", error=error_message)
+    return render_template("bulkAddUsers.html", error=error_message, civil_id_length=CIVIL_ID_LENGTH)
 
 
 @app.errorhandler(HTTPException)

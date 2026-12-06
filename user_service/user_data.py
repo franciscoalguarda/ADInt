@@ -2,6 +2,7 @@ from sqlalchemy import CheckConstraint, Column, ForeignKey, Integer, String, Tab
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
+CIVIL_ID_LENGTH = 8
 
 UserRoles = Table(
     "user_roles",
@@ -51,7 +52,12 @@ class Role(Base):
 
 class StudentIdentity(Base):
     __tablename__ = "student_identities"
-    __table_args__ = (CheckConstraint("length(trim(civil_id_number)) > 0"),)
+    __table_args__ = (
+        CheckConstraint(
+            f"length(CAST(civil_id_number AS BLOB)) = {CIVIL_ID_LENGTH} "
+            f"AND civil_id_number GLOB '{'[0-9]' * CIVIL_ID_LENGTH}'"
+        ),
+    )
 
     student_id = Column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, autoincrement=False,

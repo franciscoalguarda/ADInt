@@ -433,6 +433,7 @@ class UserServiceTests(unittest.TestCase):
         self.assertLess(form.data.index(b'name="civil_id"'), form.data.index(b'name="courses"'))
         self.assertLess(form.data.index(b'name="courses"'), form.data.index(b'<button type="submit"'))
         self.assertIn(b'<div id="civil-id-field" hidden>', form.data)
+        self.assertIn(b'inputmode="numeric" pattern="[0-9]{8}"', form.data)
         self.assertIn(b'<div id="courses-field" hidden>', form.data)
         self.assertNotIn(b'name="id"', form.data)
         for name, number in (("Ana", "00123456"), ("Bruno", "00123457")):
@@ -460,6 +461,34 @@ class UserServiceTests(unittest.TestCase):
             "user_id": "00123456", "password": "test-password",
         })
         self.assertEqual(rejected.status_code, 401)
+
+    def test_registration_saves_new_and_existing_courses_from_the_picker(self):
+        course_names = ["Matemática A", "Física e Química A", "História, Cultura e Artes"]
+        with self.session_factory.begin() as session:
+            session.add_all(user_service.Course(name=name) for name in course_names)
+
+        form = self.client.get("/users/add").text
+        self.assertIn('<select id="courses" name="courses" multiple', form)
+        self.assertIn('<option value="Matemática A">Matemática A</option>', form)
+        self.assertLess(form.index('value="Física e Química A"'), form.index('value="Matemática A"'))
+
+        new_course = "Geometria Descritiva A"
+        selected_courses = [course_names[0], course_names[2], new_course]
+        data = {"name": "Ana", "password": "", "role": "Professor", "courses": selected_courses}
+        invalid = self.client.post("/users/add", data=data).text
+        for name in selected_courses:
+            self.assertIn(f'<option value="{name}" selected>{name}</option>', invalid)
+        self.assertNotIn('<option value="Física e Química A" selected>', invalid)
+        with self.session_factory() as session:
+            self.assertEqual(set(session.scalars(select(user_service.Course.name))), set(course_names))
+
+        saved = self.client.post("/users/add", data={**data, "password": "test-password"})
+        self.assertEqual(saved.status_code, 302)
+        with self.session_factory() as session:
+            user = session.scalars(select(user_service.User)).one()
+            self.assertEqual({member.course.name for member in user.course_memberships}, set(selected_courses))
+            self.assertEqual(set(session.scalars(select(user_service.Course.name))), set(course_names) | {new_course})
+        self.assertIn(f'<option value="{new_course}">{new_course}</option>', self.client.get("/users/add").text)
 
     def test_registration_restores_only_fields_applicable_to_selected_roles(self):
         cases = (
@@ -497,8 +526,14 @@ class UserServiceTests(unittest.TestCase):
             "civil_id": "00123456", "courses": "Matemática A",
         }
         self.assertEqual(self.client.post("/users/add", data=form).status_code, 302)
+        invalid_format = "O número de Cartão de Cidadão deve ter exatamente 8 algarismos."
         cases = (
             ({"civil_id": ""}, "O número de Cartão de Cidadão é obrigatório para alunos."),
+            ({"civil_id": "1234567"}, invalid_format),
+            ({"civil_id": "123456789"}, invalid_format),
+            ({"civil_id": "1234567A"}, invalid_format),
+            ({"civil_id": "1234567８"}, invalid_format),
+            ({"civil_id": " 00123456 "}, invalid_format),
             ({"name": "Another student"}, "Este número de Cartão de Cidadão já está registado."),
             ({"role": "Professor"}, "O número de Cartão de Cidadão só pode ser registado para alunos."),
         )
@@ -510,6 +545,22 @@ class UserServiceTests(unittest.TestCase):
                 self.assertNotIn(b"00123456", rejected.data)
         with self.session_factory() as session:
             self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+
+    def test_bulk_add_rejects_an_invalid_civil_id_without_saving_any_users(self):
+        for invalid_number in ("1234567", "123456789", "1234567A"):
+            with self.subTest(civil_id=invalid_number):
+                csv_contents = (
+                    "name,password,role,courses,civil_id\n"
+                    "Valid Student,test-password,Student,Biologia,00000001\n"
+                    f"Invalid Student,test-password,Student,Biologia,{invalid_number}\n"
+                )
+                response = self.client.post("/users/bulk-add", data={
+                    "file": (io.BytesIO(csv_contents.encode()), "users.csv"),
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("O número de Cartão de Cidadão deve ter exatamente 8 algarismos.", response.text)
+                with self.session_factory() as session:
+                    self.assertEqual(session.scalars(select(user_service.User.id)).all(), [])
 
     def test_bulk_add_rejects_internal_id_column(self):
         contents = b"id,name,password,role,civil_id\n42,Student,test-password,Student,00123456\n"
