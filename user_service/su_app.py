@@ -163,8 +163,11 @@ def validate_role_names(role_names):
         raise ValueError("incompatible_roles")
 
 
-def get_course_names(user_data):
-    return {name.strip() for name in (user_data.get("courses") or "").split("|")} - {""}
+def get_course_names(user_data, role_names):
+    course_names = {name.strip() for name in (user_data.get("courses") or "").split("|")} - {""}
+    if course_names and {"Student", "Professor"}.isdisjoint(role_names):
+        raise ValueError("courses_not_allowed")
+    return course_names
 
 
 def add_user_courses(user, names, session):
@@ -179,11 +182,11 @@ def add_user_courses(user, names, session):
     user.course_memberships.extend(UserCourse(course_id=course_id) for course_id in course_ids)
 
 
-def csv_row_matches(user, user_data, civil_id):
+def csv_row_matches(user, user_data, civil_id, course_names):
     return (
         user.name == (user_data.get("name") or "").strip()
         and {role.name for role in user.roles} == set(get_role_names(user_data))
-        and {member.course.name for member in user.course_memberships} == get_course_names(user_data)
+        and {member.course.name for member in user.course_memberships} == course_names
         and (not civil_id or (
             user.student_identity is not None and user.student_identity.civil_id_number == civil_id
         ))
@@ -216,6 +219,7 @@ def create_user(user_data, session):
     validate_user_details(name, password)
     validate_role_names(role_names)
     civil_id = get_civil_id(user_data, role_names)
+    course_names = get_course_names(user_data, role_names)
     if civil_id:
         already_registered = select(StudentIdentity).where(StudentIdentity.civil_id_number == civil_id).exists()
         if session.scalar(select(already_registered)):
@@ -234,7 +238,7 @@ def create_user(user_data, session):
     if civil_id:
         user.student_identity = StudentIdentity(civil_id_number=civil_id)
     session.add(user)
-    add_user_courses(user, get_course_names(user_data), session)
+    add_user_courses(user, course_names, session)
     session.flush()
     return user
 
@@ -290,8 +294,9 @@ def save_csv_users(reader, session):
         role_names = get_role_names(row)
         validate_role_names(role_names)
         civil_id = get_civil_id(row, role_names)
+        course_names = get_course_names(row, role_names)
         same_name = session.scalars(select(User).where(User.name == row["name"].strip()))
-        if any(csv_row_matches(user, row, civil_id) for user in same_name):
+        if any(csv_row_matches(user, row, civil_id, course_names) for user in same_name):
             continue
         try:
             create_user(row, session)
@@ -326,6 +331,7 @@ def get_error_message(reason, **details):
         "missing_civil_id": "A civil ID number is required for a student.",
         "duplicate_civil_id": "This civil ID number is already registered.",
         "civil_id_student_only": "A civil ID number can only be registered for a student.",
+        "courses_not_allowed": "Apenas alunos e professores podem ter disciplinas associadas.",
         "invalid_role": "Invalid user role.",
         "incompatible_roles": "Only Professor and Exam invigilator can be combined.",
         "unavailable_role": "One or more selected roles are unavailable. Please try again later.",
@@ -430,7 +436,9 @@ def add_user():
         else:
             return redirect(url_for("list_users_success"))
 
-    return render_template("addUser.html", roles=ROLES, error=error_message)
+    return render_template(
+        "addUser.html", roles=ROLES, selected_roles=get_role_names(request.form), error=error_message,
+    )
 
 # SU_3 - Bulk add users
 @app.route("/users/bulk-add", methods=["GET", "POST"])

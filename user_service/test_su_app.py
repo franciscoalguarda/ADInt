@@ -419,7 +419,11 @@ class UserServiceTests(unittest.TestCase):
 
     def test_student_registration_generates_ids_and_keeps_civil_numbers_private(self):
         form = self.client.get("/users/add")
-        self.assertLess(form.data.index(b'name="civil_id"'), form.data.index(b'name="name"'))
+        self.assertLess(form.data.index(b'</fieldset>'), form.data.index(b'name="civil_id"'))
+        self.assertLess(form.data.index(b'name="civil_id"'), form.data.index(b'name="courses"'))
+        self.assertLess(form.data.index(b'name="courses"'), form.data.index(b'<button type="submit"'))
+        self.assertIn(b'<div id="civil-id-field" hidden>', form.data)
+        self.assertIn(b'<div id="courses-field" hidden>', form.data)
         self.assertNotIn(b'name="id"', form.data)
         for name, number in (("Ana", "00123456"), ("Bruno", "00123457")):
             response = self.client.post("/users/add", data={
@@ -441,6 +445,34 @@ class UserServiceTests(unittest.TestCase):
             "user_id": "00123456", "password": "test-password",
         })
         self.assertEqual(rejected.status_code, 401)
+
+    def test_registration_restores_only_fields_applicable_to_selected_roles(self):
+        cases = (
+            (("Student",), True, True),
+            (("Professor",), False, True),
+            (("Professor", "Exam invigilator"), False, True),
+            (("Exam invigilator",), False, False),
+            (("Administrator",), False, False),
+            ((), False, False),
+        )
+        for roles, civil_visible, courses_visible in cases:
+            with self.subTest(roles=roles):
+                response = self.client.post("/users/add", data={
+                    "name": "", "password": "test-password", "role": list(roles),
+                    "civil_id": "00123456", "courses": "Matemática A",
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Name and password are required.", response.text)
+                for role in roles:
+                    self.assertRegex(response.text, rf'value="{role}"\s+checked')
+                civil_hidden = "" if civil_visible else " hidden"
+                courses_hidden = "" if courses_visible else " hidden"
+                self.assertIn(f'<div id="civil-id-field"{civil_hidden}>', response.text)
+                self.assertIn(f'<div id="courses-field"{courses_hidden}>', response.text)
+                civil_attribute = "required" if civil_visible else "disabled"
+                self.assertRegex(response.text, rf'id="civil_id"[^>]*\s{civil_attribute}>')
+                self.assertEqual('value="Matemática A"' in response.text, courses_visible)
+                self.assertNotIn("00123456", response.text)
 
     def test_registration_validates_student_civil_id(self):
         form = {"name": "Student", "password": "test-password", "role": "Student", "civil_id": "00123456"}
@@ -479,6 +511,7 @@ class UserServiceTests(unittest.TestCase):
             "name": "Multi-role User",
             "password": "temporary-password",
             "role": ["Professor", "Exam invigilator"],
+            "courses": "Matemática A",
         }
         response = self.client.post("/users/add", data=form)
         self.assertEqual(response.status_code, 302)
@@ -491,7 +524,22 @@ class UserServiceTests(unittest.TestCase):
                 {role.name for role in user.roles},
                 {"Professor", "Exam invigilator"},
             )
+            self.assertEqual([member.course.name for member in user.course_memberships], ["Matemática A"])
             self.assertEqual(session.scalars(select(user_service.User.id)).all(), [1])
+
+    def test_registration_rejects_courses_for_ineligible_roles(self):
+        for role in ("Administrator", "Exam invigilator"):
+            with self.subTest(role=role):
+                response = self.client.post("/users/add", data={
+                    "name": "New User", "password": "temporary-password",
+                    "role": role, "courses": "Matemática A",
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Apenas alunos e professores podem ter disciplinas associadas.", response.text)
+
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(user_service.User.id)))
+            self.assertIsNone(session.scalar(select(user_service.Course.id)))
 
     def test_registration_rejects_incompatible_roles_in_form_and_csv(self):
         cases = (
@@ -525,6 +573,41 @@ class UserServiceTests(unittest.TestCase):
                 self.assertIn(message, imported.data)
         with self.session_factory() as session:
             self.assertIsNone(session.scalar(select(user_service.User.id)))
+
+    def test_bulk_add_rejects_courses_for_ineligible_roles_atomically(self):
+        for role in ("Administrator", "Exam invigilator"):
+            with self.subTest(role=role):
+                csv_contents = (
+                    "name,password,role,courses\n"
+                    "Valid First,first-password,Professor|Exam invigilator,Matemática A\n"
+                    f"Invalid Second,second-password,{role},Biologia\n"
+                )
+                response = self.client.post("/users/bulk-add", data={
+                    "file": (io.BytesIO(csv_contents.encode("utf-8")), "users.csv"),
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Apenas alunos e professores podem ter disciplinas associadas.", response.text)
+
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(user_service.User.id)))
+            self.assertIsNone(session.scalar(select(user_service.Course.id)))
+
+    def test_bulk_add_validates_courses_before_skipping_identical_legacy_rows(self):
+        with self.session_factory.begin() as session:
+            user = user_service.create_user({
+                "name": "Existing User", "password": "temporary-password", "role": "Administrator",
+            }, session)
+            user_service.add_user_courses(user, {"Matemática A"}, session)
+
+        csv_contents = (
+            "name,password,role,courses\n"
+            "Existing User,temporary-password,Administrator,Matemática A\n"
+        )
+        response = self.client.post("/users/bulk-add", data={
+            "file": (io.BytesIO(csv_contents.encode("utf-8")), "users.csv"),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Apenas alunos e professores podem ter disciplinas associadas.", response.text)
 
     '''
         Verify that CSV import confirms the imported count, lists both users,

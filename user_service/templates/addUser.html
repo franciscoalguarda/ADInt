@@ -3,13 +3,11 @@
 {% block title %}Add user — User Service{% endblock %}
 
 {% block content %}
+    {% set student_selected = 'Student' in selected_roles %}
+    {% set courses_allowed = student_selected or 'Professor' in selected_roles %}
     <h2>Add user</h2>
 
     <form method="post" action="{{ url_for('add_user') }}">
-        <label for="civil_id">Civil ID number (students only)
-            <input type="text" id="civil_id" name="civil_id" autocomplete="off">
-        </label>
-
         <label for="name">Name
             <input type="text" id="name" name="name" autocomplete="name" required value="{{ request.form.get('name', '') }}">
         </label>
@@ -24,37 +22,58 @@
             {% for role in roles %}
                 <label class="checkbox">
                     <input type="checkbox" name="role" value="{{ role }}"
-                           {% if role in request.form.getlist('role') %}checked{% endif %}>
+                           {% if role in selected_roles %}checked{% endif %}>
                     {{ role }}
                 </label>
             {% endfor %}
         </fieldset>
 
-        <label for="courses">Courses (optional)
-            <input type="text" id="courses" name="courses" aria-describedby="courses-help" value="{{ request.form.get('courses', '') }}">
-        </label>
-        <p id="courses-help">Use <code>|</code> between course names.</p>
+        <div id="civil-id-field"{% if not student_selected %} hidden{% endif %}>
+            <label for="civil_id">Número de Cartão de Cidadão
+                <input type="text" id="civil_id" name="civil_id" autocomplete="off"
+                       {% if student_selected %}required{% else %}disabled{% endif %}>
+            </label>
+        </div>
+
+        <div id="courses-field"{% if not courses_allowed %} hidden{% endif %}>
+            <label for="courses">Disciplina (opcional)
+                <input type="text" id="courses" name="courses" aria-describedby="courses-help"
+                       value="{{ request.form.get('courses', '') if courses_allowed else '' }}"
+                       {% if not courses_allowed %}disabled{% endif %}>
+            </label>
+            <p id="courses-help">Separa as disciplinas com <code>|</code>.</p>
+        </div>
 
         <button type="submit">Add user</button>
     </form>
 
     <script>
         const roleInputs = document.querySelectorAll('input[name="role"]');
-        const studentRole = document.querySelector('input[name="role"][value="Student"]');
+        const civilIdField = document.getElementById('civil-id-field');
         const civilId = document.getElementById('civil_id');
+        const coursesField = document.getElementById('courses-field');
+        const courses = document.getElementById('courses');
         const exclusiveRoles = new Set(['Student', 'Administrator']);
 
+        function updateField(field, input, visible) {
+            field.hidden = !visible;
+            input.disabled = !visible;
+            if (!visible) input.value = '';
+        }
+
         function updateFormFields() {
-            const selectedRoles = Array.from(roleInputs).filter(role => role.checked);
-            const exclusiveSelected = selectedRoles.some(role => exclusiveRoles.has(role.value));
+            const selectedRoles = Array.from(roleInputs).filter(role => role.checked).map(role => role.value);
+            const exclusiveSelected = selectedRoles.some(role => exclusiveRoles.has(role));
 
             for (const role of roleInputs) {
                 const incompatible = exclusiveSelected || (selectedRoles.length > 0 && exclusiveRoles.has(role.value));
                 role.disabled = !role.checked && incompatible;
             }
 
-            civilId.disabled = !studentRole.checked;
-            civilId.required = studentRole.checked;
+            const studentSelected = selectedRoles.includes('Student');
+            updateField(civilIdField, civilId, studentSelected);
+            civilId.required = studentSelected;
+            updateField(coursesField, courses, studentSelected || selectedRoles.includes('Professor'));
         }
 
         for (const role of roleInputs) {
