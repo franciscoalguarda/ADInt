@@ -180,11 +180,16 @@ class ProxySessionTests(unittest.TestCase):
     def test_portal_operations_check_the_selected_role_not_all_assigned_roles(self):
         self.assertEqual(self.login(self.client).status_code, 303)
         with patch.object(proxy_app, "time", return_value=10_001):
-            self.assertEqual(self.client.get("/correction/answers").status_code, 403)
+            forbidden = self.client.get("/correction/answers")
+            self.assertEqual(forbidden.status_code, 403)
+            self.assertIn('<html lang="pt-PT">', forbidden.text)
+            self.assertIn("A tua sessão não tem permissão para esta operação.", forbidden.text)
             self.assertEqual(self.client.get("/exam-presence/").status_code, 403)
 
             self.assertEqual(self.client.post("/session/role", data={"role": "Professor"}).status_code, 303)
-            self.assertEqual(self.client.get("/correction/answers").status_code, 501)
+            unavailable = self.client.get("/correction/answers")
+            self.assertEqual(unavailable.status_code, 501)
+            self.assertIn("Esta operação ainda não está disponível no portal.", unavailable.text)
             self.assertEqual(self.client.get("/exam-presence/?role=Exam+invigilator").status_code, 403)
 
             self.assertEqual(self.client.post("/session/role", data={"role": "Exam invigilator"}).status_code, 303)
@@ -207,9 +212,14 @@ class ProxySessionTests(unittest.TestCase):
     def test_portal_rejects_internal_paths_and_unlisted_methods(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         with patch.object(proxy_app, "time", return_value=10_001):
-            self.assertEqual(self.client.get("/grades/internal/exams").status_code, 404)
+            missing = self.client.get("/grades/internal/exams")
+            self.assertEqual(missing.status_code, 404)
+            self.assertIn("A página pedida não foi encontrada.", missing.text)
             self.assertEqual(self.client.get("/user/list_users").status_code, 404)
-            self.assertEqual(self.client.delete("/admin/exams/schedule").status_code, 405)
+            unsupported = self.client.delete("/admin/exams/schedule")
+            self.assertEqual(unsupported.status_code, 405)
+            self.assertIn("Método de pedido não permitido.", unsupported.text)
+            self.assertIn("POST", unsupported.headers["Allow"])
 
     def test_invalid_credentials_or_unavailable_user_leave_the_portal_locked(self):
         failures = (

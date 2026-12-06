@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import pymupdf
 from flask import Flask, abort, redirect, render_template, request, send_file, url_for
+from werkzeug.exceptions import HTTPException
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -98,7 +99,7 @@ def group_scan_pages(document):
         sheet_id, question = identify_page(payloads, page.number + 1)
         sheet_pages = sheets.setdefault(sheet_id, {})
         if question in sheet_pages:
-            label = "the cover" if question is None else f"answer page {question}"
+            label = "a capa" if question is None else f"a página de resposta {question}"
             raise ScanPageError("duplicate_scan_page", sheet_id=sheet_id, label=label)
         sheet_pages[question] = (page.number, masks)
 
@@ -173,30 +174,30 @@ def begin_sqlite_write(session):
 
 def get_error_message(reason, **details):
     messages = {
-        "invalid_exam_id": "Exam identifier must be a positive 64-bit integer.",
-        "invalid_professor_id": "Professor identifier must be a positive 64-bit integer.",
-        "invalid_question_number": "Question number must be a positive 64-bit integer.",
-        "invalid_question_range": "Question number must be between 1 and 4.",
-        "assignment_changed": "This question assignment changed. Please try again.",
-        "same_assignment": "This professor is already assigned to this question.",
-        "professor_already_assigned": "This professor is already assigned to another question in this exam.",
-        "assignment_locked": "The professor cannot be changed because this exam question already has corrected answers.",
-        "missing_assignment": "Assign a professor to this exam question before correcting the answer.",
-        "missing_pdf": "Please select a PDF file.",
-        "invalid_pdf_extension": "Only PDF files are accepted.",
-        "empty_upload": "The uploaded PDF is empty.",
-        "unreadable_pdf": "The uploaded file is not a readable PDF.",
-        "protected_pdf": "Password-protected PDFs are not supported.",
-        "empty_pdf": "The PDF contains no pages.",
-        "missing_page_qr": "PDF page {pdf_page} has no readable QR code.",
-        "conflicting_page_qr": "PDF page {pdf_page} has conflicting QR codes.",
-        "invalid_page_qr": "PDF page {pdf_page} has an invalid sheet or answer number in its QR code.",
-        "duplicate_scan_page": "Sheet {sheet_id} contains {label} more than once.",
-        "missing_answer_pages": "Sheet {sheet_id} is missing answer pages: {questions}.",
-        "pdf_processing_failed": "The PDF could not be processed. Please check the file and try again.",
-        "invalid_grade": "Grade must be a finite, non-negative number.",
+        "invalid_exam_id": "O identificador do exame deve ser um inteiro positivo de 64 bits.",
+        "invalid_professor_id": "O identificador do professor deve ser um inteiro positivo de 64 bits.",
+        "invalid_question_number": "O número da questão deve ser um inteiro positivo de 64 bits.",
+        "invalid_question_range": "O número da questão deve estar entre 1 e 4.",
+        "assignment_changed": "A atribuição desta questão mudou. Tenta novamente.",
+        "same_assignment": "Este professor já está atribuído à questão.",
+        "professor_already_assigned": "Este professor já está atribuído a outra questão deste exame.",
+        "assignment_locked": "Esta questão já tem respostas corrigidas. A atribuição está bloqueada.",
+        "missing_assignment": "Atribui um professor a esta questão antes de corrigir a resposta.",
+        "missing_pdf": "Seleciona um ficheiro PDF.",
+        "invalid_pdf_extension": "Só são aceites ficheiros PDF.",
+        "empty_upload": "O ficheiro PDF está vazio.",
+        "unreadable_pdf": "O ficheiro carregado não é um PDF legível.",
+        "protected_pdf": "Carrega um PDF sem proteção por palavra-passe.",
+        "empty_pdf": "O PDF não contém páginas.",
+        "missing_page_qr": "A página {pdf_page} do PDF não tem um código QR legível.",
+        "conflicting_page_qr": "A página {pdf_page} do PDF tem códigos QR contraditórios.",
+        "invalid_page_qr": "O código QR da página {pdf_page} do PDF tem um identificador de caderno ou um número de resposta inválido.",
+        "duplicate_scan_page": "O caderno {sheet_id} contém {label} mais do que uma vez.",
+        "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
+        "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
+        "invalid_grade": "A nota deve ser um número finito maior ou igual a zero.",
     }
-    return messages.get(reason, "Could not complete the operation.").format(**details)
+    return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
 
 
 def create_app(database_url=None):
@@ -301,7 +302,7 @@ def create_app(database_url=None):
 
     @app.get("/assignments/success")
     def assignments_success():
-        return render_assignments(success="Professor assignment saved successfully.")
+        return render_assignments(success="Atribuição do professor guardada com sucesso.")
 
     @app.route("/scans/upload", methods=["GET", "POST"])
     def upload_scan():
@@ -364,7 +365,7 @@ def create_app(database_url=None):
     def corrected_answers_success():
         return render_template(
             "answers.html", rows=correction_rows(True), corrected=True,
-            success="Correction saved successfully.",
+            success="Correção guardada com sucesso.",
         )
 
     @app.get("/scans")
@@ -379,9 +380,11 @@ def create_app(database_url=None):
     @app.get("/scans/success")
     def scans_success():
         count = request.args.get("count", type=int)
-        success = "PDF uploaded successfully."
-        if count is not None and count > 0:
-            success = f"PDF uploaded successfully: {count} page(s) ready for correction."
+        success = "PDF carregado com sucesso."
+        if count == 1:
+            success = "PDF carregado com sucesso. 1 página pronta para correção."
+        elif count is not None and count > 1:
+            success = f"PDF carregado com sucesso. {count} páginas prontas para correção."
         return render_scans(success=success)
 
     @app.route("/answers/<int:answer_id>/correct", methods=["GET", "POST"])
@@ -433,13 +436,18 @@ def create_app(database_url=None):
         return send_file(BytesIO(contents), mimetype="application/pdf",
                          download_name=filename, as_attachment=True)
 
-    @app.errorhandler(404)
-    def not_found(_):
-        return render_template("error.html", message="The requested page or record was not found."), 404
-
-    @app.errorhandler(413)
-    def too_large(_):
-        return render_template("error.html", message="The upload exceeds the 50 MB limit."), 413
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        response = error.get_response()
+        messages = {
+            404: "A página ou o registo pedido não foi encontrado.",
+            405: "Método de pedido não permitido.",
+            413: "O ficheiro excede o limite de 50 MB.",
+        }
+        response.set_data(render_template(
+            "error.html", message=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
+        ))
+        return response
 
     return app
 

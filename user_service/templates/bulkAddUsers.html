@@ -1,18 +1,19 @@
 
 {% extends 'layout.html' %}
-{% block title %}Bulk add users — User Service{% endblock %}
+{% block title %}Importar utilizadores — Serviço de utilizadores{% endblock %}
 
 {% block content %}
-    <h2>Bulk add users</h2>
+    <h2>Importar utilizadores</h2>
 
-    <p>Upload a UTF-8 CSV file. Put <code>civil_id</code> first for students and leave it empty for other users. Include <code>name</code>, <code>password</code> and <code>role</code>. The <code>courses</code> column is optional.</p>
-    <p>User identifiers are generated automatically. Conflicting data for the same student civil ID rejects the entire CSV.</p>
+    <p>Carrega um ficheiro CSV em UTF-8 com as colunas <code>name</code>, <code>password</code> e <code>role</code>.</p>
+    <p>Indica pelo menos uma disciplina em <code>courses</code> nas linhas de alunos e professores. Nas restantes contas, deixa esse campo vazio.</p>
+    <p> Para alunos, coloca o número de Cartão de Cidadão na última coluna, <code>civil_id</code>. Nas restantes contas, deixa esse campo vazio.</p>
 
     <form method="post"
           action="{{ url_for('bulk_add_users') }}"
           enctype="multipart/form-data">
 
-        <label for="file">Users CSV
+        <label for="file">Ficheiro CSV
             <input type="file"
                    id="file"
                    name="file"
@@ -20,16 +21,17 @@
                    required>
         </label>
 
-        <button type="submit">Import users</button>
+        <button type="submit">Importar utilizadores</button>
     </form>
 
-    <h3>CSV format</h3>
-    <p>Use <code>Professor|Exam invigilator</code> for a user with both roles. Assign <code>Student</code> or <code>Administrator</code> on its own. Separate multiple course names with <code>|</code>.</p>
+    <h3>Formato do CSV</h3>
+    <p>Na coluna <code>role</code>, usa os nomes das funções em inglês, como no exemplo.</p>
+    <p>A única combinação permitida é <code>Professor|Exam invigilator</code>. Separa as disciplinas com <code>|</code>.</p>
 
-    <pre><code>civil_id,name,password,role,courses
-01000001,Ana Silva,temporary123,Student,Matemática A|Física e Química A
-,Joao Pereira,temporary456,Professor|Exam invigilator,Matemática A
-,Maria Costa,temporary789,Exam invigilator,
-,Pedro Santos,temporary012,Administrator,</code></pre>
+    <pre><code>name,password,role,courses,civil_id
+Ana Silva,temporaria123,Student,Matemática A|Física e Química A,01000001
+João Pereira,temporaria456,Professor|Exam invigilator,Matemática A,
+Maria Costa,temporaria789,Exam invigilator,,
+Pedro Santos,temporaria012,Administrator,,</code></pre>
 
 {% endblock %}

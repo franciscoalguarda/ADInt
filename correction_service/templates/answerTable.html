@@ -1,24 +1,24 @@
 {% if rows %}
   <div class="table-container">
     <table>
-      <thead><tr><th>Question</th><th>Exam</th><th>Scan / answer</th><th>Professor</th><th>Grade</th><th>Comment</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Questão</th><th>Exame</th><th>Digitalização / resposta</th><th>Professor</th><th>Nota</th><th>Comentário</th><th>Opções</th></tr></thead>
       <tbody>{% for answer, source, assignment in rows %}
         <tr>
           <td>{{ answer.question_number }}</td><td>{{ source.exam_id }}</td>
           <td>{{ source.id }} / {{ answer.id }}</td>
-          <td>{{ assignment.professor_id if assignment else 'Unassigned' }}</td>
-          <td>{{ answer.grade if answer.evaluated else 'Pending' }}</td>
+          <td>{{ assignment.professor_id if assignment else 'Por atribuir' }}</td>
+          <td>{{ answer.grade if answer.evaluated else 'Por corrigir' }}</td>
           <td class="comment">{{ answer.comment }}</td>
           <td>
             {% if assignment %}
-            <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'View / edit correction' if answer.evaluated else 'Correct answer' }}</a>
+            <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'Ver ou editar correção' if answer.evaluated else 'Corrigir resposta' }}</a>
             {% else %}
-            <a href="{{ url_for('assignments') }}">Assign professor</a>
+            <a href="{{ url_for('assignments') }}">Atribuir professor</a>
             {% endif %}
-            <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Page PDF</a>
+            <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Abrir página em PDF</a>
           </td>
         </tr>
       {% endfor %}</tbody>
     </table>
   </div>
-{% else %}<p>No answers to display.</p>{% endif %}
+{% else %}<p>Ainda não há respostas para apresentar.</p>{% endif %}

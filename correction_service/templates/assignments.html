@@ -1,26 +1,26 @@
 {% extends 'layout.html' %}
 {% block content %}
-  <h2>Professor assignments</h2>
-  <p>Each exam question has one professor, and each professor can be assigned to only one question per exam.</p>
-  <p>The professor can be changed until an answer to that exam question has been corrected.</p>
+  <h2>Atribuição de professores</h2>
+  <p>Atribui um professor a cada questão. Cada professor pode ficar responsável por uma única questão por exame.</p>
+  <p>Podes mudar o professor até ser corrigida a primeira resposta a essa questão.</p>
   <form method="post" action="{{ url_for('assignments') }}">
-    <label>Exam identifier <input name="exam_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('exam_id', '') }}"></label>
-    <label>Professor identifier <input name="professor_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('professor_id', '') }}"></label>
-    <label>Question number
+    <label>Identificador do exame <input name="exam_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('exam_id', '') }}"></label>
+    <label>Identificador do professor <input name="professor_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('professor_id', '') }}"></label>
+    <label>Número da questão
       <select name="question_number" required>
         {% for number in range(1, 5) %}
           <option value="{{ number }}" {% if request.form.get('question_number') == number|string %}selected{% endif %}>{{ number }}</option>
         {% endfor %}
       </select>
     </label>
-    <button type="submit">Save assignment</button>
+    <button type="submit">Guardar atribuição</button>
   </form>
   {% if assignments %}
     <table>
-      <thead><tr><th>Exam</th><th>Question</th><th>Professor</th></tr></thead>
+      <thead><tr><th>Exame</th><th>Questão</th><th>Professor</th></tr></thead>
       <tbody>{% for assignment in assignments %}
         <tr><td>{{ assignment.exam_id }}</td><td>{{ assignment.question_number }}</td><td>{{ assignment.professor_id }}</td></tr>
       {% endfor %}</tbody>
     </table>
-  {% else %}<p>No professors assigned yet.</p>{% endif %}
+  {% else %}<p>Ainda não há professores atribuídos.</p>{% endif %}
 {% endblock %}

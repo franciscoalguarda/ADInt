@@ -1,12 +1,12 @@
 {% extends 'layout.html' %}
 {% block content %}
-  <h2>Upload exam resolution scan</h2>
-  <p>Upload one PDF containing answer pages from a single exam (up to 50 MB).</p>
-  <p>Each sheet must contain all four answer pages. The QR codes identify the cover and put the answers in question order.</p>
-  <p>The original PDF is preserved. Detected QR codes are covered in the pages used for correction.</p>
+  <h2>Carregar digitalização de um exame</h2>
+  <p>Carrega um PDF com as páginas de resposta de um único exame, até 50 MB.</p>
+  <p>Cada caderno deve conter as quatro páginas de resposta. Os códigos QR identificam a capa e permitem ordenar as respostas por questão.</p>
+  <p>O serviço guarda o PDF original e oculta os códigos QR detetados nas páginas usadas para correção.</p>
   <form method="post" enctype="multipart/form-data">
-    <label>Exam identifier <input name="exam_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('exam_id', '') }}"></label>
-    <label>PDF scan <input name="file" type="file" accept=".pdf,application/pdf" required></label>
-    <button type="submit">Upload and split pages</button>
+    <label>Identificador do exame <input name="exam_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('exam_id', '') }}"></label>
+    <label>Ficheiro PDF <input name="file" type="file" accept=".pdf,application/pdf" required></label>
+    <button type="submit">Carregar e separar páginas</button>
   </form>
 {% endblock %}

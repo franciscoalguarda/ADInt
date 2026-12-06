@@ -36,7 +36,7 @@ O serviço é iniciado em modo de desenvolvimento, com `debug=True`.
 | Caminho | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Página inicial com cartões de ação, total de utilizadores e contagens por papel. |
-| `/list_users` | GET | SU_1: listar identificadores, nomes, disciplinas e papéis, por ordem de identificador. |
+| `/list_users` | GET | SU_1: listar contas por ordem de identificador, com nome, funções, disciplinas e número de Cartão de Cidadão dos alunos. |
 | `/list_users/sucess` | GET | Listar utilizadores com a confirmação de adição ou importação. |
 | `/users/add` | GET, POST | SU_2: apresentar o formulário e adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: apresentar o formulário e importar um CSV. |
@@ -64,8 +64,8 @@ entre as duas falhas. Em caso de sucesso, a resposta contém apenas o ID e os
 papéis atribuídos à conta.
 
 Para experimentar, inicia o serviço com uma base vazia e importa
-[test_users.csv](test_users.csv) pela página **Bulk Add Users**. Eva Martins
-recebe o ID `5`. Se já houver contas, confirma o ID em **List Users**.
+[test_users.csv](test_users.csv) pela página **Importar**. Eva Martins
+recebe o ID `5`. Se já houver contas, confirma o ID em **Visualizar**.
 Corre na raiz do projeto o seguinte pedido em PowerShell.
 
 ```powershell
@@ -93,7 +93,8 @@ interno e com uma restrição de unicidade.
 O número é texto para preservar zeros à esquerda. A validação de identidade está
 prevista para quando o vigilante lê o QR do exame e introduz o número civil do
 aluno. O User devolve o `student_id` para identificar o aluno no serviço de
-presenças. A listagem e a autenticação usam o ID interno.
+presenças. A autenticação usa o ID interno. Na consola do User Service,
+a listagem apresenta o número de Cartão de Cidadão na linha de cada aluno.
 
 O nome e a password são obrigatórios e não podem conter apenas espaços.
 As passwords são guardadas como hashes, gerados por `generate_password_hash`,
@@ -101,8 +102,9 @@ e não são apresentadas na listagem.
 
 O modelo aceita várias disciplinas por conta. `Course.id` identifica a disciplina
 no catálogo e `UserCourse` liga-a à conta. Por exemplo, a mesma Matemática A pode
-estar associada às contas de Ana (`Student`) e João (`Professor`). No formulário,
-indica as disciplinas no campo **Courses** e separa os nomes com `|`.
+estar associada às contas de Ana (`Student`) e João (`Professor`). Estas funções
+exigem pelo menos uma disciplina. No formulário, preenche **Disciplina** e
+separa os nomes com `|`.
 
 Os papéis disponíveis são:
 
@@ -124,8 +126,9 @@ No CSV, a mesma situação num utilizador novo anula toda a importação.
 
 O ficheiro deve ter extensão `.csv`, usar codificação **UTF-8** (com ou sem BOM)
 e separar as colunas por vírgulas. O cabeçalho deve conter `name`, `password`
-e `role`, com nomes de colunas únicos. A coluna `courses` é opcional.
-Coloca `civil_id` na primeira coluna sempre que o ficheiro tenha alunos e deixa
+e `role`, com nomes de colunas únicos. Para alunos e professores, a coluna
+`courses` deve conter pelo menos uma disciplina.
+Coloca `civil_id` na última coluna sempre que o ficheiro tenha alunos e deixa
 esse campo vazio nas restantes contas. O SQLite atribui o ID interno durante a
 importação. O importador lê cada campo pelo nome no cabeçalho.
 
@@ -135,18 +138,18 @@ Campos que contenham vírgulas devem estar entre aspas.
 Exemplo:
 
 ```csv
-civil_id,name,password,role,courses
-01000001,Ana Silva,exemploAna123,Student,Matemática A|Física e Química A
-,João Pereira,exemploJoao123,Professor|Exam invigilator,Matemática A
-,"Costa, Maria",exemploMaria123,Exam invigilator,
-,Pedro Santos,exemploPedro123,Administrator,
+name,password,role,courses,civil_id
+Ana Silva,exemploAna123,Student,Matemática A|Física e Química A,01000001
+João Pereira,exemploJoao123,Professor|Exam invigilator,Matemática A,
+"Costa, Maria",exemploMaria123,Exam invigilator,,
+Pedro Santos,exemploPedro123,Administrator,,
 ```
 
 Para importar:
 
 1. Guarda o exemplo num ficheiro `.csv` com codificação UTF-8.
-2. Abre a página **Bulk Add Users**.
-3. Seleciona o ficheiro e carrega em **Import Users**.
+2. Abre a página **Importar**.
+3. Seleciona o ficheiro e carrega em **Importar utilizadores**.
 4. Confirma a mensagem de sucesso e os quatro utilizadores na listagem.
 
 Os números civis dos CSV de teste são fictícios. Ao importar `test_users.csv`
@@ -162,13 +165,13 @@ com o mesmo nome podem ter contas distintas.
 
 O nome e as disciplinas são comparados após remover espaços nas extremidades.
 A comparação dos papéis e das disciplinas ignora a ordem e as repetições.
-Um campo `courses` vazio ou omitido corresponde a zero disciplinas. A password
+Para as restantes funções, `courses` pode ficar vazio ou ser omitido. A password
 é verificada contra o hash guardado e deve coincidir exatamente.
 
 Os utilizadores novos são guardados numa única transação. Dados inválidos num
 utilizador novo ou erros na estrutura do CSV anulam todas as novas inserções
 dessa importação. A confirmação conta apenas os utilizadores novos. Se todos
-já existirem e os dados coincidirem, apresenta `No new users were imported.`
+já existirem e os dados coincidirem, apresenta «A importação terminou sem novos utilizadores.»
 (`count=0`).
 
 Ficheiros sem utilizadores, cabeçalhos inválidos, linhas com um número incorreto

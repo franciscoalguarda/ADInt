@@ -100,6 +100,7 @@ class CorrectionServiceTests(unittest.TestCase):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
+                self.assertIn('<html lang="pt-PT">', response.text)
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertNotIn(b'<p class="error"', response.data)
                 self.assertNotIn(b'<p class="success"', response.data)
@@ -153,7 +154,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b'id="pending-count">0</dd>', response.data)
         self.assertIn(b'id="completion-percent">100%</span>', response.data)
         self.assertIn(b'<progress value="4" max="4"', response.data)
-        self.assertIn(b"All available answers have been corrected.", response.data)
+        self.assertIn("Todas as respostas disponíveis foram corrigidas.".encode(), response.data)
 
     '''
         Verify that a valid professor assignment is saved with confirmation,
@@ -174,10 +175,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(response.request.path, "/assignments/success")
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b"Professor assignment saved successfully", response.data)
+        self.assertIn("Atribuição do professor guardada com sucesso".encode(), response.data)
         self.assertIn(b'<form method="post" action="/assignments">', response.data)
         self.assertNotIn(
-            b"Professor assignment saved successfully", self.client.get("/assignments").data
+            "Atribuição do professor guardada com sucesso".encode(), self.client.get("/assignments").data
         )
 
         invalid_response = self.client.post(
@@ -188,7 +189,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 "question_number": "5",
             },
         )
-        self.assertIn(b"between 1 and 4", invalid_response.data)
+        self.assertIn(b"entre 1 e 4", invalid_response.data)
         self.assertEqual(invalid_response.status_code, 200)
         self.assertNotIn("Location", invalid_response.headers)
         self.assertNotIn("Set-Cookie", invalid_response.headers)
@@ -212,7 +213,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     "question_number": str(question_number),
                 })
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"This professor is already assigned to another question in this exam.", response.data)
+                self.assertIn("Este professor já está atribuído a outra questão deste exame.".encode(), response.data)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertIn(b'value="82001"', response.data)
@@ -253,10 +254,10 @@ class CorrectionServiceTests(unittest.TestCase):
                     "exam_id": "81001", "professor_id": "82001", "question_number": "1",
                 })
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"This professor is already assigned to this question.", response.data)
+                self.assertIn("Este professor já está atribuído à questão.".encode(), response.data)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
-                self.assertNotIn(b"Professor assignment saved successfully.", response.data)
+                self.assertNotIn("Atribuição do professor guardada com sucesso.".encode(), response.data)
                 self.assertIn(b'value="81001"', response.data)
                 self.assertIn(b'value="82001"', response.data)
                 self.assertIn(b'<option value="1" selected>', response.data)
@@ -308,7 +309,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     "professor_id": str(82010 + question_number),
                 })
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"The professor cannot be changed because this exam question already has corrected answers.", response.data)
+                self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
                 with self.session_factory() as session:
@@ -387,7 +388,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(grading.result(timeout=5).status_code, 302)
                     response = reassignment.result(timeout=5)
                     self.assertEqual(response.status_code, 200)
-                    self.assertIn(b"The professor cannot be changed because this exam question already has corrected answers.", response.data)
+                    self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
         finally:
             event.remove(engine, "before_cursor_execute", observe_reassignment)
         with self.session_factory() as session:
@@ -427,7 +428,7 @@ class CorrectionServiceTests(unittest.TestCase):
             response = client.post("/assignments", data={
                 "exam_id": "81001", "professor_id": "82001", "question_number": "3",
             })
-            self.assertIn(b"This professor is already assigned to another question in this exam.", response.data)
+            self.assertIn("Este professor já está atribuído a outra questão deste exame.".encode(), response.data)
             self.assertEqual(client.post("/assignments", data={
                 "exam_id": "81001", "professor_id": "82002", "question_number": "2",
             }).status_code, 302)
@@ -438,7 +439,7 @@ class CorrectionServiceTests(unittest.TestCase):
             response = client.post("/assignments", data={
                 "exam_id": "81001", "professor_id": "82003", "question_number": "1",
             })
-            self.assertIn(b"The professor cannot be changed because this exam question already has corrected answers.", response.data)
+            self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
         finally:
             legacy_app.extensions["correction_engine"].dispose()
 
@@ -454,7 +455,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertNotIn("Set-Cookie", response.headers)
         confirmation = self.client.get(response.headers["Location"])
         self.assertEqual(confirmation.status_code, 200)
-        self.assertIn(b"PDF uploaded successfully: 4 page(s) ready for correction.", confirmation.data)
+        self.assertIn("PDF carregado com sucesso. 4 páginas prontas para correção.".encode(), confirmation.data)
         self.assertNotIn("Set-Cookie", confirmation.headers)
 
         with self.session_factory() as session:
@@ -515,7 +516,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assign_professor(question_number=2)
         response = self.client.get(f"/answers/{answer_id}/correct")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(f"scan 1, answer {answer_id}.".encode(), response.data)
+        self.assertIn(f"digitalização 1, resposta {answer_id}.", response.text)
 
     '''
         Verify that a scan cannot contain the same sheet/question twice, while
@@ -627,7 +628,7 @@ class CorrectionServiceTests(unittest.TestCase):
 
         response = self.upload_pdf(self.make_pdf(3), "incomplete.pdf")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Sheet 1 is missing answer pages: 4.", response.data)
+        self.assertIn("Páginas de resposta em falta no caderno 1 (4).".encode(), response.data)
         self.assertNotIn("Location", response.headers)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b'value="81001"', response.data)
@@ -647,15 +648,15 @@ class CorrectionServiceTests(unittest.TestCase):
 
     def test_scan_rejects_wrong_page_qrs_and_duplicate_or_missing_pages(self):
         cases = (
-            (("", "1:2", "1:3", "1:4"), b"PDF page 1 has no readable QR code."),
-            (("1:5",), b"PDF page 1 has an invalid sheet or answer number"),
-            (("9223372036854775808:1",), b"PDF page 1 has an invalid sheet or answer number"),
-            (("1:1|2:1",), b"PDF page 1 has conflicting QR codes."),
-            (("1:1", "1:2", "1:2", "1:4"), b"Sheet 1 contains answer page 2 more than once."),
-            (("1", "1"), b"Sheet 1 contains the cover more than once."),
-            (("1",), b"Sheet 1 is missing answer pages: 1, 2, 3, 4."),
+            (("", "1:2", "1:3", "1:4"), "A página 1 do PDF não tem um código QR legível.".encode()),
+            (("1:5",), "O código QR da página 1 do PDF tem um identificador de caderno ou um número de resposta inválido.".encode()),
+            (("9223372036854775808:1",), "O código QR da página 1 do PDF tem um identificador de caderno ou um número de resposta inválido.".encode()),
+            (("1:1|2:1",), "A página 1 do PDF tem códigos QR contraditórios.".encode()),
+            (("1:1", "1:2", "1:2", "1:4"), "O caderno 1 contém a página de resposta 2 mais do que uma vez.".encode()),
+            (("1", "1"), "O caderno 1 contém a capa mais do que uma vez.".encode()),
+            (("1",), "Páginas de resposta em falta no caderno 1 (1, 2, 3, 4).".encode()),
             (("1:1", "1:2", "1:3", "1:4", "2", "2:2", "2:3", "2:4"),
-             b"Sheet 2 is missing answer pages: 1."),
+             "Páginas de resposta em falta no caderno 2 (1).".encode()),
         )
         for payloads, message in cases:
             with self.subTest(payloads=payloads):
@@ -728,7 +729,7 @@ class CorrectionServiceTests(unittest.TestCase):
             f"/answers/{answer_id}/correct",
             data={"grade": "nan", "comment": "Invalid"},
         )
-        self.assertIn(b"finite, non-negative number", invalid_response.data)
+        self.assertIn("número finito maior ou igual a zero".encode(), invalid_response.data)
         self.assertEqual(invalid_response.status_code, 200)
         self.assertNotIn("Location", invalid_response.headers)
         self.assertNotIn("Set-Cookie", invalid_response.headers)
@@ -746,12 +747,12 @@ class CorrectionServiceTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.request.path, "/answers/corrected/success")
-        self.assertIn(b"Correction saved successfully.", response.data)
+        self.assertIn("Correção guardada com sucesso.".encode(), response.data)
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b"No points", response.data)
         self.assertNotIn(
-            b"Correction saved successfully.", self.client.get("/answers/corrected").data
+            "Correção guardada com sucesso.".encode(), self.client.get("/answers/corrected").data
         )
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, answer_id)
@@ -773,7 +774,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     "grade": "10", "comment": "Must not be saved",
                 })
                 self.assertEqual(response.status_code, 409)
-                self.assertIn(b"Assign a professor to this exam question", response.data)
+                self.assertIn("Atribui um professor a esta questão".encode(), response.data)
                 self.assertIn(b'href="/assignments"', response.data)
                 self.assertNotIn(b'name="grade"', response.data)
                 self.assertNotIn("Location", response.headers)
@@ -786,7 +787,7 @@ class CorrectionServiceTests(unittest.TestCase):
         for listing in ("/answers", "/scans"):
             response = self.client.get(listing)
             self.assertNotIn(f'href="{path}"'.encode(), response.data)
-            self.assertIn(b">Assign professor</a>", response.data)
+            self.assertIn(b">Atribuir professor</a>", response.data)
         for extension in ("pdf", "png"):
             self.assertEqual(self.client.get(f"/answers/1/page.{extension}").status_code, 200)
 
@@ -857,9 +858,9 @@ class CorrectionServiceTests(unittest.TestCase):
     def test_assignment_validation_errors_preserve_the_form(self):
         form = {"exam_id": "81001", "professor_id": "82001", "question_number": "2"}
         cases = (
-            ({"exam_id": "invalid"}, b"Exam identifier must be a positive 64-bit integer."),
-            ({"professor_id": "0"}, b"Professor identifier must be a positive 64-bit integer."),
-            ({"question_number": "invalid"}, b"Question number must be a positive 64-bit integer."),
+            ({"exam_id": "invalid"}, b"O identificador do exame deve ser um inteiro positivo de 64 bits."),
+            ({"professor_id": "0"}, b"O identificador do professor deve ser um inteiro positivo de 64 bits."),
+            ({"question_number": "invalid"}, "O número da questão deve ser um inteiro positivo de 64 bits.".encode()),
         )
         for changes, message in cases:
             with self.subTest(changes=changes):
@@ -883,7 +884,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 "exam_id": "81001", "professor_id": "82001", "question_number": "2",
             })
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"This question assignment changed. Please try again.", response.data)
+        self.assertIn("A atribuição desta questão mudou. Tenta novamente.".encode(), response.data)
         self.assertIn(b'value="82001"', response.data)
         self.assertNotIn("Set-Cookie", response.headers)
 
@@ -894,9 +895,9 @@ class CorrectionServiceTests(unittest.TestCase):
     '''
     def test_upload_errors_use_predefined_messages_without_saving(self):
         cases = (
-            (b"not a PDF", "scan.txt", b"Only PDF files are accepted."),
-            (b"", "scan.pdf", b"The uploaded PDF is empty."),
-            (b"not a PDF", "scan.pdf", b"The uploaded file is not a readable PDF."),
+            (b"not a PDF", "scan.txt", "Só são aceites ficheiros PDF.".encode()),
+            (b"", "scan.pdf", "O ficheiro PDF está vazio.".encode()),
+            (b"not a PDF", "scan.pdf", "O ficheiro carregado não é um PDF legível.".encode()),
         )
         for contents, filename, message in cases:
             with self.subTest(filename=filename, contents=contents):
@@ -908,11 +909,11 @@ class CorrectionServiceTests(unittest.TestCase):
                 self.assertIn(b'value="81001"', response.data)
 
         response = self.client.post("/scans/upload", data={"exam_id": "81001"})
-        self.assertIn(b"Please select a PDF file.", response.data)
+        self.assertIn(b"Seleciona um ficheiro PDF.", response.data)
         with patch.object(correction_service, "process_pdf", side_effect=RuntimeError("internal details")):
             response = self.upload_pdf(b"example", "scan.pdf")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"The PDF could not be processed.", response.data)
+        self.assertIn(b"Ocorreu um erro ao processar o PDF.", response.data)
         self.assertNotIn(b"internal details", response.data)
         self.assertNotIn("Set-Cookie", response.headers)
         with self.session_factory() as session:
@@ -924,9 +925,9 @@ class CorrectionServiceTests(unittest.TestCase):
     '''
     def test_success_routes_are_repeatable_and_normal_lists_have_no_message(self):
         cases = (
-            ("/assignments/success", b"Professor assignment saved successfully."),
-            ("/scans/success?count=4", b"PDF uploaded successfully: 4 page(s) ready for correction."),
-            ("/answers/corrected/success", b"Correction saved successfully."),
+            ("/assignments/success", "Atribuição do professor guardada com sucesso.".encode()),
+            ("/scans/success?count=4", "PDF carregado com sucesso. 4 páginas prontas para correção.".encode()),
+            ("/answers/corrected/success", "Correção guardada com sucesso.".encode()),
         )
         for path, message in cases:
             with self.subTest(path=path):
@@ -938,14 +939,16 @@ class CorrectionServiceTests(unittest.TestCase):
         for count in ("", "invalid", "0", "-1"):
             response = self.client.get("/scans/success", query_string={"count": count})
             self.assertEqual(response.status_code, 200)
-            self.assertIn(b"PDF uploaded successfully.", response.data)
-            self.assertNotIn(b"page(s) ready for correction.", response.data)
+            self.assertIn(b"PDF carregado com sucesso.", response.data)
+            self.assertNotIn("prontas para correção.".encode(), response.data)
 
     '''
         Verify that missing answers, processed PDFs, and original scans return 404.
     '''
     def test_missing_records_return_not_found(self):
-        self.assertEqual(self.client.get("/answers/999/correct").status_code, 404)
+        missing = self.client.get("/answers/999/correct")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("A página ou o registo pedido não foi encontrado.", missing.text)
         self.assertEqual(self.client.get("/answers/999/page.pdf").status_code, 404)
         self.assertEqual(self.client.get("/scans/999/original.pdf").status_code, 404)
 

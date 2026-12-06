@@ -57,7 +57,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.request.path, "/exams/success")
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b"Exam scheduled successfully", response.data)
+        self.assertIn(b"Exame agendado com sucesso", response.data)
         return 1
 
     '''
@@ -82,7 +82,7 @@ class AdminServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Enter a valid exam date", response.data)
+        self.assertIn("Indica uma data de exame válida".encode(), response.data)
 
     '''
         Verify that a valid CSV enrolls both students and shows their exam and
@@ -98,7 +98,7 @@ class AdminServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"2 student(s) enrolled successfully", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso", response.data)
         self.assertEqual(response.request.path, "/enrollments/success")
         self.assertEqual(response.request.args.get("count"), "2")
         self.assertNotIn("Set-Cookie", response.history[0].headers)
@@ -123,7 +123,7 @@ class AdminServiceTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Location", response.headers)
-        self.assertIn(b"Exam date cannot be in the past.", response.data)
+        self.assertIn(b"Escolhe a data de hoje ou uma data futura para o exame.", response.data)
         self.assertIn(b'value="Algorithms"', response.data)
         self.assertIn(f'value="{past_date}"'.encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
@@ -162,7 +162,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.request.path, "/enrollments/success")
         self.assertEqual(response.request.args.get("count"), "2")
-        self.assertIn(b"2 student(s) enrolled successfully.", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso.", response.data)
         self.default_proxy.assert_not_called()
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory() as session:
@@ -195,8 +195,8 @@ class AdminServiceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertIn(
-                    f"Invalid number of CSV fields on line {line_number}.".encode(),
-                    response.data,
+                    f"Número de campos inválido na linha {line_number} do CSV.",
+                    response.text,
                 )
                 self.assertIn(b'enctype="multipart/form-data"', response.data)
                 with self.app.extensions["admin_session_factory"]() as session:
@@ -215,7 +215,7 @@ class AdminServiceTests(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Invalid CSV format.", response.data)
+        self.assertIn("Formato CSV inválido.".encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Enrollment.student_id)))
 
@@ -233,7 +233,7 @@ class AdminServiceTests(unittest.TestCase):
             follow_redirects=True,
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"2 student(s) enrolled successfully", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso", response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertEqual(
                 session.scalars(select(Enrollment.student_id).order_by(Enrollment.student_id)).all(),
@@ -261,7 +261,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.request.path, "/enrollments/success")
         self.assertEqual(response.request.args.get("count"), "1")
-        self.assertIn(b"1 student(s) enrolled successfully.", response.data)
+        self.assertIn(b"1 aluno inscrito com sucesso.", response.data)
         self.default_proxy.assert_not_called()
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory() as session:
@@ -297,10 +297,10 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.request.args.get("count"), "0")
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b"No new students were enrolled.", response.data)
+        self.assertIn("A importação terminou sem novas inscrições.".encode(), response.data)
         self.assertNotIn(b'class="message error"', response.data)
         refreshed = self.client.get(response.request.full_path)
-        self.assertIn(b"No new students were enrolled.", refreshed.data)
+        self.assertIn("A importação terminou sem novas inscrições.".encode(), refreshed.data)
         self.default_proxy.assert_not_called()
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertEqual(
@@ -331,7 +331,7 @@ class AdminServiceTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.request.args.get("count"), "2")
-        self.assertIn(b"2 student(s) enrolled successfully.", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso.", response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             enrollments = session.execute(
                 select(Enrollment.exam_id, Enrollment.student_id)
@@ -359,13 +359,13 @@ class AdminServiceTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Printing order sent successfully.", response.data)
+        self.assertIn("Pedido de impressão enviado com sucesso.".encode(), response.data)
         self.assertEqual(response.request.path, "/exams/printing/success")
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
         refreshed = self.client.get(response.request.path)
         self.assertEqual(refreshed.status_code, 200)
-        self.assertIn(b"Printing order sent successfully.", refreshed.data)
+        self.assertIn("Pedido de impressão enviado com sucesso.".encode(), refreshed.data)
         server_proxy.assert_called_once_with("http://printing.test:5003", transport=ANY)
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
             str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20"]
@@ -401,7 +401,7 @@ class AdminServiceTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Printing order sent successfully.", response.data)
+        self.assertIn("Pedido de impressão enviado com sucesso.".encode(), response.data)
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
             str(exam_id), self.exam_date.isoformat(), "Algorithms",
             [str(student_id) for student_id in student_ids],
@@ -459,7 +459,7 @@ class AdminServiceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 302)
                 server_proxy.assert_not_called()
                 confirmation = self.client.get(response.headers["Location"])
-                self.assertIn(b"1 student(s) enrolled successfully.", confirmation.data)
+                self.assertIn(b"1 aluno inscrito com sucesso.", confirmation.data)
                 self.assertNotIn(b'class="message error"', confirmation.data)
                 with self.app.extensions["admin_session_factory"]() as session:
                     self.assertEqual(session.scalars(select(Enrollment.student_id)).all(), [10])
@@ -468,7 +468,7 @@ class AdminServiceTests(unittest.TestCase):
                 response = self.client.post(f"/exams/{exam_id}/order-printing")
                 self.assertLess(monotonic() - started, 2)
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"Could not contact the Printing Service.", response.data)
+                self.assertIn("O serviço de impressão está indisponível.".encode(), response.data)
                 self.assertNotIn("Location", response.headers)
         finally:
             release.set()
@@ -489,7 +489,7 @@ class AdminServiceTests(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"positive 64-bit integers", response.data)
+        self.assertIn(b"inteiros positivos de 64 bits", response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Enrollment.student_id)))
 
@@ -515,7 +515,7 @@ class AdminServiceTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Could not contact the Printing Service", response.data)
+        self.assertIn("O serviço de impressão está indisponível".encode(), response.data)
         self.assertEqual(response.request.path, f"/exams/{exam_id}/order-printing")
         self.assertEqual(response.history, ())
         self.assertNotIn("Set-Cookie", response.headers)
@@ -532,7 +532,7 @@ class AdminServiceTests(unittest.TestCase):
                 follow_redirects=True,
             )
 
-        self.assertIn(b"Enroll students before ordering", response.data)
+        self.assertIn("Inscreve alunos antes de pedir a impressão".encode(), response.data)
         server_proxy.assert_not_called()
 
     '''
@@ -553,8 +553,8 @@ class AdminServiceTests(unittest.TestCase):
                 follow_redirects=True,
             )
 
-        self.assertIn(b"Printing Service rejected the printing order", response.data)
-        self.assertNotIn(b"Printing order sent successfully", response.data)
+        self.assertIn("O serviço de impressão recusou o pedido".encode(), response.data)
+        self.assertNotIn("Pedido de impressão enviado com sucesso".encode(), response.data)
 
     '''
         Verify that the main pages load or initial success and error messages.
@@ -565,6 +565,7 @@ class AdminServiceTests(unittest.TestCase):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
+                self.assertIn('<html lang="pt-PT">', response.text)
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertNotIn(b'class="message error"', response.data)
                 self.assertNotIn(b'class="message success"', response.data)
@@ -574,7 +575,7 @@ class AdminServiceTests(unittest.TestCase):
         display specific errors without saving an exam.
     '''
     def test_schedule_errors_preserve_the_form_without_a_session(self):
-        for course, message in (("", b"Course is required."), ("A" * 201, b"Course must be at most 200 characters.")):
+        for course, message in (("", "A disciplina é obrigatória.".encode()), ("A" * 201, "O nome da disciplina pode ter até 200 caracteres.".encode())):
             with self.subTest(course=course):
                 response = self.client.post("/exams/schedule", data={
                     "course": course, "date": self.exam_date.isoformat(),
@@ -596,19 +597,19 @@ class AdminServiceTests(unittest.TestCase):
     def test_enrollment_validation_errors_use_specific_messages_without_saving(self):
         exam_id = self.schedule_exam()
         cases = (
-            (None, None, b"Choose a CSV file to upload."),
-            (b"student_id\n10\n", "students.txt", b"Only CSV files are accepted."),
-            (b"\xff", "students.csv", b"The CSV file must use UTF-8 encoding."),
-            (b"wrong_header\n10\n", "students.csv", b"CSV must contain a student_id column"),
-            (b"student_id,student_id\n10,20\n", "students.csv", b"CSV headers must be unique."),
-            (b"Student_ID, student_id \n10,20\n", "students.csv", b"CSV headers must be unique."),
-            (b"student_id,student_identifier\n10,20\n", "students.csv", b"Use only one identifier column"),
-            (b"student_id,student_identifier\n10,10\n", "students.csv", b"Use only one identifier column"),
-            (b"student_id,note\n10,Valid\n,Missing\n", "students.csv", b"Missing student identifier on CSV line 3."),
-            (b"student_id\n10\ninvalid\n", "students.csv", b"Invalid student identifier on CSV line 3."),
-            (b"student_id\n10\n10\ninvalid\n", "students.csv", b"Invalid student identifier on CSV line 4."),
-            (b"student_id\n10\n0\n", "students.csv", b"Student identifiers must be positive 64-bit integers (CSV line 3)."),
-            (b"student_id\n", "students.csv", b"The CSV file contains no student identifiers."),
+            (None, None, b"Seleciona um ficheiro CSV."),
+            (b"student_id\n10\n", "students.txt", "Só são aceites ficheiros CSV.".encode()),
+            (b"\xff", "students.csv", b"O ficheiro CSV deve estar codificado em UTF-8."),
+            (b"wrong_header\n10\n", "students.csv", b"O CSV deve conter uma coluna student_id"),
+            (b"student_id,student_id\n10,20\n", "students.csv", "Os nomes das colunas do CSV devem ser únicos.".encode()),
+            (b"Student_ID, student_id \n10,20\n", "students.csv", "Os nomes das colunas do CSV devem ser únicos.".encode()),
+            (b"student_id,student_identifier\n10,20\n", "students.csv", b"Usa apenas uma coluna de identificadores"),
+            (b"student_id,student_identifier\n10,10\n", "students.csv", b"Usa apenas uma coluna de identificadores"),
+            (b"student_id,note\n10,Valid\n,Missing\n", "students.csv", b"Falta o identificador do aluno na linha 3 do CSV."),
+            (b"student_id\n10\ninvalid\n", "students.csv", "Identificador de aluno inválido na linha 3 do CSV.".encode()),
+            (b"student_id\n10\n10\ninvalid\n", "students.csv", "Identificador de aluno inválido na linha 4 do CSV.".encode()),
+            (b"student_id\n10\n0\n", "students.csv", b"Os identificadores dos alunos devem ser inteiros positivos de 64 bits (linha 3 do CSV)."),
+            (b"student_id\n", "students.csv", "O ficheiro CSV não contém identificadores de alunos.".encode()),
         )
         for contents, filename, message in cases:
             with self.subTest(contents=contents, filename=filename):
@@ -640,7 +641,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertNotIn("Location", response.headers)
-        self.assertIn(b"One or more students are already enrolled in this exam.", response.data)
+        self.assertIn("Um ou mais alunos já estão inscritos neste exame.".encode(), response.data)
         self.assertNotIn(b"concurrent enrollment", response.data)
 
     '''
@@ -650,10 +651,10 @@ class AdminServiceTests(unittest.TestCase):
     '''
     def test_success_routes_are_repeatable_and_normal_lists_have_no_messages(self):
         cases = (
-            ("/exams/success", b"Exam scheduled successfully."),
-            ("/enrollments/success?count=2", b"2 student(s) enrolled successfully."),
-            ("/enrollments/success?count=0", b"No new students were enrolled."),
-            ("/exams/printing/success", b"Printing order sent successfully."),
+            ("/exams/success", b"Exame agendado com sucesso."),
+            ("/enrollments/success?count=2", b"2 alunos inscritos com sucesso."),
+            ("/enrollments/success?count=0", "A importação terminou sem novas inscrições.".encode()),
+            ("/exams/printing/success", "Pedido de impressão enviado com sucesso.".encode()),
         )
         with patch("as_app.ServerProxy") as server_proxy:
             for path, message in cases:
@@ -666,8 +667,8 @@ class AdminServiceTests(unittest.TestCase):
             server_proxy.assert_not_called()
         for count in (None, "", "invalid", "-1"):
             response = self.client.get("/enrollments/success", query_string={"count": count})
-            self.assertIn(b"Students enrolled successfully.", response.data)
-            self.assertNotIn(b"student(s)", response.data)
+            self.assertIn(b"Alunos inscritos com sucesso.", response.data)
+            self.assertNotIn(b"1 aluno inscrito com sucesso.", response.data)
         for path in ("/exams", "/enrollments"):
             response = self.client.get(path)
             self.assertNotIn(b'class="message error"', response.data)
@@ -687,6 +688,7 @@ class AdminServiceTests(unittest.TestCase):
                     with self.subTest(exam_id=exam_id, method=method, suffix=suffix):
                         response = self.client.open(f"/exams/{exam_id}/{suffix}", method=method)
                         self.assertEqual(response.status_code, 404)
+                        self.assertIn("Exame não encontrado", response.text)
                         self.assertNotIn("Set-Cookie", response.headers)
             server_proxy.assert_not_called()
 
@@ -722,8 +724,8 @@ class AdminServiceTests(unittest.TestCase):
             "file": (io.BytesIO(b"student_id\n10\n"), "students.csv"),
         })
         cases = (
-            (Fault(1, "internal details"), b"The Printing Service could not complete the printing order."),
-            (ProtocolError("http://printing.test", 503, "internal details", {}), b"Could not contact the Printing Service."),
+            (Fault(1, "internal details"), "O serviço de impressão não conseguiu concluir o pedido.".encode()),
+            (ProtocolError("http://printing.test", 503, "internal details", {}), "O serviço de impressão está indisponível.".encode()),
         )
         for error, message in cases:
             with self.subTest(error=type(error).__name__):
@@ -787,8 +789,8 @@ class AdminServiceTests(unittest.TestCase):
                         response = self.client.post(f"/exams/{exam_id}/order-printing")
                     self.assertEqual(response.status_code, 200)
                     self.assertNotIn("Location", response.headers)
-                    self.assertIn(b"The Printing Service could not complete the printing order.", response.data)
-                    self.assertNotIn(b"Printing order sent successfully.", response.data)
+                    self.assertIn("O serviço de impressão não conseguiu concluir o pedido.".encode(), response.data)
+                    self.assertNotIn("Pedido de impressão enviado com sucesso.".encode(), response.data)
         finally:
             server.shutdown()
             server.server_close()
@@ -813,7 +815,7 @@ class AdminServiceTests(unittest.TestCase):
         self.default_proxy.__enter__.return_value.print_exam.assert_called_once_with(
             str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10"]
         )
-        self.assertIn(b"Enrollment closed", listing.data)
+        self.assertIn("Inscrições encerradas".encode(), listing.data)
         self.assertIn(f'action="/exams/{exam_id}/order-printing"'.encode(), listing.data)
         self.assertNotIn(f'href="/exams/{exam_id}/enroll"'.encode(), listing.data)
 
@@ -861,11 +863,11 @@ class AdminServiceTests(unittest.TestCase):
                         "file": (io.BytesIO(b"student_id\n20\n"), "students.csv"),
                     })
                     self.assertEqual(response.status_code, 409)
-                    self.assertIn(b"Students cannot be enrolled after the exam date.", response.data)
+                    self.assertIn("O prazo de inscrição terminou na data do exame.".encode(), response.data)
                     self.assertNotIn(b'name="file"', response.data)
                 server_proxy.assert_not_called()
             listing = self.client.get("/exams")
-        self.assertIn(b"Enrollment closed", listing.data)
+        self.assertIn("Inscrições encerradas".encode(), listing.data)
         self.assertIn(f'action="/exams/{exam_id}/order-printing"'.encode(), listing.data)
         self.assertNotIn(f'href="/exams/{exam_id}/enroll"'.encode(), listing.data)
         with self.app.extensions["admin_session_factory"]() as session:
@@ -920,8 +922,8 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.history[0].status_code, 302)
         self.assertEqual(response.request.path, "/enrollments/success")
-        self.assertIn(b"2 student(s) enrolled successfully.", response.data)
-        self.assertNotIn(b"The automatic PDF update could not be confirmed.", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso.", response.data)
+        self.assertNotIn("Não foi possível confirmar a atualização automática do PDF.".encode(), response.data)
         self.assertNotIn(b'class="message notice"', response.data)
         self.assertNotIn(b'class="message error"', response.data)
         self.assertNotIn(b'name="file"', response.data)
@@ -964,8 +966,8 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.request.path, "/enrollments/success")
         self.assertEqual(response.request.args.get("count"), "2")
         self.assertNotIn("printing", response.request.args)
-        self.assertIn(b"2 student(s) enrolled successfully.", response.data)
-        self.assertNotIn(b"The automatic PDF update", response.data)
+        self.assertIn(b"2 alunos inscritos com sucesso.", response.data)
+        self.assertNotIn("atualização automática do PDF".encode(), response.data)
         self.assertNotIn(b'class="message notice"', response.data)
         self.assertNotIn(b'class="message error"', response.data)
         self.assertNotIn(b'name="file"', response.data)
@@ -974,7 +976,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertNotIn("Set-Cookie", response.headers)
         for _ in range(2):
             refreshed = self.client.get(response.request.full_path)
-            self.assertIn(b"2 student(s) enrolled successfully.", refreshed.data)
+            self.assertIn(b"2 alunos inscritos com sucesso.", refreshed.data)
             self.assertNotIn(b'class="message error"', refreshed.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertEqual(session.scalars(select(Enrollment.student_id).order_by(Enrollment.student_id)).all(), [10, 20])
@@ -989,7 +991,7 @@ class AdminServiceTests(unittest.TestCase):
             self.assertIn(b'class="message success"', response.data)
             self.assertNotIn(b'class="message notice"', response.data)
             self.assertNotIn(b'class="message error"', response.data)
-            self.assertNotIn(b"The automatic PDF update", response.data)
+            self.assertNotIn("atualização automática do PDF".encode(), response.data)
             self.assertNotIn(b"<script>", response.data)
         self.assertNotIn(b'class="message notice"', self.client.get("/enrollments").data)
 
@@ -1039,7 +1041,7 @@ class AdminServiceTests(unittest.TestCase):
         with patch("as_app.ServerProxy", return_value=proxy):
             response = self.client.post(f"/exams/{exam_id}/order-printing")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Enrollments changed during the PDF update.", response.data)
+        self.assertIn("As inscrições mudaram durante a atualização do PDF.".encode(), response.data)
         self.assertEqual(proxy.__enter__.return_value.print_exam.call_count, 3)
 
     '''

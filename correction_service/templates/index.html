@@ -1,6 +1,6 @@
 {% extends 'layout.html' %}
 
-{% block title %}Overview — Correction Service{% endblock %}
+{% block title %}Progresso da correção — Serviço de correção{% endblock %}
 {% block body_class %}correction-home{% endblock %}
 
 {% block page_styles %}
@@ -61,27 +61,27 @@
   <div class="correction-dashboard">
     <section class="correction-intro" aria-labelledby="overview-title">
       <div>
-        <p class="correction-eyebrow">National exams · Exam correction</p>
-        <h2 id="overview-title">Manage exam corrections</h2>
-        <p class="correction-description">Assign professors, upload scanned answers and keep track of every correction.</p>
+        <p class="correction-eyebrow">Exames nacionais</p>
+        <h2 id="overview-title">Correção de exames</h2>
+        <p class="correction-description">Atribui professores, carrega as digitalizações e acompanha o progresso da correção.</p>
       </div>
     </section>
 
-    <dl class="correction-stats" aria-label="Correction overview">
+    <dl class="correction-stats" aria-label="Resumo da correção">
       <div class="correction-stat">
-        <dt>Uploaded PDFs</dt>
+        <dt>PDFs carregados</dt>
         <dd id="pdf-count">{{ pdf_count }}</dd>
       </div>
       <div class="correction-stat">
-        <dt>Answer pages</dt>
+        <dt>Páginas de resposta</dt>
         <dd id="page-count">{{ page_count }}</dd>
       </div>
       <div class="correction-stat correction-stat--done">
-        <dt>Corrected answers</dt>
+        <dt>Respostas corrigidas</dt>
         <dd id="corrected-count">{{ corrected_count }}</dd>
       </div>
       <div class="correction-stat correction-stat--pending">
-        <dt>Awaiting correction</dt>
+        <dt>Respostas por corrigir</dt>
         <dd id="pending-count">{{ pending_count }}</dd>
       </div>
     </dl>
@@ -89,23 +89,23 @@
     {% if not pdf_count %}
       <section class="correction-empty" id="empty-state" aria-labelledby="empty-title">
         <div>
-          <h3 id="empty-title">No scans uploaded yet</h3>
-          <p>Start with an exam PDF. Its answer pages will be available here for correction.</p>
+          <h3 id="empty-title">Ainda não há digitalizações carregadas</h3>
+          <p>Carrega o PDF de um exame para disponibilizar as páginas de resposta para correção.</p>
         </div>
-        <a class="correction-button" href="{{ url_for('upload_scan') }}">Upload your first scan</a>
+        <a class="correction-button" href="{{ url_for('upload_scan') }}">Carregar a primeira digitalização</a>
       </section>
     {% endif %}
 
-    <section class="correction-actions" aria-label="Correction actions">
+    <section class="correction-actions" aria-label="Opções de correção">
       <a class="correction-card" href="{{ url_for('assignments') }}">
         <span class="correction-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
             <circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/>
           </svg>
         </span>
-        <h3>Assign professors</h3>
-        <p>Choose the professor responsible for each exam question.</p>
-        <span class="correction-card-action">Manage assignments <span aria-hidden="true">→</span></span>
+        <h3>Atribuir professores</h3>
+        <p>Escolhe o professor responsável por cada questão.</p>
+        <span class="correction-card-action">Gerir atribuições <span aria-hidden="true">→</span></span>
       </a>
       <a class="correction-card" href="{{ url_for('upload_scan') }}">
         <span class="correction-icon" aria-hidden="true">
@@ -113,9 +113,9 @@
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 18v-7M9 14l3-3 3 3"/>
           </svg>
         </span>
-        <h3>Upload a scan</h3>
-        <p>Turn a scanned exam PDF into individual answer pages.</p>
-        <span class="correction-card-action">Upload PDF <span aria-hidden="true">→</span></span>
+        <h3>Carregar digitalização</h3>
+        <p>Separa as páginas de resposta de um PDF digitalizado.</p>
+        <span class="correction-card-action">Carregar PDF <span aria-hidden="true">→</span></span>
       </a>
       <a class="correction-card" href="{{ url_for('pending_answers') }}">
         <span class="correction-icon" aria-hidden="true">
@@ -123,24 +123,24 @@
             <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M10 14l-1 4 4-1L22 7l-4-4z"/>
           </svg>
         </span>
-        <h3>Correct answers</h3>
-        <p>Review answer pages and record grades and feedback.</p>
-        <span class="correction-card-action">Start correcting <span aria-hidden="true">→</span></span>
+        <h3>Corrigir respostas</h3>
+        <p>Consulta as respostas e regista as notas e os comentários.</p>
+        <span class="correction-card-action">Começar a corrigir <span aria-hidden="true">→</span></span>
       </a>
     </section>
 
     <section class="correction-progress" aria-labelledby="progress-title">
       <div class="correction-progress-heading">
-        <h3 id="progress-title">Correction progress</h3>
+        <h3 id="progress-title">Progresso da correção</h3>
         <span class="correction-percent" id="completion-percent">{{ completion_percent }}%</span>
       </div>
       <progress value="{{ corrected_count }}" max="{{ page_count or 1 }}" aria-labelledby="progress-title" aria-describedby="progress-description">{{ completion_percent }}%</progress>
-      <p id="progress-description">{{ corrected_count }} of {{ page_count }} answers corrected.{% if page_count and not pending_count %} All available answers have been corrected.{% endif %}</p>
+      <p id="progress-description">Respostas corrigidas {{ corrected_count }} de {{ page_count }}.{% if page_count and not pending_count %} Todas as respostas disponíveis foram corrigidas.{% endif %}</p>
     </section>
 
-    <nav class="correction-links" aria-label="Browse correction records">
-      <a class="correction-link" href="{{ url_for('corrected_answers') }}">Corrected answers <span aria-hidden="true">→</span></a>
-      <a class="correction-link" href="{{ url_for('scans') }}">Scans and corrections <span aria-hidden="true">→</span></a>
+    <nav class="correction-links" aria-label="Consulta de correções">
+      <a class="correction-link" href="{{ url_for('corrected_answers') }}">Respostas corrigidas <span aria-hidden="true">→</span></a>
+      <a class="correction-link" href="{{ url_for('scans') }}">Digitalizações e correções <span aria-hidden="true">→</span></a>
     </nav>
   </div>
 {% endblock %}

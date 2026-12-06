@@ -1,6 +1,6 @@
 {% extends 'layout.html' %}
 
-{% block title %}Overview — User Service{% endblock %}
+{% block title %}Gestão de utilizadores — Serviço de utilizadores{% endblock %}
 {% block body_class %}home-page{% endblock %}
 
 {% block page_styles %}
@@ -53,26 +53,26 @@
   <div class="dashboard">
     <section class="dashboard-intro" aria-labelledby="overview-title">
       <div>
-        <p class="dashboard-eyebrow">National exams · User management</p>
-        <h2 id="overview-title">Manage your users</h2>
-        <p class="dashboard-description">Keep everyone ready for exam day. Browse registered users, add someone new or import a whole group.</p>
+        <p class="dashboard-eyebrow">Exames nacionais</p>
+        <h2 id="overview-title">Gestão de utilizadores</h2>
+        <p class="dashboard-description">Consulta as contas registadas, adiciona utilizadores ou importa um ficheiro CSV.</p>
       </div>
       <dl class="dashboard-total">
-        <dt>Registered users</dt>
+        <dt>Utilizadores registados</dt>
         <dd id="total-users">{{ total_users }}</dd>
       </dl>
     </section>
 
-    <section class="dashboard-actions" aria-label="User management actions">
+    <section class="dashboard-actions" aria-label="Opções de gestão de utilizadores">
       <a class="dashboard-card" href="{{ url_for('list_users') }}">
         <span class="dashboard-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
             <circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/>
           </svg>
         </span>
-        <h3>List users</h3>
-        <p>Find registered users and check their identifiers and roles.</p>
-        <span class="dashboard-card-action">View users <span aria-hidden="true">→</span></span>
+        <h3>Listar utilizadores</h3>
+        <p>Consulta os identificadores, as funções e as disciplinas atribuídas.</p>
+        <span class="dashboard-card-action">Ver utilizadores <span aria-hidden="true">→</span></span>
       </a>
       <a class="dashboard-card" href="{{ url_for('add_user') }}">
         <span class="dashboard-icon" aria-hidden="true">
@@ -80,9 +80,9 @@
             <circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M19 7v6M16 10h6"/>
           </svg>
         </span>
-        <h3>Add a user</h3>
-        <p>Register a user and choose one or more roles for them.</p>
-        <span class="dashboard-card-action">Add user <span aria-hidden="true">→</span></span>
+        <h3>Adicionar utilizador</h3>
+        <p>Cria uma conta e atribui-lhe uma função.</p>
+        <span class="dashboard-card-action">Criar conta <span aria-hidden="true">→</span></span>
       </a>
       <a class="dashboard-card" href="{{ url_for('bulk_add_users') }}">
         <span class="dashboard-icon" aria-hidden="true">
@@ -90,32 +90,32 @@
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 18v-7M9 14l3-3 3 3"/>
           </svg>
         </span>
-        <h3>Import a CSV</h3>
-        <p>Add multiple users in one go by uploading a CSV file.</p>
-        <span class="dashboard-card-action">Import users <span aria-hidden="true">→</span></span>
+        <h3>Importar um CSV</h3>
+        <p>Regista vários utilizadores a partir de um ficheiro.</p>
+        <span class="dashboard-card-action">Importar utilizadores <span aria-hidden="true">→</span></span>
       </a>
     </section>
 
     <section aria-labelledby="roles-title">
       <div class="dashboard-section-heading">
-        <h3 id="roles-title">Users by role</h3>
-        <a href="{{ url_for('list_users') }}">View all users <span aria-hidden="true">→</span></a>
+        <h3 id="roles-title">Utilizadores por função</h3>
+        <a href="{{ url_for('list_users') }}">Ver todos os utilizadores <span aria-hidden="true">→</span></a>
       </div>
       <dl class="dashboard-roles">
         {% for role, count in role_counts.items() %}
           <div class="dashboard-role">
-            <dt>{{ role }}</dt>
+            <dt>{{ role | role_label }}</dt>
             <dd id="role-{{ role | lower | replace(' ', '-') }}-count">{{ count }}</dd>
           </div>
         {% endfor %}
       </dl>
-      <p class="dashboard-note">A user can have more than one role, so role counts may exceed the total number of users.</p>
+      <p class="dashboard-note">Uma conta com duas funções é contabilizada em ambas.</p>
     </section>
 
     <aside class="dashboard-help" aria-labelledby="csv-help-title">
       <div>
-        <h3 id="csv-help-title">Preparing a CSV import?</h3>
-        <p>Use a UTF-8 file with the columns <code>id, name, password, role</code>. Separate multiple roles with <code>|</code>, for example <code>Professor|Exam invigilator</code>.</p>
+        <h3 id="csv-help-title">Preparar um ficheiro CSV</h3>
+        <p>Usa um ficheiro em UTF-8 com o formato <code>name,password,role,courses,civil_id</code>, como no <a href="{{ url_for('bulk_add_users') }}">exemplo de importação</a>.</p>
       </div>
     </aside>
   </div>

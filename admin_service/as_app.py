@@ -8,6 +8,7 @@ from xml.parsers.expat import ExpatError
 from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
 
 from flask import Flask, abort, current_app, redirect, render_template, request, url_for
+from werkzeug.exceptions import HTTPException
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -50,31 +51,31 @@ class TimeoutSafeTransport(SafeTransport):
 # Convert an error code into a message and fill in any additional details.
 def get_error_message(reason, **details):
     messages = {
-        "missing_course": "Course is required.",
-        "long_course": "Course must be at most 200 characters.",
-        "invalid_exam_date": "Enter a valid exam date.",
-        "past_exam_date": "Exam date cannot be in the past.",
-        "missing_file": "Choose a CSV file to upload.",
-        "invalid_csv_extension": "Only CSV files are accepted.",
-        "invalid_csv_encoding": "The CSV file must use UTF-8 encoding.",
-        "invalid_csv_headers": "CSV must contain a student_id column (student_identifier is also accepted).",
-        "duplicate_csv_headers": "CSV headers must be unique.",
-        "ambiguous_csv_headers": "Use only one identifier column: student_id or student_identifier.",
-        "invalid_csv_row": "Invalid number of CSV fields on line {line_number}.",
-        "missing_student_id": "Missing student identifier on CSV line {line_number}.",
-        "invalid_student_id": "Invalid student identifier on CSV line {line_number}.",
-        "invalid_student_id_range": "Student identifiers must be positive 64-bit integers (CSV line {line_number}).",
-        "empty_csv": "The CSV file contains no student identifiers.",
-        "invalid_csv": "Invalid CSV format.",
-        "enrollment_changed": "One or more students are already enrolled in this exam.",
-        "no_students": "Enroll students before ordering the exam sheets.",
-        "printing_unavailable": "Could not contact the Printing Service. Please try again.",
-        "printing_failed": "The Printing Service could not complete the printing order. Please try again.",
-        "printing_rejected": "The Printing Service rejected the printing order.",
-        "past_enrollment_date": "Students cannot be enrolled after the exam date.",
-        "printing_changed": "Enrollments changed during the PDF update. Use Order printing to update it again.",
+        "missing_course": "A disciplina é obrigatória.",
+        "long_course": "O nome da disciplina pode ter até 200 caracteres.",
+        "invalid_exam_date": "Indica uma data de exame válida.",
+        "past_exam_date": "Escolhe a data de hoje ou uma data futura para o exame.",
+        "missing_file": "Seleciona um ficheiro CSV.",
+        "invalid_csv_extension": "Só são aceites ficheiros CSV.",
+        "invalid_csv_encoding": "O ficheiro CSV deve estar codificado em UTF-8.",
+        "invalid_csv_headers": "O CSV deve conter uma coluna student_id ou student_identifier.",
+        "duplicate_csv_headers": "Os nomes das colunas do CSV devem ser únicos.",
+        "ambiguous_csv_headers": "Usa apenas uma coluna de identificadores, student_id ou student_identifier.",
+        "invalid_csv_row": "Número de campos inválido na linha {line_number} do CSV.",
+        "missing_student_id": "Falta o identificador do aluno na linha {line_number} do CSV.",
+        "invalid_student_id": "Identificador de aluno inválido na linha {line_number} do CSV.",
+        "invalid_student_id_range": "Os identificadores dos alunos devem ser inteiros positivos de 64 bits (linha {line_number} do CSV).",
+        "empty_csv": "O ficheiro CSV não contém identificadores de alunos.",
+        "invalid_csv": "Formato CSV inválido.",
+        "enrollment_changed": "Um ou mais alunos já estão inscritos neste exame.",
+        "no_students": "Inscreve alunos antes de pedir a impressão dos cadernos.",
+        "printing_unavailable": "O serviço de impressão está indisponível. Tenta novamente.",
+        "printing_failed": "O serviço de impressão não conseguiu concluir o pedido. Tenta novamente.",
+        "printing_rejected": "O serviço de impressão recusou o pedido.",
+        "past_enrollment_date": "O prazo de inscrição terminou na data do exame.",
+        "printing_changed": "As inscrições mudaram durante a atualização do PDF. Pede novamente a impressão.",
     }
-    return messages.get(reason, "Could not complete the operation.").format(**details)
+    return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
 
 
 # Retrieve an exam or return HTTP 404 if its identifier is invalid or not found.
@@ -189,12 +190,12 @@ def create_app(database_url=None, printing_rpc_url=None):
     # Display the exam list with confirmation that an exam was scheduled.
     @app.get("/exams/success")
     def exams_success():
-        return render_exams(success="Exam scheduled successfully.")
+        return render_exams(success="Exame agendado com sucesso.")
 
     # Display the exam list with confirmation that the printing order was sent.
     @app.get("/exams/printing/success")
     def printing_order_success():
-        return render_exams(success="Printing order sent successfully.")
+        return render_exams(success="Pedido de impressão enviado com sucesso.")
 
     # Import new student enrollments from CSV, blocking exams with a past date.
     @app.route("/exams/<int:exam_id>/enroll", methods=["GET", "POST"])
@@ -328,11 +329,13 @@ def create_app(database_url=None, printing_rpc_url=None):
     @app.get("/enrollments/success")
     def enrollments_success():
         count = request.args.get("count", type=int)
-        success = "Students enrolled successfully."
+        success = "Alunos inscritos com sucesso."
         if count == 0:
-            success = "No new students were enrolled."
-        elif count is not None and count > 0:
-            success = f"{count} student(s) enrolled successfully."
+            success = "A importação terminou sem novas inscrições."
+        elif count == 1:
+            success = "1 aluno inscrito com sucesso."
+        elif count is not None and count > 1:
+            success = f"{count} alunos inscritos com sucesso."
         return render_enrollments(success=success)
 
     # Submit a printing order and display an error or redirect to confirmation.
@@ -384,6 +387,13 @@ def create_app(database_url=None, printing_rpc_url=None):
     @app.errorhandler(404)
     def not_found(_):
         return render_template("notFound.html"), 404
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        response = error.get_response()
+        message = {405: "Método de pedido não permitido."}.get(error.code, "Ocorreu um erro ao processar o pedido.")
+        response.set_data(render_template("layout.html", error=message))
+        return response
 
     return app
 

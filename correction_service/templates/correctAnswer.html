@@ -1,26 +1,26 @@
 {% extends 'layout.html' %}
 {% block content %}
-  <h2>Question {{ answer.question_number }}</h2>
-  <p>Exam {{ source.exam_id }}, scan {{ source.id }}, answer {{ answer.id }}.</p>
-  <p>Status: {{ 'Corrected' if answer.evaluated else 'Pending' }}.</p>
-  <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Open page PDF</a>
-  <img class="scan" src="{{ url_for('answer_page', answer_id=answer.id, extension='png') }}" alt="Scanned answer for question {{ answer.question_number }} with detected QR codes covered">
+  <h2>Questão {{ answer.question_number }}</h2>
+  <p>Exame {{ source.exam_id }}, digitalização {{ source.id }}, resposta {{ answer.id }}.</p>
+  <p>Resposta {{ 'corrigida' if answer.evaluated else 'por corrigir' }}.</p>
+  <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Abrir página em PDF</a>
+  <img class="scan" src="{{ url_for('answer_page', answer_id=answer.id, extension='png') }}" alt="Resposta digitalizada à questão {{ answer.question_number }} com os códigos QR detetados ocultos">
   {% if assignment %}
   <p>Professor: {{ assignment.professor_id }}.</p>
   <form method="post">
-    <label>Grade
+    <label>Nota
       <input name="grade" type="number" min="0" step="any" required value="{{ request.form.get('grade', answer.grade if answer.evaluated else '') }}">
     </label>
-    <label>Correction comments
+    <label>Comentários da correção
       <textarea name="comment" rows="5">{{ request.form.get('comment', answer.comment) }}</textarea>
     </label>
-    <button type="submit">Save correction</button>
+    <button type="submit">Guardar correção</button>
   </form>
   {% else %}
     {% if answer.evaluated %}
-      <p>Grade: {{ answer.grade }}.</p>
+      <p>Nota {{ answer.grade }}.</p>
       <p class="comment">{{ answer.comment }}</p>
     {% endif %}
-    <p><a href="{{ url_for('assignments') }}">Assign professor</a> to enable correction.</p>
+    <p><a href="{{ url_for('assignments') }}">Atribui um professor</a> para poderes corrigir a resposta.</p>
   {% endif %}
 {% endblock %}

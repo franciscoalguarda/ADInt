@@ -78,7 +78,7 @@ de dados dos serviços.
 
 Modelos SQLAlchemy em `admin_service/admin_data.py`: `Exam` e `Enrollment`.
 `Exam` contém apenas `id`, `date` e `course`; `Enrollment`, `exam_id` e `student_id`.
-Inscrever alunos apenas guarda as inscrições. A ação `Order printing` gera
+Inscrever alunos apenas guarda as inscrições. A ação **Pedir impressão** gera
 ou atualiza o PDF com todos os alunos inscritos nesse momento, através de
 `print_exam` por XML-RPC.
 As inscrições são bloqueadas após a data do exame; o próprio dia continua

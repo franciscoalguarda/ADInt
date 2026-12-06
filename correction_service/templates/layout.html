@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-PT">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Correction Service{% endblock %}</title>
+    <title>{% block title %}Serviço de correção{% endblock %}</title>
     <style>
       body { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; color: #20242a; }
       nav { display: flex; flex-wrap: wrap; gap: 1rem; padding-bottom: 1rem; border-bottom: 1px solid #ccd2da; }
@@ -23,14 +23,14 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
-    <header><h1>Correction Service</h1></header>
-    <nav aria-label="Main navigation">
-      <a href="{{ url_for('index') }}">Home</a>
-      <a href="{{ url_for('assignments') }}">Professor assignments</a>
-      <a href="{{ url_for('upload_scan') }}">Upload scan</a>
-      <a href="{{ url_for('pending_answers') }}">Answers to correct</a>
-      <a href="{{ url_for('corrected_answers') }}">Corrected answers</a>
-      <a href="{{ url_for('scans') }}">Scans and corrections</a>
+    <header><h1>Serviço de correção</h1></header>
+    <nav aria-label="Navegação principal">
+      <a href="{{ url_for('index') }}">Início</a>
+      <a href="{{ url_for('assignments') }}">Atribuição de professores</a>
+      <a href="{{ url_for('upload_scan') }}">Carregar digitalização</a>
+      <a href="{{ url_for('pending_answers') }}">Respostas por corrigir</a>
+      <a href="{{ url_for('corrected_answers') }}">Respostas corrigidas</a>
+      <a href="{{ url_for('scans') }}">Digitalizações e correções</a>
     </nav>
     <main>
       {% if error %}

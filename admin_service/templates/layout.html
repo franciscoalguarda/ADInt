@@ -1,10 +1,10 @@
 {# Shared page shell: navigation, feedback messages, and responsive defaults for every view. #}
 <!doctype html>
-<html lang="en">
+<html lang="pt-PT">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Admin Service{% endblock %}</title>
+    <title>{% block title %}Serviço de administração{% endblock %}</title>
     <style>
       :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; }
       body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #20242a; }
@@ -27,12 +27,12 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
-    <header><h1>Admin Service</h1></header>
-    <nav aria-label="Main navigation">
-      <a href="{{ url_for('index') }}">Home</a>
-      <a href="{{ url_for('schedule_exam') }}">Schedule an exam</a>
-      <a href="{{ url_for('list_exams') }}">Scheduled exams</a>
-      <a href="{{ url_for('list_enrollments') }}">Student enrollments</a>
+    <header><h1>Serviço de administração</h1></header>
+    <nav aria-label="Navegação principal">
+      <a href="{{ url_for('index') }}">Início</a>
+      <a href="{{ url_for('schedule_exam') }}">Agendar exame</a>
+      <a href="{{ url_for('list_exams') }}">Exames agendados</a>
+      <a href="{{ url_for('list_enrollments') }}">Inscrições de alunos</a>
     </nav>
     <main>
       {% if error %}

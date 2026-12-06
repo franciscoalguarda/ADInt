@@ -12,6 +12,7 @@ from flask import Flask, abort, redirect, render_template, send_file, url_for
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from werkzeug.serving import make_server
+from werkzeug.exceptions import HTTPException
 
 if __package__:
     from .printing_data import Base, PrintedExam, ResolutionSheet
@@ -304,13 +305,25 @@ def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLAT
                 write_pdf_copy(app.config["OUTPUT_DIR"], exam_id, exam.pdf_file)
         except OSError:
             app.logger.exception("Could not save PDF to the output folder.")
-            return render_exams(error="Could not save the PDF to the output folder. Please try again."), 500
+            return render_exams(error="Ocorreu um erro ao guardar o PDF na pasta de saída. Tenta novamente."), 500
         return redirect(url_for("save_pdf_success"))
 
     # Display the exam list with confirmation that the PDF was saved.
     @app.get("/exams/pdf/saved")
     def save_pdf_success():
-        return render_exams(success="PDF saved to the output folder.")
+        return render_exams(success="PDF guardado na pasta de saída.")
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        response = error.get_response()
+        messages = {
+            404: "O recurso pedido não foi encontrado.",
+            405: "Método de pedido não permitido.",
+        }
+        response.set_data(render_template(
+            "layout.html", error=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
+        ))
+        return response
 
     return app
 

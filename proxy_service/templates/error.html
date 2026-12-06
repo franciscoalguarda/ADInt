@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Erro {{ status }} — Portal de exames</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/semantic.min.css">
+</head>
+<body>
+    <main class="ui centered padded grid">
+        <div class="sixteen wide mobile twelve wide tablet eight wide computer column">
+            <section class="ui padded segment" aria-labelledby="error-title">
+                <h1 id="error-title" class="ui header">Erro {{ status }}</h1>
+                <p>{{ message }}</p>
+                <a class="ui button" href="{{ url_for('index') }}">Voltar à página inicial</a>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

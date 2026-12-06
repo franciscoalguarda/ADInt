@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from flask import Flask, abort, make_response, redirect, render_template, request, url_for
 from sqlalchemy import create_engine, delete, inspect, update
 from sqlalchemy.orm import sessionmaker
+from werkzeug.exceptions import HTTPException as HTTPResponseError
 
 if __package__:
     from .proxy_data import Base, ProxySession
@@ -281,7 +282,6 @@ def portal_operation(allowed_roles, **route_values):
             return redirect_to_login(code=303 if request.method == "POST" else 302)
         if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
             abort(403)
-    # B02 will forward the authorized request to the destination service.
     abort(501)
 
 
@@ -290,6 +290,24 @@ for endpoint, (path, methods, allowed_roles) in PORTAL_OPERATIONS.items():
         path, endpoint=endpoint, view_func=portal_operation, methods=methods,
         defaults={"allowed_roles": allowed_roles}, provide_automatic_options=False,
     )
+
+
+@app.errorhandler(HTTPResponseError)
+def http_error(error):
+    response = error.get_response()
+    messages = {
+        400: "O pedido não é válido.",
+        403: "A tua sessão não tem permissão para esta operação.",
+        404: "A página pedida não foi encontrada.",
+        405: "Método de pedido não permitido.",
+        501: "Esta operação ainda não está disponível no portal.",
+    }
+    response.set_data(render_template(
+        "error.html",
+        status=error.code,
+        message=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
+    ))
+    return response
 
 
 if __name__ == "__main__":

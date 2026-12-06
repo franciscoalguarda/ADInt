@@ -1,17 +1,17 @@
 {# Multipart form for uploading the CSV of student IDs for this exam. #}
 {% extends "layout.html" %}
-{% block title %}Enroll students — Admin Service{% endblock %}
+{% block title %}Inscrever alunos — Serviço de administração{% endblock %}
 {% block content %}
-  <h2>Enroll students — {{ exam.course }} ({{ exam.date.isoformat() }})</h2>
+  <h2>Inscrever alunos — {{ exam.course }} ({{ exam.date.isoformat() }})</h2>
   {% if not enrollment_closed %}
-  <p>Upload a UTF-8 CSV file with a <code>student_id</code> column and one student ID per row.</p>
-  <p>Duplicate student IDs and students already enrolled in this exam are skipped.</p>
+  <p>Carrega um ficheiro CSV em UTF-8 com a coluna <code>student_id</code> e um identificador de aluno por linha.</p>
+  <p>O serviço ignora identificadores repetidos e alunos já inscritos neste exame.</p>
   <form method="post" enctype="multipart/form-data">
-    <label for="file">Student CSV
+    <label for="file">Ficheiro CSV de alunos
       <input id="file" name="file" type="file" accept=".csv,text/csv" required>
     </label>
-    <button type="submit">Enroll students</button>
+    <button type="submit">Inscrever alunos</button>
   </form>
   {% endif %}
-  <p><a href="{{ url_for('list_exams') }}">Back to scheduled exams</a></p>
+  <p><a href="{{ url_for('list_exams') }}">Voltar aos exames agendados</a></p>
 {% endblock %}

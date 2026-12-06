@@ -1,6 +1,6 @@
 {% extends 'layout.html' %}
 {% block content %}
-  <h2>{{ 'Corrected answers' if corrected else 'Answers to correct' }}</h2>
-  <p>All professors' answers are listed. Assign a professor to each exam question before correcting its answers.</p>
+  <h2>{{ 'Respostas corrigidas' if corrected else 'Respostas por corrigir' }}</h2>
+  <p>A lista inclui respostas de todos os professores. Atribui um professor a cada questão antes de corrigir as respostas.</p>
   {% include 'answerTable.html' %}
 {% endblock %}

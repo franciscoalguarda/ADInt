@@ -1,29 +1,29 @@
 
 {% extends 'layout.html' %}
-{% block title %}Add user — User Service{% endblock %}
+{% block title %}Adicionar utilizador — Serviço de utilizadores{% endblock %}
 
 {% block content %}
     {% set student_selected = 'Student' in selected_roles %}
     {% set courses_allowed = student_selected or 'Professor' in selected_roles %}
-    <h2>Add user</h2>
+    <h2>Adicionar utilizador</h2>
 
     <form method="post" action="{{ url_for('add_user') }}">
-        <label for="name">Name
+        <label for="name">Nome
             <input type="text" id="name" name="name" autocomplete="name" required value="{{ request.form.get('name', '') }}">
         </label>
 
-        <label for="password">Password
+        <label for="password">Palavra-passe
             <input type="password" id="password" name="password" autocomplete="new-password" required>
         </label>
 
         <fieldset aria-describedby="roles-help">
-            <legend>Roles</legend>
-            <p id="roles-help">Select one role. Professor and Exam invigilator can also be selected together.</p>
+            <legend>Função</legend>
+            <p id="roles-help">Seleciona uma função. As funções de Professor e de Vigilante podem ser combinadas.</p>
             {% for role in roles %}
                 <label class="checkbox">
                     <input type="checkbox" name="role" value="{{ role }}"
                            {% if role in selected_roles %}checked{% endif %}>
-                    {{ role }}
+                    {{ role | role_label }}
                 </label>
             {% endfor %}
         </fieldset>
@@ -36,15 +36,15 @@
         </div>
 
         <div id="courses-field"{% if not courses_allowed %} hidden{% endif %}>
-            <label for="courses">Disciplina (opcional)
+            <label for="courses">Disciplina
                 <input type="text" id="courses" name="courses" aria-describedby="courses-help"
                        value="{{ request.form.get('courses', '') if courses_allowed else '' }}"
-                       {% if not courses_allowed %}disabled{% endif %}>
+                       {% if courses_allowed %}required{% else %}disabled{% endif %}>
             </label>
-            <p id="courses-help">Separa as disciplinas com <code>|</code>.</p>
+            <p id="courses-help">Indica pelo menos uma disciplina. Separa os nomes com <code>|</code>.</p>
         </div>
 
-        <button type="submit">Add user</button>
+        <button type="submit">Adicionar utilizador</button>
     </form>
 
     <script>
@@ -58,6 +58,7 @@
         function updateField(field, input, visible) {
             field.hidden = !visible;
             input.disabled = !visible;
+            input.required = visible;
             if (!visible) input.value = '';
         }
 
@@ -72,7 +73,6 @@
 
             const studentSelected = selectedRoles.includes('Student');
             updateField(civilIdField, civilId, studentSelected);
-            civilId.required = studentSelected;
             updateField(coursesField, courses, studentSelected || selectedRoles.includes('Professor'));
         }
 

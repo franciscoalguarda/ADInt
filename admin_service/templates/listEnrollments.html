@@ -1,11 +1,11 @@
 {# Enrollment table combining each student's ID with its exam information. #}
 {% extends "layout.html" %}
-{% block title %}Student enrollments — Admin Service{% endblock %}
+{% block title %}Inscrições de alunos — Serviço de administração{% endblock %}
 {% block content %}
-  <h2>Student enrollments</h2>
+  <h2>Inscrições de alunos</h2>
   {% if enrollments %}
     <table>
-      <thead><tr><th>Exam ID</th><th>Course</th><th>Exam date</th><th>Student ID</th></tr></thead>
+      <thead><tr><th>Identificador do exame</th><th>Disciplina</th><th>Data do exame</th><th>Identificador do aluno</th></tr></thead>
       <tbody>
         {% for enrollment in enrollments %}
           <tr>
@@ -18,6 +18,6 @@
       </tbody>
     </table>
   {% else %}
-    <p>No student enrollments have been recorded yet.</p>
+    <p>Ainda não há inscrições registadas.</p>
   {% endif %}
 {% endblock %}

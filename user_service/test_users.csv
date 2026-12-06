@@ -1,9 +1,9 @@
-civil_id,name,password,role,courses
-01000001,Ana Silva,TesteAdmin123!,Student,Matemática A
-01000002,Bruno Costa,TesteProf123!,Student,Matemática A
-01000003,Carla Santos,TesteVigilante123!,Student,Matemática A
-01000004,Diogo Ferreira,TesteAluno123!,Student,Matemática A
-,Eva Martins,TesteMulti123!,Professor|Exam invigilator,Matemática A
-,João Pereira,teste2001,Professor,Matemática A
-,Maria Lopes,teste3001,Exam invigilator,
-,Pedro Ramos,teste4001,Administrator,
+name,password,role,courses,civil_id
+Ana Silva,TesteAdmin123!,Student,Matemática A,01000001
+Bruno Costa,TesteProf123!,Student,Matemática A,01000002
+Carla Santos,TesteVigilante123!,Student,Matemática A,01000003
+Diogo Ferreira,TesteAluno123!,Student,Matemática A,01000004
+Eva Martins,TesteMulti123!,Professor|Exam invigilator,Matemática A,
+João Pereira,teste2001,Professor,Matemática A,
+Maria Lopes,teste3001,Exam invigilator,,
+Pedro Ramos,teste4001,Administrator,,

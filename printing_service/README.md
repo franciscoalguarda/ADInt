@@ -28,7 +28,7 @@ também é aceite por compatibilidade com o endereço predefinido no Admin.
 | `/exams/pdf/saved` | GET | Confirmar a gravação e apresentar a listagem. |
 
 A página inicial apresenta uma tabela com o número de folhas e páginas e
-ligações `Open PDF` para visualizar no navegador e botões `Save to output` para
+ligações **Abrir PDF** para visualizar no navegador e botões **Guardar na pasta de saída** para
 guardar a versão atual em `printing_service/output/exam_<exam_id>.pdf`.
 O botão grava no computador onde corre o Printing Service e apresenta uma
 confirmação na listagem, sem iniciar uma transferência pelo navegador.
@@ -66,8 +66,8 @@ emitidos. Os novos alunos são acrescentados depois das folhas existentes.
 Pedidos simultâneos são serializados no SQLite para preservar os identificadores
 e a versão mais recente do PDF.
 
-O PDF só é gerado ou atualizado através de `Order printing` no Admin Service.
-Novas inscrições, por si só, não alteram o PDF existente. `Save to output`
+O PDF só é gerado ou atualizado através de **Pedir impressão** no Admin Service.
+Novas inscrições, por si só, não alteram o PDF existente. **Guardar na pasta de saída**
 guarda uma cópia do PDF já gerado, sem consultar as inscrições do Admin.
 A comunicação entre serviços usa XML-RPC. Cada serviço mantém a sua própria base de dados.
 

@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block title %}Overview — Printing Service{% endblock %}
+{% block title %}Cadernos de resolução — Serviço de impressão{% endblock %}
 
 {% block page_styles %}
   <style>
@@ -57,24 +57,24 @@
   <div class="printing-dashboard">
     <section class="printing-intro" aria-labelledby="overview-title">
       <div>
-        <p class="printing-eyebrow">National exams · Resolution sheets</p>
-        <h2 id="overview-title">Printed exam sheets</h2>
-        <p class="printing-description">Browse generated exams, view PDFs or save them to the output folder.</p>
+        <p class="printing-eyebrow">Exames nacionais</p>
+        <h2 id="overview-title">Cadernos de resolução</h2>
+        <p class="printing-description">Consulta os PDFs gerados ou guarda uma cópia na pasta de saída.</p>
       </div>
     </section>
 
     <section class="printing-catalog" id="printed-exams" aria-labelledby="catalog-title">
       <div class="printing-catalog-heading">
         <div>
-          <h3 id="catalog-title">Generated exams</h3>
-          <p>Each PDF contains the resolution sheets generated for that exam.</p>
+          <h3 id="catalog-title">Exames com PDF gerado</h3>
+          <p>Cada PDF contém os cadernos de resolução do respetivo exame.</p>
         </div>
         <span class="printing-badge">{{ exam_count }} PDF{{ 's' if exam_count != 1 else '' }}</span>
       </div>
       {% if exams %}
         <div class="table-container">
           <table class="printing-table" aria-labelledby="catalog-title">
-            <thead><tr><th scope="col">Exam ID</th><th scope="col">Course</th><th scope="col">Date</th><th scope="col">Sheets</th><th scope="col">Pages</th><th scope="col">PDF</th></tr></thead>
+            <thead><tr><th scope="col">Identificador do exame</th><th scope="col">Disciplina</th><th scope="col">Data</th><th scope="col">Cadernos</th><th scope="col">Páginas</th><th scope="col">PDF</th></tr></thead>
             <tbody>
               {% for row in exams %}
                 <tr>
@@ -85,14 +85,14 @@
                   <td class="printing-number">{{ row.page_count }}</td>
                   <td>
                     <div class="printing-pdf-actions">
-                      <a class="printing-pdf-link" href="{{ url_for('view_exam_pdf', exam_id=row.exam.id) }}" aria-label="Open PDF for {{ row.exam.course }}, exam {{ row.exam.id }}">
+                      <a class="printing-pdf-link" href="{{ url_for('view_exam_pdf', exam_id=row.exam.id) }}" aria-label="Abrir PDF de {{ row.exam.course }}, exame {{ row.exam.id }}">
                         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5"/></svg>
-                        Open PDF
+                        Abrir PDF
                       </a>
                       <form method="post" action="{{ url_for('save_exam_pdf', exam_id=row.exam.id) }}">
-                        <button class="printing-pdf-link" type="submit" aria-label="Save PDF for {{ row.exam.course }}, exam {{ row.exam.id }} to the output folder">
+                        <button class="printing-pdf-link" type="submit" aria-label="Guardar PDF de {{ row.exam.course }}, exame {{ row.exam.id }}, na pasta de saída">
                           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 3v12M7 10l5 5 5-5M5 17v4h14v-4"/></svg>
-                          Save to output
+                          Guardar na pasta de saída
                         </button>
                       </form>
                     </div>
@@ -107,20 +107,20 @@
           <span class="printing-empty-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/><path d="M18 12h.01"/></svg>
           </span>
-          <h3>No PDFs generated yet</h3>
-          <p>Schedule an exam and enroll students in the Admin Service, then choose Order printing. The generated PDF will appear here.</p>
+          <h3>Ainda não há PDFs gerados</h3>
+          <p>Agenda um exame e inscreve os alunos no serviço de administração. Depois, seleciona <strong>Pedir impressão</strong> para gerar o PDF.</p>
         </div>
       {% endif %}
     </section>
 
     <section class="printing-guide" aria-labelledby="guide-title">
-      <h3 id="guide-title">From exam to PDF</h3>
+      <h3 id="guide-title">Do exame ao PDF</h3>
       <ol class="printing-steps">
-        <li><div><strong>Schedule and enroll</strong><p>Create the exam and add its students in the Admin Service.</p></div></li>
-        <li><div><strong>Order printing</strong><p>Request the exam resolution sheets from the exam list.</p></div></li>
-        <li><div><strong>View or save</strong><p>Open the PDF or save its latest version to the output folder.</p></div></li>
+        <li><div><strong>Agendar e inscrever</strong><p>Cria o exame e inscreve os alunos no serviço de administração.</p></div></li>
+        <li><div><strong>Pedir impressão</strong><p>Pede a impressão dos cadernos na lista de exames.</p></div></li>
+        <li><div><strong>Consultar ou guardar</strong><p>Abre o PDF ou guarda a versão atual na pasta de saída.</p></div></li>
       </ol>
-      <p class="printing-note">Each resolution sheet contains a cover page and four answer pages.</p>
+      <p class="printing-note">Cada caderno tem uma capa e quatro páginas de resposta.</p>
     </section>
   </div>
 {% endblock %}

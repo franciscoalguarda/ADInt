@@ -114,7 +114,7 @@ As chamadas XML-RPC usam um timeout de 30 segundos para as operações de rede,
 tanto por HTTP como por HTTPS.
 
 Inscrever alunos apenas guarda as inscrições, sem contactar o Printing Service.
-A geração e a atualização do PDF exigem carregar em `Order printing`. Se um PDF
+A geração e a atualização do PDF exigem carregar em **Pedir impressão**. Se um PDF
 com dois alunos tiver oito páginas e forem inscritos mais dois, mantém as oito
 páginas até ao próximo pedido de impressão; nesse pedido, passa a dezasseis.
 As folhas e os QR codes anteriores são preservados. Repetir um pedido sem
@@ -122,7 +122,7 @@ alterações mantém o mesmo PDF.
 
 O Printing Service pode estar desligado durante a inscrição. Para gerar ou
 atualizar o PDF, é necessário que esteja disponível quando se carrega em
-`Order printing`, mesmo depois da data do exame. Cada pedido usa as
+**Pedir impressão**, mesmo depois da data do exame. Cada pedido usa as
 inscrições atuais da base do Admin, incluindo após reiniciar o serviço.
 
 Reiniciar ambos os serviços depois de atualizar o código.

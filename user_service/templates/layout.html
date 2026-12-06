@@ -1,14 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-PT">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}User Service{% endblock %}</title>
+    <title>{% block title %}Serviço de utilizadores{% endblock %}</title>
     <style>
       :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; }
       body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #20242a; }
       header, nav, main { margin-bottom: 1.5rem; }
-      nav { display: flex; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid #ccd2da; padding-bottom: 1rem; }
+      .main-nav { display: flex; flex-wrap: wrap; gap: .45rem; padding: .45rem; background: #eaf2fc; border: 1px solid #dce4ee; border-radius: .55rem; }
+      .main-nav a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 .9rem; border-radius: .35rem; font-weight: 600; text-decoration: none; }
+      .main-nav a:hover { background: #d7e7fa; }
+      .main-nav a[aria-current="page"] { background: #0759a5; color: #fff; }
+      .main-nav a:focus-visible { outline: 2px solid #0759a5; outline-offset: 2px; }
       a { color: #0759a5; }
       form { display: grid; gap: .8rem; max-width: 34rem; }
       label { display: grid; gap: .25rem; }
@@ -30,12 +34,12 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
-    <header><h1>User Service</h1></header>
-    <nav aria-label="Main navigation">
-      <a href="{{ url_for('index') }}">Home</a>
-      <a href="{{ url_for('list_users') }}">Users</a>
-      <a href="{{ url_for('add_user') }}">Add user</a>
-      <a href="{{ url_for('bulk_add_users') }}">Bulk add users</a>
+    <header><h1>Serviço de utilizadores</h1></header>
+    {% set current_page = 'list_users' if request.endpoint == 'list_users_success' else request.endpoint %}
+    <nav class="main-nav" aria-label="Navegação principal">
+      {% for endpoint, label in [('index', 'Início'), ('list_users', 'Visualizar'), ('add_user', 'Adicionar'), ('bulk_add_users', 'Importar')] %}
+        <a href="{{ url_for(endpoint) }}"{% if endpoint == current_page %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
     </nav>
     <main>
         {% if error %}

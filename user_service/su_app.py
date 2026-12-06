@@ -10,6 +10,7 @@ from sqlalchemy.orm import joinedload, selectinload, sessionmaker
 from sqlalchemy.exc import IntegrityError
 from os import path
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.exceptions import HTTPException
 
 if __package__:
     from .user_data import Base, Course, Role, StudentIdentity, User, UserCourse
@@ -70,8 +71,20 @@ Session = sessionmaker(bind=engine)
 # session = Session()
 
 # Database access functions
-ROLES = ["Administrator", "Professor", "Exam invigilator", "Student"]
+ROLE_LABELS = {
+    "Administrator": "Administrador",
+    "Professor": "Professor",
+    "Exam invigilator": "Vigilante",
+    "Student": "Aluno",
+}
+ROLES = list(ROLE_LABELS)
 UNKNOWN_USER_PASSWORD_HASH = generate_password_hash(token_hex(32))
+
+
+@app.template_filter("role_label")
+def role_label(role):
+    return ROLE_LABELS.get(role, role)
+
 
 # Function to create default roles in the database if they do not already exist.
 def create_roles():
@@ -94,6 +107,7 @@ def get_all_users():
     query = select(User).options(
         selectinload(User.roles),
         selectinload(User.course_memberships).joinedload(UserCourse.course),
+        joinedload(User.student_identity),
     ).order_by(User.id)
 
     with Session() as session:
@@ -165,7 +179,10 @@ def validate_role_names(role_names):
 
 def get_course_names(user_data, role_names):
     course_names = {name.strip() for name in (user_data.get("courses") or "").split("|")} - {""}
-    if course_names and {"Student", "Professor"}.isdisjoint(role_names):
+    requires_courses = not {"Student", "Professor"}.isdisjoint(role_names)
+    if requires_courses and not course_names:
+        raise ValueError("missing_courses")
+    if course_names and not requires_courses:
         raise ValueError("courses_not_allowed")
     return course_names
 
@@ -328,30 +345,34 @@ def import_users_from_csv(upload):
 
 def get_error_message(reason, **details):
     messages = {
-        "missing_civil_id": "A civil ID number is required for a student.",
-        "duplicate_civil_id": "This civil ID number is already registered.",
-        "civil_id_student_only": "A civil ID number can only be registered for a student.",
+        "missing_civil_id": "O número de Cartão de Cidadão é obrigatório para alunos.",
+        "duplicate_civil_id": "Este número de Cartão de Cidadão já está registado.",
+        "civil_id_student_only": "O número de Cartão de Cidadão só pode ser registado para alunos.",
+        "missing_courses": "Indica pelo menos uma disciplina para alunos e professores.",
         "courses_not_allowed": "Apenas alunos e professores podem ter disciplinas associadas.",
-        "invalid_role": "Invalid user role.",
-        "incompatible_roles": "Only Professor and Exam invigilator can be combined.",
-        "unavailable_role": "One or more selected roles are unavailable. Please try again later.",
-        "invalid_csv": "Invalid CSV file.",
-        "missing_details": "Name and password are required.",
-        "missing_role": "Select at least one user role.",
-        "missing_file": "Please select a CSV file.",
-        "invalid_csv_headers": "CSV must contain name, password and role. Only courses and civil_id are optional.",
-        "invalid_csv_row": "Invalid number of CSV fields.",
-        "empty_csv": "CSV file contains no users.",
-        "csv_integrity_error": "Could not save the CSV import. No users were imported.",
-        "user_integrity_error": "Could not save the user.",
+        "invalid_role": "Função inválida.",
+        "incompatible_roles": "Só é possível combinar as funções de Professor e de Vigilante.",
+        "unavailable_role": "Uma ou mais funções selecionadas estão indisponíveis. Tenta novamente mais tarde.",
+        "invalid_csv": "Ficheiro CSV inválido.",
+        "missing_details": "O nome e a palavra-passe são obrigatórios.",
+        "missing_role": "Seleciona pelo menos uma função.",
+        "missing_file": "Seleciona um ficheiro CSV.",
+        "invalid_csv_headers": (
+            "O CSV deve conter as colunas name, password e role. "
+            "Inclui courses para alunos e professores e civil_id para alunos."
+        ),
+        "invalid_csv_row": "O número de campos da linha CSV não corresponde ao cabeçalho.",
+        "empty_csv": "O ficheiro CSV não contém utilizadores.",
+        "csv_integrity_error": "Ocorreu um erro ao guardar os dados. A importação foi anulada.",
+        "user_integrity_error": "Ocorreu um erro ao guardar o utilizador.",
         "duplicate_csv_civil_id": (
-            "CSV line {line_number} contains a civil ID number that is already registered. "
-            "No users were imported."
+            "A linha {line_number} do CSV contém um número de Cartão de Cidadão já registado. "
+            "A importação foi anulada."
         ),
     }
     return messages.get(
         reason,
-        "Could not complete the operation.",
+        "Ocorreu um erro ao concluir a operação.",
     ).format(**details)
 
 
@@ -410,11 +431,13 @@ def list_users():
 @app.route("/list_users/sucess")
 def list_users_success():
     count = request.args.get("count", type=int)
-    success = "User added successfully."
+    success = "Utilizador adicionado com sucesso."
     if count == 0:
-        success = "No new users were imported."
-    elif count is not None and count > 0:
-        success = f"{count} users imported successfully."
+        success = "A importação terminou sem novos utilizadores."
+    elif count == 1:
+        success = "1 utilizador importado com sucesso."
+    elif count is not None and count > 1:
+        success = f"{count} utilizadores importados com sucesso."
 
     return render_template("listUsers.html", users=get_all_users(), success=success)
 
@@ -455,6 +478,20 @@ def bulk_add_users():
             return redirect(url_for("list_users_success", count=count))
 
     return render_template("bulkAddUsers.html", error=error_message)
+
+
+@app.errorhandler(HTTPException)
+def http_error(error):
+    response = error.get_response()
+    messages = {
+        404: "A página pedida não foi encontrada.",
+        405: "Método de pedido não permitido.",
+    }
+    response.set_data(render_template(
+        "layout.html", error=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
+    ))
+    return response
+
 
 if __name__ == "__main__":
     app.run(

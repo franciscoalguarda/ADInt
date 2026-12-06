@@ -1,19 +1,20 @@
 
 {% extends 'layout.html' %}
-{% block title %}Users — User Service{% endblock %}
+{% block title %}Utilizadores — Serviço de utilizadores{% endblock %}
 
 {% block content %}
-    <h2>Registered users</h2>
+    <h2>Utilizadores registados</h2>
 
     {% if users %}
       <div class="table-container">
         <table>
             <thead>
                 <tr>
-                    <th>Identifier</th>
-                    <th>Name</th>
-                    <th>Roles</th>
-                    <th>Courses</th>
+                    <th>Identificador</th>
+                    <th>Nome</th>
+                    <th>Funções</th>
+                    <th>Disciplinas</th>
+                    <th>Cartão de Cidadão</th>
                 </tr>
             </thead>
 
@@ -22,15 +23,16 @@
                     <tr>
                         <td>{{ user.id }}</td>
                         <td>{{ user.name }}</td>
-                        <td>{{ user.roles | map(attribute='name') | join(', ') }}</td>
+                        <td>{{ user.roles | map(attribute='name') | map('role_label') | join(', ') }}</td>
                         <td>{{ user.course_memberships | map(attribute='course.name') | sort | join(', ') or '—' }}</td>
+                        <td>{{ user.student_identity.civil_id_number if user.student_identity else '—' }}</td>
                     </tr>
                 {% endfor %}
             </tbody>
         </table>
       </div>
     {% else %}
-        <p>No users registered.</p>
+        <p>Ainda não há utilizadores registados.</p>
     {% endif %}
 
 {% endblock %}

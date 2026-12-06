@@ -1,12 +1,12 @@
 {# Exam table with links for enrollment and a POST action to request printing. #}
 {% extends "layout.html" %}
-{% block title %}Scheduled exams — Admin Service{% endblock %}
+{% block title %}Exames agendados — Serviço de administração{% endblock %}
 {% block content %}
-  <h2>Scheduled exams</h2>
+  <h2>Exames agendados</h2>
   {% if exams %}
     <div class="table-container">
     <table>
-      <thead><tr><th>Exam ID</th><th>Date</th><th>Course</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Identificador do exame</th><th>Data</th><th>Disciplina</th><th>Opções</th></tr></thead>
       <tbody>
         {% for exam in exams %}
           <tr>
@@ -15,12 +15,12 @@
             <td>{{ exam.course }}</td>
             <td class="actions">
               {% if exam.date < today %}
-                <span>Enrollment closed</span>
+                <span>Inscrições encerradas</span>
               {% else %}
-                <a href="{{ url_for('enroll_students', exam_id=exam.id) }}">Enroll students</a>
+                <a href="{{ url_for('enroll_students', exam_id=exam.id) }}">Inscrever alunos</a>
               {% endif %}
               <form method="post" action="{{ url_for('order_printing', exam_id=exam.id) }}">
-                <button type="submit">Order printing</button>
+                <button type="submit">Pedir impressão</button>
               </form>
             </td>
           </tr>
@@ -29,6 +29,6 @@
     </table>
     </div>
   {% else %}
-    <p>No exams have been scheduled yet.</p>
+    <p>Ainda não há exames agendados.</p>
   {% endif %}
 {% endblock %}

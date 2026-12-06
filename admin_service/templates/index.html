@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block title %}Overview — Admin Service{% endblock %}
+{% block title %}Gestão de exames — Serviço de administração{% endblock %}
 {% block body_class %}admin-home{% endblock %}
 
 {% block page_styles %}
@@ -57,18 +57,18 @@
 {% block content %}
   <div class="admin-dashboard">
     <section class="admin-intro" aria-labelledby="overview-title">
-      <p class="admin-eyebrow">National exams · Exam administration</p>
-      <h2 id="overview-title">Manage your exams</h2>
-      <p class="admin-description">Schedule exams, organize student enrollments and prepare resolution sheets.</p>
+      <p class="admin-eyebrow">Exames nacionais</p>
+      <h2 id="overview-title">Gestão de exames</h2>
+      <p class="admin-description">Agenda exames, gere as inscrições e pede a impressão dos cadernos.</p>
     </section>
 
-    <dl class="admin-stats" aria-label="Exam overview">
+    <dl class="admin-stats" aria-label="Resumo dos exames">
       <div class="admin-stat">
-        <dt>Scheduled exams</dt>
+        <dt>Exames agendados</dt>
         <dd id="exam-count">{{ exam_count }}</dd>
       </div>
       <div class="admin-stat admin-stat--enrollments">
-        <dt>Student enrollments</dt>
+        <dt>Inscrições de alunos</dt>
         <dd id="enrollment-count">{{ enrollment_count }}</dd>
       </div>
     </dl>
@@ -76,23 +76,23 @@
     {% if not exam_count %}
       <section class="admin-empty" id="empty-state" aria-labelledby="empty-title">
         <div>
-          <h3 id="empty-title">No exams scheduled yet</h3>
-          <p>Create your first exam to start enrolling students and preparing resolution sheets.</p>
+          <h3 id="empty-title">Ainda não há exames agendados</h3>
+          <p>Agenda um exame para começares a inscrever alunos e a preparar os cadernos de resolução.</p>
         </div>
-        <a class="admin-button" href="{{ url_for('schedule_exam') }}">Schedule your first exam</a>
+        <a class="admin-button" href="{{ url_for('schedule_exam') }}">Agendar o primeiro exame</a>
       </section>
     {% endif %}
 
-    <section class="admin-actions" aria-label="Exam management actions">
+    <section class="admin-actions" aria-label="Opções de gestão de exames">
       <a class="admin-card" href="{{ url_for('schedule_exam') }}">
         <span class="admin-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
             <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M12 14v4M10 16h4"/>
           </svg>
         </span>
-        <h3>Schedule an exam</h3>
-        <p>Choose the course and date for a new exam.</p>
-        <span class="admin-card-action">Create exam <span aria-hidden="true">→</span></span>
+        <h3>Agendar exame</h3>
+        <p>Escolhe a disciplina e a data do exame.</p>
+        <span class="admin-card-action">Criar exame <span aria-hidden="true">→</span></span>
       </a>
       <a class="admin-card" href="{{ url_for('list_exams') }}">
         <span class="admin-icon" aria-hidden="true">
@@ -100,9 +100,9 @@
             <path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/>
           </svg>
         </span>
-        <h3>Manage exams</h3>
-        <p>Browse scheduled exams, enroll students and order resolution sheets.</p>
-        <span class="admin-card-action">View exams <span aria-hidden="true">→</span></span>
+        <h3>Gerir exames</h3>
+        <p>Consulta os exames, inscreve alunos e pede a impressão dos cadernos.</p>
+        <span class="admin-card-action">Ver exames <span aria-hidden="true">→</span></span>
       </a>
       <a class="admin-card" href="{{ url_for('list_enrollments') }}">
         <span class="admin-icon" aria-hidden="true">
@@ -110,18 +110,18 @@
             <circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/>
           </svg>
         </span>
-        <h3>Student enrollments</h3>
-        <p>Check which students are enrolled in each exam.</p>
-        <span class="admin-card-action">View enrollments <span aria-hidden="true">→</span></span>
+        <h3>Inscrições de alunos</h3>
+        <p>Consulta os alunos inscritos em cada exame.</p>
+        <span class="admin-card-action">Ver inscrições <span aria-hidden="true">→</span></span>
       </a>
     </section>
 
     <section class="admin-guide" aria-labelledby="guide-title">
-      <h3 id="guide-title">From scheduling to printing</h3>
+      <h3 id="guide-title">Do agendamento à impressão</h3>
       <ol class="admin-steps">
-        <li><div><strong>Schedule</strong><p>Create an exam with its course and date.</p></div></li>
-        <li><div><strong>Enroll</strong><p>Choose an exam and upload a CSV with a <code>student_id</code> column.</p></div></li>
-        <li><div><strong>Print</strong><p>Order the resolution sheets once students are enrolled.</p></div></li>
+        <li><div><strong>Agendar</strong><p>Cria um exame com a respetiva disciplina e data.</p></div></li>
+        <li><div><strong>Inscrever</strong><p>Escolhe o exame e carrega um CSV com a coluna <code>student_id</code>.</p></div></li>
+        <li><div><strong>Imprimir</strong><p>Pede a impressão dos cadernos depois de inscrever os alunos.</p></div></li>
       </ol>
     </section>
   </div>

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-PT">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Printing Service{% endblock %}</title>
+    <title>{% block title %}Serviço de impressão{% endblock %}</title>
     <style>
       :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; }
       body { max-width: 1080px; margin: 2rem auto; padding: 0 1rem; color: #20242a; background: #f4f7fb; }
@@ -18,7 +18,7 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body>
-    <header><h1>Printing Service</h1></header>
+    <header><h1>Serviço de impressão</h1></header>
     <main>
       {% if error %}<p class="message error" role="alert">{{ error }}</p>{% endif %}
       {% if success %}<p class="message success" role="status">{{ success }}</p>{% endif %}
