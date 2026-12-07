@@ -1,4 +1,5 @@
 {% if rows %}
+  {% set show_answer_actions = professor_portal or not correction_in_portal %}
   <div class="table-container">
     <table>
       <thead><tr><th>Questão</th><th>Exame</th><th>Digitalização / resposta</th><th>Professor</th><th>Nota</th><th>Comentário</th><th>Opções</th></tr></thead>
@@ -10,12 +11,19 @@
           <td>{{ answer.grade if answer.evaluated else 'Por corrigir' }}</td>
           <td class="comment">{{ answer.comment }}</td>
           <td>
-            {% if assignment %}
-            <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'Ver ou editar correção' if answer.evaluated else 'Corrigir resposta' }}</a>
-            {% else %}
-            <a href="{{ url_for('assignments') }}">Atribuir professor</a>
+            {% if assignment and show_answer_actions %}
+              <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'Ver ou editar correção' if answer.evaluated else 'Corrigir resposta' }}</a>
+            {% elif not assignment and not professor_portal %}
+              <a href="{{ url_for('assignments') }}">Atribuir professor</a>
             {% endif %}
-            <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Abrir página em PDF</a>
+            {% if show_answer_actions %}
+              <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Abrir página em PDF</a>
+              {% if professor_portal %}
+                <a href="{{ url_for('answer_page', answer_id=answer.id, extension='png') }}">Abrir imagem</a>
+              {% endif %}
+            {% elif assignment %}
+              —
+            {% endif %}
           </td>
         </tr>
       {% endfor %}</tbody>

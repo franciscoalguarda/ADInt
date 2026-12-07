@@ -6,9 +6,11 @@ from pathlib import Path
 from secrets import token_urlsafe
 from time import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import quote_from_bytes
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from flask import Flask, abort, make_response, redirect, render_template, request, url_for
+from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import create_engine, delete, inspect, update
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException as HTTPResponseError
@@ -25,12 +27,28 @@ DATABASE_FILE = Path(__file__).resolve().with_name("proxy.sqlite")
 app.config.from_mapping(
     DATABASE_URL=os.environ.get("PROXY_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
     USER_SERVICE_URL=os.environ.get("PROXY_USER_SERVICE_URL", "http://127.0.0.1:5001"),
+    ADMIN_SERVICE_URL=os.environ.get("PROXY_ADMIN_SERVICE_URL", "http://127.0.0.1:5002"),
+    PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
+    CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
+    CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
+    SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
     SESSION_COOKIE_NAME="proxy_session",
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_TTL_SECONDS=int(os.environ.get("PROXY_SESSION_TTL_SECONDS", "1800")),
 )
 if app.config["SESSION_TTL_SECONDS"] <= 0:
     raise ValueError("PROXY_SESSION_TTL_SECONDS must be a positive integer.")
+if app.config["SCAN_UPLOAD_TIMEOUT_SECONDS"] <= 0:
+    raise ValueError("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS must be a positive integer.")
+
+SCAN_UPLOAD_LIMIT_MB = 50
+PROFESSOR_TOKEN_SALTS = {
+    "list_pending_answers": "correction.pending-answers",
+    "list_corrected_answers": "correction.corrected-answers",
+    "view_answer_page": "correction.answer-page",
+    "correct_answer": "correction.grade-answer",
+    "answer_correction_success": "correction.grade-answer",
+}
 
 engine = create_engine(app.config["DATABASE_URL"])
 
@@ -62,18 +80,27 @@ AUTH_ERRORS = {
 PORTAL_ROLES = {
     "Administrator": {
         "label": "Administrador",
+        "links": (
+            ("Exames agendados", "list_exams"),
+            ("Agendar exames", "schedule_exam"),
+            ("Inscrições de alunos", "list_enrollments"),
+            ("Cadernos de resolução", "list_printed_exams"),
+            ("Atribuir professores à correção", "assign_corrections"),
+            ("Carregar digitalizações", "upload_scan"),
+            ("Digitalizações e correções", "list_scans"),
+        ),
         "operations": (
-            "Agendar exames",
             "Inscrever alunos",
             "Pedir a impressão de cadernos",
-            "Atribuir professores à correção",
-            "Carregar digitalizações",
             "Consultar estatísticas dos exames",
         ),
     },
     "Professor": {
         "label": "Professor",
-        "operations": ("Respostas por corrigir", "Respostas corrigidas"),
+        "links": (
+            ("Respostas por corrigir", "list_pending_answers"),
+            ("Respostas corrigidas", "list_corrected_answers"),
+        ),
     },
     "Exam invigilator": {
         "label": "Vigilante",
@@ -86,27 +113,77 @@ PORTAL_ROLES = {
 }
 
 PORTAL_OPERATIONS = {
+    "admin_home": ("/admin/", ("GET",), ("Administrator",)),
     "schedule_exam": ("/admin/exams/schedule", ("GET", "POST"), ("Administrator",)),
     "list_exams": ("/admin/exams", ("GET",), ("Administrator",)),
+    "exams_success": ("/admin/exams/success", ("GET",), ("Administrator",)),
     "enroll_students": ("/admin/exams/<int:exam_id>/enroll", ("GET", "POST"), ("Administrator",)),
+    "enrollments_success": ("/admin/enrollments/success", ("GET",), ("Administrator",)),
     "order_printing": ("/admin/exams/<int:exam_id>/order-printing", ("POST",), ("Administrator",)),
+    "printing_order_success": ("/admin/exams/printing/success", ("GET",), ("Administrator",)),
     "exam_statistics": ("/admin/dashboard", ("GET",), ("Administrator",)),
-    "list_enrollments": ("/admin/enrollments", ("GET",), ("Student", "Administrator")),
+    "list_enrollments": ("/admin/enrollments", ("GET",), ("Administrator",)),
     "list_printed_exams": ("/printing/exams", ("GET",), ("Administrator",)),
     "view_printed_exam": ("/printing/exams/<int:exam_id>/pdf", ("GET",), ("Administrator",)),
     "save_printed_exam": ("/printing/exams/<int:exam_id>/pdf/save", ("POST",), ("Administrator",)),
+    "save_pdf_success": ("/printing/exams/pdf/saved", ("GET",), ("Administrator",)),
     "exam_presence": ("/exam-presence/", ("GET",), ("Exam invigilator",)),
     "register_presence": ("/exam-presence/api/presences", ("POST",), ("Exam invigilator",)),
+    "correction_home": ("/correction/", ("GET",), ("Administrator",)),
     "assign_corrections": ("/correction/assignments", ("GET", "POST"), ("Administrator",)),
+    "assignments_success": ("/correction/assignments/success", ("GET",), ("Administrator",)),
     "upload_scan": ("/correction/scans/upload", ("GET", "POST"), ("Administrator",)),
+    "list_scans": ("/correction/scans", ("GET",), ("Administrator",)),
+    "scans_success": ("/correction/scans/success", ("GET",), ("Administrator",)),
     "view_original_scan": ("/correction/scans/<int:scan_id>/original.pdf", ("GET",), ("Administrator",)),
     "list_pending_answers": ("/correction/answers", ("GET",), ("Professor",)),
     "list_corrected_answers": ("/correction/answers/corrected", ("GET",), ("Professor",)),
     "correct_answer": ("/correction/answers/<int:answer_id>/correct", ("GET", "POST"), ("Professor",)),
+    "answer_correction_success": ("/correction/answers/<int:answer_id>/correct/success", ("GET",), ("Professor",)),
     "view_answer_page": ("/correction/answers/<int:answer_id>/page.<any(pdf,png):extension>", ("GET",), ("Professor",)),
     "list_results": ("/grades/results", ("GET",), ("Student",)),
     "view_resolution": ("/grades/results/<int:exam_id>/resolution.pdf", ("GET",), ("Student",)),
 }
+
+FORWARDED_ROUTES = {
+    "admin_home": ("admin", "/"),
+    "schedule_exam": ("admin", "/exams/schedule"),
+    "list_exams": ("admin", "/exams"),
+    "exams_success": ("admin", "/exams/success"),
+    "enroll_students": ("admin", "/exams/{exam_id}/enroll"),
+    "list_enrollments": ("admin", "/enrollments"),
+    "enrollments_success": ("admin", "/enrollments/success"),
+    "order_printing": ("admin", "/exams/{exam_id}/order-printing"),
+    "printing_order_success": ("admin", "/exams/printing/success"),
+    "list_printed_exams": ("printing", "/exams"),
+    "view_printed_exam": ("printing", "/exams/{exam_id}/pdf"),
+    "save_printed_exam": ("printing", "/exams/{exam_id}/pdf/save"),
+    "save_pdf_success": ("printing", "/exams/pdf/saved"),
+    "correction_home": ("correction", "/"),
+    "assign_corrections": ("correction", "/assignments"),
+    "assignments_success": ("correction", "/assignments/success"),
+    "upload_scan": ("correction", "/scans/upload"),
+    "list_scans": ("correction", "/scans"),
+    "scans_success": ("correction", "/scans/success"),
+    "view_original_scan": ("correction", "/scans/{scan_id}/original.pdf"),
+    "list_pending_answers": ("correction", "/internal/professors/answers"),
+    "list_corrected_answers": ("correction", "/internal/professors/answers/corrected"),
+    "view_answer_page": ("correction", "/internal/professors/answers/{answer_id}/page.{extension}"),
+    "correct_answer": ("correction", "/internal/professors/answers/{answer_id}/correct"),
+    "answer_correction_success": ("correction", "/internal/professors/answers/{answer_id}/correct/success"),
+}
+
+SERVICE_CONFIRMATIONS = {
+    "schedule_exam": "exams_success",
+    "enroll_students": "enrollments_success",
+    "order_printing": "printing_order_success",
+    "save_printed_exam": "save_pdf_success",
+    "assign_corrections": "assignments_success",
+    "upload_scan": "scans_success",
+    "correct_answer": "answer_correction_success",
+}
+
+FILE_ENDPOINTS = {"view_printed_exam", "view_original_scan", "view_answer_page"}
 
 
 def authenticate(user_service_url, user_id, password):
@@ -275,6 +352,113 @@ def logout():
     return clear_session_cookie(redirect(url_for("login"), code=303))
 
 
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+service_http = build_opener(NoRedirects())
+
+
+def build_confirmation_redirect(upstream):
+    confirmation = SERVICE_CONFIRMATIONS.get(request.endpoint)
+    if confirmation is None or request.method != "POST" or upstream.status not in (302, 303):
+        abort(502)
+
+    route_values = {"answer_id": request.view_args["answer_id"]} if confirmation == "answer_correction_success" else {}
+    confirmation_url = url_for(confirmation, **route_values)
+    _, service_path = FORWARDED_ROUTES[confirmation]
+    location, separator, query = upstream.headers.get("Location", "").partition("?")
+    if location not in (confirmation_url, service_path.format(**route_values)):
+        abort(502)
+    return redirect(f"{confirmation_url}{separator}{query}", code=upstream.status)
+
+
+def stream_file(upstream):
+    with upstream:
+        while chunk := upstream.read(64 * 1024):
+            yield chunk
+
+
+def build_service_response(upstream):
+    if 300 <= upstream.status < 400:
+        with upstream:
+            return build_confirmation_redirect(upstream)
+
+    streaming_file = (
+        request.endpoint in FILE_ENDPOINTS and request.method == "GET" and upstream.status in (200, 206)
+    )
+    if streaming_file:
+        response = app.response_class(stream_file(upstream), status=upstream.status)
+        response.call_on_close(upstream.close)
+    else:
+        with upstream:
+            response = make_response(upstream.read(), upstream.status)
+
+    response_headers = ["Content-Type", "Content-Language"]
+    if request.endpoint in FILE_ENDPOINTS:
+        response_headers.extend(("Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Last-Modified"))
+    if streaming_file or request.method == "HEAD":
+        response_headers.append("Content-Length")
+    for header in response_headers:
+        if header in upstream.headers:
+            response.headers[header] = upstream.headers[header]
+    return response
+
+
+def forward_service_request(service, path, *, professor_id=None):
+    service_url = app.config[f"{service.upper()}_SERVICE_URL"].rstrip("/")
+    if request.query_string and professor_id is None:
+        query = quote_from_bytes(request.query_string, safe="!$&'()*+,/:;=?@%")
+        path = f"{path}?{query}"
+    headers = {"Accept": "text/html", "X-Forwarded-Prefix": f"{request.script_root}/{service}"}
+    if professor_id is not None:
+        secret = app.config["CORRECTION_PROXY_SECRET"]
+        if not secret:
+            return render_template(
+                "error.html", status=503, message="Falta configurar a ligação autenticada ao serviço de correção.",
+            ), 503
+        signer = URLSafeTimedSerializer(secret, salt=PROFESSOR_TOKEN_SALTS[request.endpoint])
+        headers["Authorization"] = f"Bearer {signer.dumps(str(professor_id))}"
+    if request.endpoint in FILE_ENDPOINTS:
+        headers["Accept"] = "image/png" if request.view_args.get("extension") == "png" else "application/pdf"
+        for header in ("Range", "If-Range"):
+            if header in request.headers:
+                headers[header] = request.headers[header]
+    body = None
+    timeout = 5
+    if request.method == "POST":
+        if request.endpoint == "upload_scan":
+            # Match the Correction Service request limit before reading the PDF.
+            request.max_content_length = SCAN_UPLOAD_LIMIT_MB * 1024 * 1024
+            timeout = app.config["SCAN_UPLOAD_TIMEOUT_SECONDS"]
+        elif request.endpoint == "order_printing":
+            # Admin can make up to three XML-RPC calls with a 30-second timeout.
+            timeout = 100
+        body = request.get_data()
+        if request.content_type:
+            headers["Content-Type"] = request.content_type
+
+    try:
+        upstream_request = Request(
+            f"{service_url}{path}",
+            data=body,
+            method=request.method,
+            headers=headers,
+        )
+        try:
+            upstream = service_http.open(upstream_request, timeout=timeout)
+        except HTTPError as error:
+            upstream = error
+
+        response = build_service_response(upstream)
+    except (OSError, ValueError, HTTPException):
+        abort(503)
+
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def portal_operation(allowed_roles, **route_values):
     with Session.begin() as database:
         user_session = get_current_session(database)
@@ -282,6 +466,11 @@ def portal_operation(allowed_roles, **route_values):
             return redirect_to_login(code=303 if request.method == "POST" else 302)
         if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
             abort(403)
+        professor_id = user_session.user_id if request.endpoint in PROFESSOR_TOKEN_SALTS else None
+    destination = FORWARDED_ROUTES.get(request.endpoint)
+    if destination is not None:
+        service, path = destination
+        return forward_service_request(service, path.format(**route_values), professor_id=professor_id)
     abort(501)
 
 
@@ -295,12 +484,17 @@ for endpoint, (path, methods, allowed_roles) in PORTAL_OPERATIONS.items():
 @app.errorhandler(HTTPResponseError)
 def http_error(error):
     response = error.get_response()
+    service, _ = FORWARDED_ROUTES.get(request.endpoint, ("admin", None))
+    service_label = {"admin": "administração", "printing": "impressão", "correction": "correção"}[service]
     messages = {
         400: "O pedido não é válido.",
         403: "A tua sessão não tem permissão para esta operação.",
         404: "A página pedida não foi encontrada.",
         405: "Método de pedido não permitido.",
+        413: f"O carregamento da digitalização excede o limite de {SCAN_UPLOAD_LIMIT_MB} MB.",
         501: "Esta operação ainda não está disponível no portal.",
+        502: f"O serviço de {service_label} devolveu uma resposta inesperada.",
+        503: f"O serviço de {service_label} está indisponível. Tenta novamente.",
     }
     response.set_data(render_template(
         "error.html",

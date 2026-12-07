@@ -1,6 +1,8 @@
 {% extends 'layout.html' %}
 {% block content %}
   <h2>{{ 'Respostas corrigidas' if corrected else 'Respostas por corrigir' }}</h2>
-  <p>A lista inclui respostas de todos os professores. Atribui um professor a cada questão antes de corrigir as respostas.</p>
+  {% if not professor_portal %}
+    <p>A lista inclui respostas de todos os professores. Atribui um professor a cada questão antes de corrigir as respostas.</p>
+  {% endif %}
   {% include 'answerTable.html' %}
 {% endblock %}

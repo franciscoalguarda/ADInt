@@ -7,7 +7,7 @@
   <img class="scan" src="{{ url_for('answer_page', answer_id=answer.id, extension='png') }}" alt="Resposta digitalizada à questão {{ answer.question_number }} com os códigos QR detetados ocultos">
   {% if assignment %}
   <p>Professor: {{ assignment.professor_id }}.</p>
-  <form method="post">
+  <form method="post" action="{{ url_for('correct_answer', answer_id=answer.id) }}">
     <label>Nota
       <input name="grade" type="number" min="0" step="any" required value="{{ request.form.get('grade', answer.grade if answer.evaluated else '') }}">
     </label>
@@ -22,5 +22,8 @@
       <p class="comment">{{ answer.comment }}</p>
     {% endif %}
     <p><a href="{{ url_for('assignments') }}">Atribui um professor</a> para poderes corrigir a resposta.</p>
+  {% endif %}
+  {% if professor_portal %}
+  <p><a href="{{ url_for('pending_answers') }}">Voltar às respostas por corrigir</a></p>
   {% endif %}
 {% endblock %}

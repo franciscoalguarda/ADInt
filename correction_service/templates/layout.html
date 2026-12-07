@@ -23,14 +23,23 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
+    {% set correction_in_portal = request.script_root.endswith('/correction') %}
     <header><h1>Serviço de correção</h1></header>
     <nav aria-label="Navegação principal">
+      {% if professor_portal %}
+      <a href="{{ request.script_root.removesuffix('/correction') }}/">Voltar ao portal</a>
+      <a href="{{ url_for('pending_answers') }}">Respostas por corrigir</a>
+      <a href="{{ url_for('corrected_answers') }}">Respostas corrigidas</a>
+      {% else %}
       <a href="{{ url_for('index') }}">Início</a>
       <a href="{{ url_for('assignments') }}">Atribuição de professores</a>
       <a href="{{ url_for('upload_scan') }}">Carregar digitalização</a>
+      {% if not correction_in_portal %}
       <a href="{{ url_for('pending_answers') }}">Respostas por corrigir</a>
       <a href="{{ url_for('corrected_answers') }}">Respostas corrigidas</a>
+      {% endif %}
       <a href="{{ url_for('scans') }}">Digitalizações e correções</a>
+      {% endif %}
     </nav>
     <main>
       {% if error %}

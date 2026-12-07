@@ -9,6 +9,7 @@ from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, Se
 
 from flask import Flask, abort, current_app, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -97,6 +98,7 @@ def begin_sqlite_write(session):
 def create_app(database_url=None, printing_rpc_url=None):
     """Configure the Flask app, its database, and the Admin Service routes."""
     app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=0, x_prefix=1)
 
     # Allow deployments and tests to override local defaults without sharing databases.
     database_path = Path(__file__).resolve().parent / "admin.sqlite"

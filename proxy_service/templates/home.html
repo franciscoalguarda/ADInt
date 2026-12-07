@@ -30,7 +30,10 @@
                 {% elif active_menu %}
                 <h2 class="ui header">{{ active_menu.label }}</h2>
                 <ul class="ui relaxed divided list" aria-label="Operações">
-                    {% for operation in active_menu.operations %}
+                    {% for label, endpoint in active_menu.get('links', ()) %}
+                    <li class="item"><a href="{{ url_for(endpoint) }}">{{ label }}</a></li>
+                    {% endfor %}
+                    {% for operation in active_menu.get('operations', ()) %}
                     <li class="item">{{ operation }}</li>
                     {% endfor %}
                 </ul>

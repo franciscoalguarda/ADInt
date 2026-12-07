@@ -117,15 +117,21 @@
         <p>Separa as páginas de resposta de um PDF digitalizado.</p>
         <span class="correction-card-action">Carregar PDF <span aria-hidden="true">→</span></span>
       </a>
-      <a class="correction-card" href="{{ url_for('pending_answers') }}">
+      <a class="correction-card" href="{{ url_for('scans' if correction_in_portal else 'pending_answers') }}">
         <span class="correction-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
             <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M10 14l-1 4 4-1L22 7l-4-4z"/>
           </svg>
         </span>
-        <h3>Corrigir respostas</h3>
-        <p>Consulta as respostas e regista as notas e os comentários.</p>
-        <span class="correction-card-action">Começar a corrigir <span aria-hidden="true">→</span></span>
+        {% if correction_in_portal %}
+          <h3>Digitalizações e correções</h3>
+          <p>Consulta os PDFs carregados e o estado das respostas.</p>
+          <span class="correction-card-action">Consultar digitalizações <span aria-hidden="true">→</span></span>
+        {% else %}
+          <h3>Corrigir respostas</h3>
+          <p>Consulta as respostas e regista as notas e os comentários.</p>
+          <span class="correction-card-action">Começar a corrigir <span aria-hidden="true">→</span></span>
+        {% endif %}
       </a>
     </section>
 
@@ -138,9 +144,11 @@
       <p id="progress-description">Respostas corrigidas {{ corrected_count }} de {{ page_count }}.{% if page_count and not pending_count %} Todas as respostas disponíveis foram corrigidas.{% endif %}</p>
     </section>
 
+    {% if not correction_in_portal %}
     <nav class="correction-links" aria-label="Consulta de correções">
       <a class="correction-link" href="{{ url_for('corrected_answers') }}">Respostas corrigidas <span aria-hidden="true">→</span></a>
       <a class="correction-link" href="{{ url_for('scans') }}">Digitalizações e correções <span aria-hidden="true">→</span></a>
     </nav>
+    {% endif %}
   </div>
 {% endblock %}

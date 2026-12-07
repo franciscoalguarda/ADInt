@@ -12,6 +12,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 import pymupdf
+from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import event, inspect, select
 from sqlalchemy.exc import IntegrityError
 
@@ -83,6 +84,145 @@ class CorrectionServiceTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 302)
 
+    def test_internal_answer_lists_only_show_the_signed_professors_work(self):
+        secret = "test-correction-secret"
+        self.app.config["CORRECTION_PROXY_SECRET"] = secret
+        with self.session_factory.begin() as session:
+            first = ExamCorrectionPdf(exam_id=42, filename="first.pdf", pdf_file=b"source")
+            second = ExamCorrectionPdf(exam_id=43, filename="second.pdf", pdf_file=b"source")
+            records = (
+                (first, 1, 1, False),
+                (first, 1, 2, False),
+                (first, 1, 3, False),
+                (first, 2, 1, True),
+                (second, 3, 1, False),
+                (first, 2, 2, True),
+            )
+            answers = [QuestionCorrection(
+                source=source, sheet_id=sheet, question_number=question, page_pdf_file=b"pdf", page_png_file=b"png",
+                evaluated=evaluated, grade=question - 1 if evaluated else None,
+                comment=f"Comentário da questão {question}" if evaluated else "",
+            ) for source, sheet, question, evaluated in records]
+            session.add_all(answers)
+            session.add_all((
+                ProfessorAssignment(exam_id=42, question_number=1, professor_id=2001),
+                ProfessorAssignment(exam_id=42, question_number=2, professor_id=2002),
+                ProfessorAssignment(exam_id=43, question_number=1, professor_id=2002),
+            ))
+            session.flush()
+            cells = [f"<td>{answer.exam_correction_pdf_id} / {answer.id}</td>" for answer in answers]
+
+        for suffix, purpose, edit_label, visible_rows in (
+            ("", "pending-answers", "Corrigir resposta", {2001: {0}, 2002: {1, 4}, 2003: set()}),
+            ("/corrected", "corrected-answers", "Ver ou editar correção", {2001: {3}, 2002: {5}, 2003: set()}),
+        ):
+            signer = URLSafeTimedSerializer(secret, salt=f"correction.{purpose}")
+            for professor_id, visible in visible_rows.items():
+                with self.subTest(professor_id=professor_id, purpose=purpose):
+                    token = signer.dumps(str(professor_id))
+                    response = self.client.get(
+                        f"/internal/professors/answers{suffix}", headers={"Authorization": f"Bearer {token}"},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    for index, cell in enumerate(cells):
+                        self.assertEqual(cell in response.text, index in visible)
+                    self.assertNotIn('href="/assignments"', response.text)
+                    self.assertEqual(edit_label in response.text, bool(visible))
+                    self.assertEqual("Abrir página em PDF" in response.text, bool(visible))
+                    self.assertEqual("Abrir imagem" in response.text, bool(visible))
+                    for index, question in ((3, 1), (5, 2)):
+                        self.assertEqual(f"Comentário da questão {question}" in response.text, index in visible)
+
+    def test_internal_pending_answers_requires_an_unexpired_signature(self):
+        path = "/internal/professors/answers"
+        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        self.assertEqual(self.client.get(path).status_code, 503)
+        secret = "test-correction-secret"
+        self.app.config["CORRECTION_PROXY_SECRET"] = secret
+        self.assertEqual(self.client.get(path).status_code, 403)
+        wrong_key = URLSafeTimedSerializer("wrong-test-secret", salt="correction.pending-answers")
+        signer = URLSafeTimedSerializer(secret, salt="correction.pending-answers")
+        with patch("itsdangerous.timed.time.time", return_value=1):
+            expired = signer.dumps("2001")
+        for token in (wrong_key.dumps("2001"), expired):
+            response = self.client.get(path, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(response.status_code, 403)
+
+    def test_internal_answer_page_only_serves_the_signed_professors_assigned_files(self):
+        secret = "test-correction-secret"
+        self.app.config["CORRECTION_PROXY_SECRET"] = secret
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor(question_number=1, professor_id=2001)
+        self.assign_professor(question_number=2, professor_id=2002)
+        with self.session_factory() as session:
+            pages = {
+                answer.question_number: (answer.id, answer.page_pdf_file, answer.page_png_file)
+                for answer in session.scalars(select(QuestionCorrection))
+            }
+        signer = URLSafeTimedSerializer(secret, salt="correction.answer-page")
+        base = "/internal/professors/answers"
+
+        for professor, own_question, other_question in ((2001, 1, 2), (2002, 2, 1)):
+            headers = {"Authorization": f"Bearer {signer.dumps(str(professor))}"}
+            answer_id, pdf, png = pages[own_question]
+            for extension, mimetype, expected in (("pdf", "application/pdf", pdf), ("png", "image/png", png)):
+                with self.subTest(professor=professor, extension=extension):
+                    with self.client.get(f"{base}/{answer_id}/page.{extension}", headers=headers) as response:
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.mimetype, mimetype)
+                        self.assertEqual(response.data, expected)
+                    for denied in (pages[other_question][0], pages[3][0], 999, 2**63):
+                        response = self.client.get(f"{base}/{denied}/page.{extension}", headers=headers)
+                        self.assertEqual(response.status_code, 404)
+
+        listing_signer = URLSafeTimedSerializer(secret, salt="correction.pending-answers")
+        listing_token = listing_signer.dumps("2001")
+        response = self.client.get(f"{base}/{pages[1][0]}/page.pdf", headers={"Authorization": f"Bearer {listing_token}"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_internal_correction_checks_the_current_assignment_before_saving(self):
+        secret = "test-correction-secret"
+        self.app.config["CORRECTION_PROXY_SECRET"] = secret
+        signer = URLSafeTimedSerializer(secret, salt="correction.grade-answer")
+        first = {"Authorization": f"Bearer {signer.dumps('2001')}"}
+        second = {"Authorization": f"Bearer {signer.dumps('2002')}"}
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor(question_number=1, professor_id=2001)
+        with self.session_factory() as session:
+            answer_id = session.scalar(select(QuestionCorrection.id).where(QuestionCorrection.question_number == 1))
+        path = f"/internal/professors/answers/{answer_id}/correct"
+        success = f"{path}/success"
+        fields = {"grade": "0", "comment": "Resposta incompleta"}
+
+        with self.client.get(path, headers=first) as form:
+            self.assertEqual(form.status_code, 200)
+            self.assertIn(f'src="/answers/{answer_id}/page.png"', form.text)
+        self.assertEqual(self.client.get(path, headers=second).status_code, 404)
+        self.assertEqual(self.client.get(success, headers=first).status_code, 404)
+
+        self.assign_professor(question_number=1, professor_id=2002)
+        self.assertEqual(self.client.post(path, data=fields, headers=first).status_code, 404)
+        invalid = self.client.post(path, data={**fields, "grade": "-1"}, headers=second)
+        self.assertEqual(invalid.status_code, 200)
+        self.assertIn("número finito maior ou igual a zero", invalid.text)
+        with self.session_factory() as session:
+            self.assertFalse(session.get(QuestionCorrection, answer_id).evaluated)
+
+        saved = self.client.post(path, data=fields, headers=second)
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(saved.headers["Location"], success)
+        self.assertEqual(self.client.get(success, headers=first).status_code, 404)
+        for _ in range(2):
+            confirmation = self.client.get(success, headers=second)
+            self.assertIn("Correção guardada com sucesso.", confirmation.text)
+            self.assertIn("Resposta incompleta", confirmation.text)
+            self.assertIn(f'action="/answers/{answer_id}/correct"', confirmation.text)
+        with self.session_factory() as session:
+            answer = session.get(QuestionCorrection, answer_id)
+            self.assertTrue(answer.evaluated)
+            self.assertEqual(answer.grade, 0)
+            self.assertEqual(answer.comment, fields["comment"])
+
     '''
         Verify that all main correction pages load without a secret key
         or initial error and success paragraphs.
@@ -119,6 +259,15 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b'id="empty-state"', response.data)
         for path in ("/assignments", "/scans/upload", "/answers", "/answers/corrected", "/scans"):
             self.assertIn(f'href="{path}"'.encode(), response.data)
+
+    def test_home_in_portal_links_to_administrative_actions(self):
+        response = self.client.get("/", headers={"X-Forwarded-Prefix": "/correction"})
+
+        self.assertEqual(response.status_code, 200)
+        for path in ("/assignments", "/scans/upload", "/scans"):
+            self.assertIn(f'class="correction-card" href="/correction{path}"'.encode(), response.data)
+        for path in ("/answers", "/answers/corrected"):
+            self.assertNotIn(f'href="/correction{path}"'.encode(), response.data)
 
     '''
         Verify that a zero grade counts as a completed correction and dashboard
@@ -486,6 +635,20 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(
             self.client.get("/scans/1/original.pdf").status_code, 200
         )
+
+    def test_scans_in_portal_only_offer_administrative_actions(self):
+        self.assign_professor()
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        headers = {"X-Forwarded-Prefix": "/correction"}
+
+        for path in ("/scans", "/scans/success?count=4"):
+            with self.subTest(path=path):
+                response = self.client.get(path, headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('href="/correction/scans/1/original.pdf"', response.text)
+                self.assertIn('href="/correction/assignments">Atribuir professor</a>', response.text)
+                self.assertIn("<td>82001</td>", response.text)
+                self.assertNotIn('href="/correction/answers/', response.text)
 
     '''
         Verify that interleaved pages with covers at arbitrary positions are

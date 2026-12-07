@@ -21,14 +21,16 @@ O Proxy usa o `user_id` emitido no User e o papel ativo da sessão. A opção po
 ## Do número civil ao caderno
 
 1. O User associa à conta com papel `Student` o número verificado no documento. As contas já existentes podem receber essa associação quando o número for confirmado. Uma conta com o papel `Student` tem de ter uma associação válida para ser resolvida pelo número civil na confirmação da presença.
-2. No exame, o vigilante seleciona a prova, indica o número civil e lê o QR. O Exam Presence resolve o número no User, confirma a inscrição no Admin e verifica no Printing se o caderno pertence ao exame.
+2. No exame, o vigilante seleciona a prova, indica o número civil e lê o QR. O Exam Presence pede ao Proxy que resolva o número através do User. Depois confirma a inscrição no Admin e verifica no Printing se o caderno pertence ao exame.
 3. O Exam Presence guarda o número civil, `student_id`, `exam_id`, `sheet_id` e a data/hora da confirmação. O Printing mantém a associação da encomenda. É a entrega confirmada que liga o aluno à resolução para a consulta dos resultados.
 
 Por exemplo, se a conta `1` estiver inscrita no exame `42` e o vigilante lhe entregar o caderno `702`, o registo associa `(42, 1)` a `702`. As correções e as notas referenciam o `702` pelas suas questões. O Grades resolve a entrega a partir da conta autenticada para encontrar o caderno certo.
 
 ## Convenções dos contratos
 
-Os §§2, 2.8 e 3 do [enunciado](../refs/26-27-projecto-p2.pdf) exigem consultas REST entre serviços, a mediação do Proxy para os utilizadores comuns e a exceção da encomenda de impressão por XML-RPC. Os caminhos `/api/` e `/internal/`, os campos JSON e os estados HTTP abaixo são propostas do Grupo 10. As páginas indicadas como existentes vêm da Parte 1. As etapas A–F do [Excel](../refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) indicam quando implementar as operações propostas.
+Os §§2, 2.8 e 3 do [enunciado](../refs/26-27-projecto-p2.pdf) exigem consultas Pure REST entre serviços, a mediação do Proxy para os utilizadores comuns e a exceção da encomenda de impressão por XML-RPC. A figura do §1.4 liga o User Service ao Proxy e à consola do superutilizador. Nesta arquitetura, o Proxy é o único serviço que chama a API REST do User. O superutilizador acede diretamente à consola web do User.
+
+Os caminhos `/api/` e `/internal/`, os campos JSON e os estados HTTP abaixo são propostas do Grupo 10. As páginas indicadas como existentes vêm da Parte 1. As etapas A–F do [Excel](../refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) indicam quando implementar as operações propostas.
 
 - Os identificadores nas rotas e no JSON são textos decimais positivos, exceto o `civil_id_number`, que segue o formato do documento e preserva zeros à esquerda. `question_number` é um inteiro entre 1 e 4. `exam_date` é uma data `YYYY-MM-DD`. `registered_at` é um instante UTC gerado pelo servidor.
 - O Proxy obtém o utilizador e o papel ativo da sessão. Encaminha a identidade num contexto interno autenticado, juntamente com o método, os parâmetros e o corpo do pedido. Devolve o estado HTTP e o tipo de conteúdo e encaminha ficheiros e redirecionamentos pelo endereço do portal. Cada serviço verifica o chamador e a autorização sobre o recurso pedido. A proteção do canal interno e da sessão é definida nas tarefas de integração do Proxy.
@@ -36,19 +38,20 @@ Os §§2, 2.8 e 3 do [enunciado](../refs/26-27-projecto-p2.pdf) exigem consultas
 
 ## APIs internas
 
-### User
+### Consultas ao User através do Proxy
 
-| Operação proposta | Chamador autorizado | Pedido | Resposta |
-| --- | --- | --- | --- |
-| `POST /internal/authenticate` (A02) | Proxy na autenticação | `user_id`, `password` | `user_id`, `roles` com os nomes dos papéis autorizados. Credenciais inválidas dão `401`. |
-| `GET /internal/courses` e `GET /internal/courses/{course_id}` (D01) | Admin ao preparar ou validar o agendamento | Sem corpo. O detalhe recebe `course_id` na rota. | Lista ou detalhe com `course_id`, `course_name`. |
-| `GET /internal/professors?course_id={course_id}` (D05) | Correction para o formulário do administrador | Disciplina do exame selecionado. | Lista com `professor_id`, `name`, filtrada por papel `Professor` e disciplina. |
-| `POST /internal/users/eligibility` (D02, D05) | Admin para `Student` e Correction para `Professor` | `user_ids`, `role`, `course_id` | Por ID, `user_id` e `status` com `eligible`, `unknown_user`, `missing_role` ou `missing_course`. |
-| `POST /internal/students/resolve` (C02) | Exam Presence | `civil_id_number` no corpo | `student_id` quando corresponde a uma conta com o papel `Student`. Um número sem associação válida dá `404`. |
+Na autenticação (A02), o Proxy já envia `user_id` e `password` por REST para `POST /internal/authenticate` no User. O User verifica a palavra-passe contra o hash guardado e devolve `user_id` e `roles`. Credenciais inválidas dão `401`.
 
-O User verifica a palavra-passe contra o hash guardado. A resposta de autenticação inclui apenas o identificador e os papéis da conta.
+Para as consultas propostas, o serviço consumidor pede os dados ao Proxy. O Proxy autentica o serviço chamador, aplica as permissões da tabela e encaminha os campos previstos para a operação REST no User. O User valida os dados e responde ao Proxy, que devolve o resultado em JSON ao serviço chamador.
 
-Para AD_2 e AD_4, a decisão do grupo é exigir a associação prévia à disciplina. O Admin obtém o `course_id` do exame e pede ao User que valide o lote antes de escrever inscrições. O Correction obtém o mesmo `course_id` junto do Admin e valida o professor antes de gravar a atribuição. O User cruza o papel da conta com o par `(user_id, course_id)`. O repositório já guarda esse par, enquanto `Exam.course` ainda contém texto. A integração do Admin passará a referenciar o ID do catálogo. As inscrições existentes continuam identificadas pelo par `(exam_id, student_id)`.
+| Chamador autorizado do Proxy | Operação interna proposta no Proxy | Operação REST proposta no User | Pedido | Resposta |
+| --- | --- | --- | --- | --- |
+| Admin ao preparar ou validar o agendamento (D01) | `GET /internal/user/courses` e `GET /internal/user/courses/{course_id}` | `GET /internal/courses` e `GET /internal/courses/{course_id}` | Sem corpo. O detalhe recebe `course_id` na rota. | Lista ou detalhe com `course_id`, `course_name`. |
+| Correction para o formulário do administrador (D05) | `GET /internal/user/professors?course_id={course_id}` | `GET /internal/professors?course_id={course_id}` | Disciplina do exame selecionado. | Lista com `professor_id`, `name`, filtrada por papel `Professor` e disciplina. |
+| Admin para `Student` (D02) e Correction para `Professor` (D05) | `POST /internal/user/eligibility` | `POST /internal/users/eligibility` | `user_ids`, `role`, `course_id` | Por ID, `user_id` e `status` com `eligible`, `unknown_user`, `missing_role` ou `missing_course`. |
+| Exam Presence ao confirmar uma entrega (C02) | `POST /internal/user/students/resolve` | `POST /internal/students/resolve` | `civil_id_number` no corpo | `student_id` quando corresponde a uma conta com o papel `Student`. Um número sem associação válida dá `404`. |
+
+Para AD_2 e AD_4, a decisão do grupo é exigir a associação prévia à disciplina. O Admin usa o `course_id` do exame para pedir ao Proxy a validação do lote antes de gravar as inscrições. O Correction obtém o `course_id` junto do Admin e pede ao Proxy a validação do professor antes de gravar a atribuição. O User verifica o papel e a associação `(user_id, course_id)` nos dois casos. O repositório já guarda essa associação. Os exames do Admin ainda guardam a disciplina em `Exam.course` como texto e passarão a referenciar o ID do catálogo. As inscrições existentes continuam identificadas pelo par `(exam_id, student_id)`.
 
 ### Admin e Printing
 
@@ -89,7 +92,7 @@ O §2.7 exige os cinco campos, incluindo o identificador do utilizador responsá
 
 Os caminhos desta tabela são os caminhos dos serviços de destino. Propõe-se usar prefixos públicos por serviço, como `/admin` e `/printing`, para distinguir operações com o mesmo caminho. As operações de sessão pertencem ao próprio Proxy. As operações SU_1–SU_3 são acessíveis diretamente pelo superutilizador no User conforme o §2.8.
 
-O Proxy encaminha as operações públicas previstas nesta tabela. Um pedido do navegador a um caminho interno, como `/grades/internal/...`, recebe `404` no Proxy.
+O Proxy encaminha as operações públicas previstas nesta tabela. Um pedido do navegador a um caminho interno de um serviço de destino, como `/grades/internal/...`, recebe `404` no Proxy. As consultas internas disponibilizadas pelo próprio Proxy em `/internal/user/` exigem a autenticação do serviço chamador.
 
 | Serviço e operação | Papel autorizado | Dados do pedido e da resposta |
 | --- | --- | --- |
@@ -98,13 +101,16 @@ O Proxy encaminha as operações públicas previstas nesta tabela. Um pedido do 
 | Admin · `GET/POST /exams/schedule`, `GET /exams`, `GET/POST /exams/{exam_id}/enroll` (AD_1, AD_2) | `Administrator` | Agendamento com data e `course_id` proposto. Inscrição com o CSV de IDs de aluno. As páginas mostram exames, confirmações ou erros de validação. |
 | Admin · `POST /exams/{exam_id}/order-printing` e `GET /dashboard` (AD_3, AD_6) | `Administrator` | A impressão recebe o ID na rota e apresenta o resultado da encomenda. O dashboard apresenta as cinco contagens por exame. |
 | Printing · `GET /exams`, `GET /exams/{exam_id}/pdf` e `POST /exams/{exam_id}/pdf/save` (páginas existentes, §2.3) | `Administrator` | Lista com exame e número de folhas. Consulta devolve o PDF de impressão. O pedido de gravação usa o ID na rota e apresenta uma confirmação. |
-| Admin · `GET /enrollments` (ST_1) | `Student` para as próprias inscrições e `Administrator` para gestão | O filtro do aluno vem da sessão. Cada inscrição mostra o exame, a data e a disciplina. A gestão pode apresentar o `student_id` associado a cada exame. |
+| Admin · `GET /enrollments` (ST_1) | `Administrator` na listagem geral. A consulta individual pelo `Student` está prevista. | O Proxy encaminha `/admin/enrollments` para a listagem geral, que apresenta o exame, a data, a disciplina e o `student_id`. Na consulta individual prevista, o filtro do aluno vem da sessão. |
 | Exam Presence · `GET /` e `POST /api/presences` (C03, C04) | `Exam invigilator` | A página EI_1 mostra a lista de exames. O formulário envia `exam_id`, `civil_id_number` e `sheet_id` por AJAX. A confirmação devolve `exam_id`, `student_id`, `sheet_id`, `registered_at`. Uma entrega nova dá `201`, uma repetição idêntica dá `200` com a entrega existente e uma atribuição incompatível dá `409`. Um QR de outro exame dá `422` com `error: sheet_exam_mismatch`. |
-| Correction · `GET/POST /assignments`, `GET/POST /scans/upload` e `GET /scans/{scan_id}/original.pdf` (AD_4, AD_5) | `Administrator` | Atribuição com `exam_id`, `professor_id`, `question_number`. Upload multipart com `exam_id` e `file`. A gestão mostra o resultado da validação da digitalização e pode descarregar o PDF original da administração. |
-| Correction · `GET /answers`, `GET /answers/corrected`, `GET/POST /answers/{answer_id}/correct` e ficheiros `GET /answers/{answer_id}/page.pdf` ou `.png` (PR_1–PR_3) | `Professor` atribuído à questão | Páginas com `answer_id`, `exam_id`, `question_number`, estado, nota e comentário quando disponíveis. A edição aceita `grade` e `comment`. Os ficheiros contêm apenas a página anonimizada. |
+| Correction · `GET /`, `GET/POST /assignments`, `GET/POST /scans/upload`, `GET /scans` e `GET /scans/{scan_id}/original.pdf` (AD_4, AD_5) | `Administrator` | O Início mostra o resumo da correção e os atalhos de gestão. A atribuição recebe `exam_id`, `professor_id` e `question_number`. O upload multipart recebe `exam_id` e `file`. A listagem apresenta o resultado do processamento e permite descarregar o PDF original. |
+| Correction · `GET /internal/professors/answers` (PR_1) | Proxy com sessão no papel `Professor` | O Proxy expõe a página em `/correction/answers` e envia em `Authorization: Bearer` o identificador do professor assinado com `CORRECTION_PROXY_SECRET`. O Correction valida a assinatura com um prazo de 60 segundos e apresenta só as respostas pendentes atribuídas ao professor. |
+| Correction · `GET /internal/professors/answers/{answer_id}/page.pdf` ou `.png` (PR_2) | Proxy com sessão no papel `Professor` | O Proxy expõe a página anonimizada em `/correction/answers/{answer_id}/page.pdf` ou `.png` e envia uma assinatura para a consulta de ficheiros. O Correction devolve `404` quando a resposta não existe ou a questão não está atribuída ao professor. |
+| Correction · `GET/POST /internal/professors/answers/{answer_id}/correct` e `GET /internal/professors/answers/{answer_id}/correct/success` (PR_2) | Proxy com sessão no papel `Professor` | O Proxy expõe o formulário e a confirmação em `/correction/answers/{answer_id}/correct` e `/correction/answers/{answer_id}/correct/success`. A submissão aceita `grade` e `comment`. O Correction verifica a atribuição ao abrir o formulário e na mesma transação que guarda a correção. |
+| Correction · `GET /internal/professors/answers/corrected` (PR_3) | Proxy com sessão no papel `Professor` | O Proxy expõe a listagem em `/correction/answers/corrected`. O Correction valida a assinatura e apresenta as respostas já corrigidas das questões atribuídas ao professor, com nota, comentário e ligação para reabrir a correção. |
 | Grades · `GET /results` e `GET /results/{exam_id}/resolution.pdf` (ST_2, ST_3) | `Student` para os seus resultados | `GET /results` lista os exames em que o aluno está inscrito e apresenta a nota final quando estiverem avaliadas as quatro questões. O botão PDF envia só o `exam_id`. A rota PDF rejeita `student_id` ou `sheet_id` na cadeia de consulta com `400` e `error: invalid_query`. O Grades volta a verificar a inscrição e a resolver o caderno atribuído ao aluno da sessão antes de pedir o ficheiro ao Correction. |
 
-O número civil introduzido em EI_1 circula no pedido de presença e na resolução do aluno entre Exam Presence e User. A presença conserva o valor exigido no §2.6.1. As respostas ao navegador e as consultas do Grades usam as referências da conta, exame e caderno de que cada operação precisa. O professor acede pelo `answer_id` a uma página com o QR ocultado e recebe apenas os campos da sua correção.
+O número civil introduzido em EI_1 segue do navegador para o Exam Presence pelo Proxy. Para resolver a identidade, o Exam Presence envia-o ao Proxy, que o encaminha para o User. O User devolve apenas o `student_id` na resposta de resolução. A presença conserva o valor exigido no §2.6.1. As respostas ao navegador e as consultas do Grades usam as referências da conta, exame e caderno de que cada operação precisa. O professor acede pelo `answer_id` a uma página com o QR ocultado e recebe apenas os campos da sua correção.
 
 ## Verificação documental dos cenários do Excel
 
@@ -119,7 +125,7 @@ O exame `42` é de Matemática A (`course_id` `7`). A Ana (`1`) e o Bruno (`2`) 
 | Ana (`1`) | `701` | `702` | 3, 0, 4, 2 | Nota `9` e PDF do `702` |
 | Bruno (`2`) | `702` | `701` | 2, 1, 3, 2 | Nota `8` e PDF do `701` |
 
-1. O vigilante envia o número civil, `exam_id` e o `sheet_id` lido. O Exam Presence recebe o `student_id` do User, confirma `enrolled: true` no Admin e recebe do Printing o `exam_id` de cada caderno. A resposta `201` confirma a entrega identificada por `(exam_id, student_id, sheet_id)`.
+1. O vigilante envia o número civil, `exam_id` e o `sheet_id` lido. O Exam Presence pede ao Proxy que obtenha o `student_id` do User, confirma `enrolled: true` no Admin e recebe do Printing o `exam_id` de cada caderno. A resposta `201` confirma a entrega identificada por `(exam_id, student_id, sheet_id)`.
 2. O Correction lê os QR antes de os ocultar, ignora as capas na correção e identifica as quatro questões de cada caderno, mesmo fora de ordem. Cada professor recebe a sua página pelo `answer_id`, com os campos da correção. O Correction sincroniza com o Grades pela referência `(exam_id, sheet_id, question_number)`, com `grade` e `revision`.
 3. Nas duas sessões de aluno, o caminho do PDF tem o mesmo `exam_id`. O Grades obtém a conta da sessão, confirma a inscrição e consulta o Exam Presence por `(exam_id, student_id)`. Recebe `702` para a Ana e `701` para o Bruno. Usa esse ID para escolher as notas e pedir ao Correction o PDF correspondente. A propriedade do caderno vem da entrega registada.
 

@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from werkzeug.serving import make_server
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 if __package__:
     from .printing_data import Base, PrintedExam, ResolutionSheet
@@ -224,6 +225,7 @@ def create_print_exam(output_dir, session_factory, template_path=DEFAULT_TEMPLAT
 # Create and configure the Flask application, database, XML-RPC handler, and web routes.
 def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLATE_PATH):
     app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=0, x_prefix=1)
     database_path = DEFAULT_DATABASE_PATH
     app.config.update(
         DATABASE_URL=database_url or os.environ.get(

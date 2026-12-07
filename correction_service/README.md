@@ -4,8 +4,9 @@ Serviço Flask da Parte 1 para carregar digitalizações de exames, atribuir
 professores às questões e guardar notas e comentários. Usa SQLAlchemy e uma
 base de dados SQLite própria, criada automaticamente em `corrections.sqlite`.
 
-Nesta parte, todas as páginas são públicas, sem filtros por utilizador nem
-ligação aos restantes serviços. A consulta de correções não identifica alunos.
+As páginas da Parte 1 servem para execução local. Na Parte 2, o Proxy valida a
+sessão do professor e dá acesso à lista das respostas que lhe foram atribuídas.
+A consulta de correções não identifica alunos.
 
 ## Executar
 
@@ -18,6 +19,16 @@ Na raiz do projeto, em PowerShell, com o ambiente virtual `venv`:
 
 Abrir <http://127.0.0.1:5004>. O servidor inicia em modo de desenvolvimento.
 
+Para usar **Respostas por corrigir** no portal, define `CORRECTION_PROXY_SECRET`
+com a mesma chave aleatória nos ambientes do Proxy e do Correction antes de
+os iniciar. O Proxy usa essa chave para assinar o identificador da sessão e o
+Correction aceita a assinatura durante 60 segundos. Usa uma única chave
+gerada localmente, por exemplo com este comando PowerShell:
+
+```powershell
+.\venv\Scripts\python.exe -c "from secrets import token_urlsafe; print(token_urlsafe(32))"
+```
+
 ## Páginas e endpoints
 
 | URL | Métodos | Função |
@@ -27,6 +38,11 @@ Abrir <http://127.0.0.1:5004>. O servidor inicia em modo de desenvolvimento.
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
+| `/internal/professors/answers` | GET | Listar as respostas pendentes do professor identificado no pedido assinado pelo Proxy. |
+| `/internal/professors/answers/corrected` | GET | Listar as respostas já corrigidas das questões atribuídas ao professor identificado pelo Proxy. |
+| `/internal/professors/answers/<id>/page.pdf` ou `.png` | GET | Entregar a página anonimizada quando a questão pertence ao professor identificado pelo Proxy. |
+| `/internal/professors/answers/<id>/correct` | GET, POST | Apresentar o formulário e guardar a nota e o comentário para o professor atribuído. |
+| `/internal/professors/answers/<id>/correct/success` | GET | Apresentar a confirmação da correção ao professor atribuído. |
 | `/answers/<id>/correct` | GET, POST | PR_2: visualizar a resposta e guardar ou editar a correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
 | `/answers/corrected/success` | GET | Confirmar a correção e apresentar as respostas corrigidas. |

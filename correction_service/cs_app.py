@@ -8,10 +8,12 @@ import cv2
 import numpy as np
 import pymupdf
 from flask import Flask, abort, redirect, render_template, request, send_file, url_for
+from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import sessionmaker, undefer
 from werkzeug.utils import secure_filename
 
 if __package__:
@@ -22,6 +24,11 @@ else:
 
 QUESTION_NUMBERS = range(1, 5)
 PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18})(?::([1-4]))?")
+PENDING_ANSWERS_TOKEN_SALT = "correction.pending-answers"
+CORRECTED_ANSWERS_TOKEN_SALT = "correction.corrected-answers"
+ANSWER_PAGE_TOKEN_SALT = "correction.answer-page"
+GRADE_ANSWER_TOKEN_SALT = "correction.grade-answer"
+PROFESSOR_TOKEN_MAX_AGE = 60
 
 
 class ScanPageError(ValueError):
@@ -202,11 +209,13 @@ def get_error_message(reason, **details):
 
 def create_app(database_url=None):
     app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=0, x_prefix=1)
     database_path = Path(__file__).resolve().with_name("corrections.sqlite")
     app.config.update(
         DATABASE_URL=database_url or os.environ.get(
             "CORRECTION_DATABASE_URL", f"sqlite:///{database_path.as_posix()}"
         ),
+        CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
         MAX_CONTENT_LENGTH=50 * 1024 * 1024,
     )
     engine = create_engine(
@@ -336,26 +345,61 @@ def create_app(database_url=None):
                 return redirect(url_for("scans_success", count=len(answers)))
         return render_template("uploadScan.html", error=error_message)
 
-    def correction_rows(evaluated=None):
+    def correction_query():
         # Derive assignments at query time, so assignments made after upload apply too.
-        query = select(QuestionCorrection, ExamCorrectionPdf, ProfessorAssignment).join(
+        return select(QuestionCorrection, ExamCorrectionPdf, ProfessorAssignment).join(
             ExamCorrectionPdf, QuestionCorrection.exam_correction_pdf_id == ExamCorrectionPdf.id
         ).outerjoin(ProfessorAssignment, (
             (ProfessorAssignment.exam_id == ExamCorrectionPdf.exam_id)
             & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
-        )).order_by(
+        ))
+
+    def correction_rows(evaluated=None, professor_id=None):
+        query = correction_query().order_by(
             ExamCorrectionPdf.id,
             QuestionCorrection.sheet_id,
             QuestionCorrection.question_number,
         )
         if evaluated is not None:
             query = query.where(QuestionCorrection.evaluated.is_(evaluated))
+        if professor_id is not None:
+            query = query.where(ProfessorAssignment.professor_id == professor_id)
         with Session() as session:
             return session.execute(query).all()
 
     @app.get("/answers")
     def pending_answers():
         return render_template("answers.html", rows=correction_rows(False), corrected=False)
+
+    def authenticated_professor_id(salt):
+        secret = app.config["CORRECTION_PROXY_SECRET"]
+        if not secret:
+            abort(503)
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            abort(403)
+
+        signer = URLSafeTimedSerializer(secret, salt=salt)
+        try:
+            signed_id = signer.loads(token, max_age=PROFESSOR_TOKEN_MAX_AGE)
+            return positive_identifier(signed_id, "invalid_professor_id")
+        except (BadData, ValueError):
+            abort(403)
+
+    @app.get("/internal/professors/answers")
+    def professor_pending_answers():
+        return render_professor_answers(False, PENDING_ANSWERS_TOKEN_SALT)
+
+    @app.get("/internal/professors/answers/corrected")
+    def professor_corrected_answers():
+        return render_professor_answers(True, CORRECTED_ANSWERS_TOKEN_SALT)
+
+    def render_professor_answers(corrected, salt):
+        professor_id = authenticated_professor_id(salt)
+        return render_template(
+            "answers.html", rows=correction_rows(corrected, professor_id=professor_id), corrected=corrected,
+            professor_portal=True,
+        )
 
     @app.get("/answers/corrected")
     def corrected_answers():
@@ -389,16 +433,35 @@ def create_app(database_url=None):
 
     @app.route("/answers/<int:answer_id>/correct", methods=["GET", "POST"])
     def correct_answer(answer_id):
+        return handle_answer_correction(answer_id)
+
+    @app.route("/internal/professors/answers/<int:answer_id>/correct", methods=["GET", "POST"])
+    def professor_correct_answer(answer_id):
+        professor_id = authenticated_professor_id(GRADE_ANSWER_TOKEN_SALT)
+        return handle_answer_correction(answer_id, professor_id=professor_id)
+
+    @app.get("/internal/professors/answers/<int:answer_id>/correct/success")
+    def professor_correction_success(answer_id):
+        professor_id = authenticated_professor_id(GRADE_ANSWER_TOKEN_SALT)
+        return handle_answer_correction(answer_id, professor_id=professor_id, saved=True)
+
+    def handle_answer_correction(answer_id, *, professor_id=None, saved=False):
+        if not 0 < answer_id <= 2**63 - 1:
+            abort(404)
+
         error_message = None
         with Session.begin() as session:
             if request.method == "POST":
                 begin_sqlite_write(session)
-            answer = get_record_or_404(session, QuestionCorrection, answer_id)
-            source = session.get(ExamCorrectionPdf, answer.exam_correction_pdf_id)
-            assignment = session.scalar(select(ProfessorAssignment).where(
-                ProfessorAssignment.exam_id == source.exam_id,
-                ProfessorAssignment.question_number == answer.question_number,
-            ))
+            query = correction_query().where(QuestionCorrection.id == answer_id)
+            if professor_id is not None:
+                query = query.where(ProfessorAssignment.professor_id == professor_id)
+            row = session.execute(query).one_or_none()
+            if row is None:
+                abort(404)
+            answer, source, assignment = row
+            if saved and not answer.evaluated:
+                abort(404)
             if assignment is None:
                 error_message = get_error_message("missing_assignment")
             elif request.method == "POST":
@@ -412,19 +475,40 @@ def create_app(database_url=None):
                     answer.grade = grade
                     answer.comment = request.form.get("comment", "").strip()
                     answer.evaluated = True
+                    if professor_id is not None:
+                        confirmation = url_for("professor_correction_success", answer_id=answer.id)
+                        return redirect(confirmation.removeprefix(request.script_root), code=303)
                     return redirect(url_for("corrected_answers_success"))
         return render_template(
             "correctAnswer.html", answer=answer, source=source,
-            assignment=assignment, error=error_message,
+            assignment=assignment, error=error_message, professor_portal=professor_id is not None,
+            success="Correção guardada com sucesso." if saved else None,
         ), 409 if assignment is None else 200
 
     @app.get("/answers/<int:answer_id>/page.<extension>")
     def answer_page(answer_id, extension):
-        if extension not in ("pdf", "png"):
+        return send_answer_page(answer_id, extension)
+
+    @app.get("/internal/professors/answers/<int:answer_id>/page.<any(pdf,png):extension>")
+    def professor_answer_page(answer_id, extension):
+        professor_id = authenticated_professor_id(ANSWER_PAGE_TOKEN_SALT)
+        return send_answer_page(answer_id, extension, professor_id=professor_id)
+
+    def send_answer_page(answer_id, extension, *, professor_id=None):
+        if extension not in ("pdf", "png") or not 0 < answer_id <= 2**63 - 1:
             abort(404)
+        page_file = QuestionCorrection.page_pdf_file if extension == "pdf" else QuestionCorrection.page_png_file
         with Session() as session:
-            answer = get_record_or_404(session, QuestionCorrection, answer_id)
-            contents = answer.page_pdf_file if extension == "pdf" else answer.page_png_file
+            if professor_id is None:
+                answer = get_record_or_404(session, QuestionCorrection, answer_id)
+            else:
+                query = correction_query().options(undefer(page_file)).where(
+                    QuestionCorrection.id == answer_id, ProfessorAssignment.professor_id == professor_id,
+                )
+                answer = session.scalar(query)
+                if answer is None:
+                    abort(404)
+            contents = getattr(answer, page_file.key)
         return send_file(BytesIO(contents), mimetype="application/pdf" if extension == "pdf" else "image/png",
                          download_name=f"answer-{answer_id}.{extension}")
 
@@ -440,9 +524,11 @@ def create_app(database_url=None):
     def http_error(error):
         response = error.get_response()
         messages = {
+            403: "É necessária uma autorização válida do Proxy.",
             404: "A página ou o registo pedido não foi encontrado.",
             405: "Método de pedido não permitido.",
             413: "O ficheiro excede o limite de 50 MB.",
+            503: "Falta configurar a ligação autenticada ao Proxy.",
         }
         response.set_data(render_template(
             "error.html", message=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
