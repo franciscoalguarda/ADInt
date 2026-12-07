@@ -3,13 +3,13 @@ import os
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
-from secrets import token_urlsafe
+from secrets import compare_digest, token_urlsafe
 from time import time
 from urllib.error import HTTPError
 from urllib.parse import quote_from_bytes
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
-from flask import Flask, abort, make_response, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, url_for
 from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import create_engine, delete, inspect, update
 from sqlalchemy.orm import sessionmaker
@@ -31,6 +31,8 @@ app.config.from_mapping(
     PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
     CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
     CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
+    EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
+    USER_PROXY_SECRET=os.environ.get("USER_PROXY_SECRET"),
     SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
     SESSION_COOKIE_NAME="proxy_session",
     SESSION_COOKIE_SAMESITE="Lax",
@@ -358,6 +360,70 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 service_http = build_opener(NoRedirects())
+
+
+@app.post("/internal/user/students/resolve")
+def resolve_student():
+    exam_presence_secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
+    if not exam_presence_secret:
+        return jsonify(error="lookup_unavailable"), 503
+    authorization = request.headers.get("Authorization", "")
+    if not compare_digest(authorization.encode(), f"Bearer {exam_presence_secret}".encode()):
+        return jsonify(error="forbidden"), 403
+
+    payload = request.get_json(silent=True)
+    if (
+        not isinstance(payload, dict)
+        or payload.keys() != {"civil_id_number"}
+        or not isinstance(payload["civil_id_number"], str)
+    ):
+        return jsonify(error="invalid_request"), 400
+
+    user_secret = app.config["USER_PROXY_SECRET"]
+    if not user_secret:
+        return jsonify(error="lookup_unavailable"), 503
+
+    user_url = app.config["USER_SERVICE_URL"].rstrip("/")
+    try:
+        lookup_request = Request(
+            f"{user_url}/internal/students/resolve",
+            data=json.dumps(payload).encode(),
+            headers={
+                "Authorization": f"Bearer {user_secret}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            response = service_http.open(lookup_request, timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            status = response.status
+            if status not in (200, 400, 404):
+                return jsonify(error="lookup_unavailable"), 503
+            identity = json.load(response)
+    except (OSError, ValueError, HTTPException):
+        return jsonify(error="lookup_unavailable"), 503
+
+    if status != 200:
+        error_code = {400: "invalid_request", 404: "student_not_found"}[status]
+        if identity == {"error": error_code}:
+            return jsonify(error=error_code), status
+        return jsonify(error="lookup_unavailable"), 503
+
+    student_id = identity.get("student_id") if isinstance(identity, dict) else None
+    if (
+        not isinstance(student_id, str)
+        or not student_id.isascii()
+        or not student_id.isdecimal()
+        or student_id.startswith("0")
+        or len(student_id) > 19
+        or not 0 < int(student_id) <= 2**63 - 1
+    ):
+        return jsonify(error="lookup_unavailable"), 503
+    return jsonify(student_id=student_id)
 
 
 def build_confirmation_redirect(upstream):

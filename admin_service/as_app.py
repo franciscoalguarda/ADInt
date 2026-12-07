@@ -1,13 +1,14 @@
 import csv
 import io
 import os
+import re
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.parsers.expat import ExpatError
 from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
 
-from flask import Flask, abort, current_app, redirect, render_template, request, url_for
+from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
@@ -47,6 +48,12 @@ class TimeoutSafeTransport(SafeTransport):
         connection = super().make_connection(host)
         connection.timeout = self.timeout
         return connection
+
+
+def printing_connection(timeout):
+    rpc_url = current_app.config["PRINTING_RPC_URL"]
+    transport_type = TimeoutSafeTransport if urlsplit(rpc_url).scheme == "https" else TimeoutTransport
+    return ServerProxy(rpc_url, transport=transport_type(timeout))
 
 
 # Convert an error code into a message and fill in any additional details.
@@ -109,6 +116,7 @@ def create_app(database_url=None, printing_rpc_url=None):
         "ADMIN_PRINTING_RPC_URL", "http://127.0.0.1:5003"
     )
     app.config["PRINTING_RPC_TIMEOUT"] = 30
+    app.config["PRINTING_LOOKUP_TIMEOUT"] = 5
 
     # Create the service's own database and expose a session factory to each request.
     engine = create_engine(
@@ -179,14 +187,83 @@ def create_app(database_url=None, printing_rpc_url=None):
     def list_exams():
         return render_exams()
 
-    # Load exams in chronological order and render any error or success message.
-    def render_exams(error=None, success=None):
+    def load_exams():
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
-            exams = session.scalars(
+            return session.scalars(
                 select(Exam).order_by(Exam.date, Exam.id)
             ).all()
-        return render_template("listExams.html", exams=exams, error=error, success=success,
+
+    @app.get("/internal/exams")
+    def list_internal_exams():
+        return jsonify([
+            {
+                "exam_id": str(exam.id),
+                "exam_date": exam.date.isoformat(),
+                "course_name": exam.course,
+            }
+            for exam in load_exams()
+        ])
+
+    @app.get("/internal/exams/<int(signed=True):exam_id>/enrollments/<int(signed=True):student_id>")
+    def get_internal_enrollment(exam_id, student_id):
+        if not 0 < exam_id <= MAX_IDENTIFIER:
+            return jsonify(error="exam_not_found"), 404
+        if not 0 < student_id <= MAX_IDENTIFIER:
+            return jsonify(error="invalid_student_id"), 400
+
+        enrollment_exists = select(Enrollment.student_id).where(
+            Enrollment.exam_id == Exam.id,
+            Enrollment.student_id == student_id,
+        ).exists()
+        query = select(enrollment_exists).select_from(Exam).where(Exam.id == exam_id)
+        session_factory = current_app.extensions["admin_session_factory"]
+        with session_factory() as session:
+            enrolled = session.scalar(query)
+
+        if enrolled is None:
+            return jsonify(error="exam_not_found"), 404
+        return jsonify(enrolled=enrolled)
+
+    @app.get("/internal/exams/<int(signed=True):exam_id>/sheets/<int(signed=True):sheet_id>")
+    def validate_internal_sheet(exam_id, sheet_id):
+        if not 0 < exam_id <= MAX_IDENTIFIER:
+            return jsonify(error="exam_not_found"), 404
+        if not 0 < sheet_id <= MAX_IDENTIFIER:
+            return jsonify(error="invalid_sheet_id"), 400
+
+        session_factory = current_app.extensions["admin_session_factory"]
+        with session_factory() as session:
+            if session.get(Exam, exam_id) is None:
+                return jsonify(error="exam_not_found"), 404
+
+        sheet_identifier = str(sheet_id)
+        try:
+            with printing_connection(current_app.config["PRINTING_LOOKUP_TIMEOUT"]) as printing:
+                sheet = printing.get_sheet_exam(sheet_identifier)
+        except Fault as error:
+            if error.faultCode == 2:
+                return jsonify(error="sheet_not_found"), 404
+            return jsonify(error="printing_unavailable"), 503
+        except (OSError, ProtocolError, ResponseError, ExpatError, ValueError, TypeError):
+            return jsonify(error="printing_unavailable"), 503
+
+        if not isinstance(sheet, dict) or sheet.get("sheet_id") != sheet_identifier:
+            return jsonify(error="printing_unavailable"), 503
+        printed_exam_id = sheet.get("exam_id")
+        if (
+            not isinstance(printed_exam_id, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", printed_exam_id)
+            or int(printed_exam_id) > MAX_IDENTIFIER
+        ):
+            return jsonify(error="printing_unavailable"), 503
+        if printed_exam_id != str(exam_id):
+            return jsonify(error="sheet_exam_mismatch"), 422
+        return jsonify(exam_id=printed_exam_id, sheet_id=sheet_identifier)
+
+    # Load exams in chronological order and render any error or success message.
+    def render_exams(error=None, success=None):
+        return render_template("listExams.html", exams=load_exams(), error=error, success=success,
                                today=date.today())
 
     # Display the exam list with confirmation that an exam was scheduled.
@@ -362,10 +439,7 @@ def create_app(database_url=None, printing_rpc_url=None):
                 if not student_ids:
                     raise ValueError("no_students")
             try:
-                rpc_url = current_app.config["PRINTING_RPC_URL"]
-                transport_type = TimeoutSafeTransport if urlsplit(rpc_url).scheme == "https" else TimeoutTransport
-                transport = transport_type(current_app.config["PRINTING_RPC_TIMEOUT"])
-                with ServerProxy(rpc_url, transport=transport) as printing:
+                with printing_connection(current_app.config["PRINTING_RPC_TIMEOUT"]) as printing:
                     # Decimal strings preserve 64-bit IDs beyond XML-RPC's int32 limit.
                     result = printing.print_exam(
                         str(exam_data[0]), exam_data[1], exam_data[2],

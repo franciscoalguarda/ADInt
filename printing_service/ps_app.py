@@ -10,6 +10,7 @@ from flask_xmlrpcre import Fault, XMLRPCHandler
 from flask import Flask, abort, redirect, render_template, send_file, url_for
 
 from sqlalchemy import create_engine, event, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.serving import make_server
 from werkzeug.exceptions import HTTPException
@@ -255,8 +256,24 @@ def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLAT
             app.logger.exception("Printing order failed.")
             raise Fault(-32500, "The printing order could not be completed.") from error
 
+    def get_sheet_exam(sheet_id):
+        sheet_id = parse_identifier(sheet_id, "sheet_id")
+        try:
+            with session_factory() as session:
+                exam_id = session.scalar(
+                    select(ResolutionSheet.exam_id).where(ResolutionSheet.id == sheet_id)
+                )
+        except SQLAlchemyError as error:
+            app.logger.exception("Resolution sheet lookup failed.")
+            raise Fault(-32500, "The resolution sheet could not be looked up.") from error
+
+        if exam_id is None:
+            raise Fault(2, "Resolution sheet not found.")
+        return {"sheet_id": str(sheet_id), "exam_id": str(exam_id)}
+
     xmlrpc_handler = XMLRPCHandler("printing_xmlrpc", introspection=False)
     xmlrpc_handler.register_function(handle_print_exam, "print_exam")
+    xmlrpc_handler.register_function(get_sheet_exam, "get_sheet_exam")
     xmlrpc_handler.connect(app, "/RPC2")
     xmlrpc_handler.connect(app, "/", endpoint_name="printing_xmlrpc_root")
 

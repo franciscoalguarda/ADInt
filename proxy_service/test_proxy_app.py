@@ -889,6 +889,62 @@ class ProxySessionTests(unittest.TestCase):
             self.assertIn("Método de pedido não permitido.", unsupported.text)
             self.assertIn("POST", unsupported.headers["Allow"])
 
+    def test_student_resolution_forwards_only_with_service_credentials(self):
+        route = "/internal/user/students/resolve"
+        payload = {"civil_id_number": "01234567"}
+        upstream = io.BytesIO(b'{"student_id":"9223372036854775807","ignored":"value"}')
+        upstream.status = 200
+        self.assertEqual(self.login(self.client, roles=("Exam invigilator",)).status_code, 303)
+
+        with (
+            patch.dict(proxy_app.app.config, {
+                "EXAM_PRESENCE_PROXY_SECRET": "test-presence-secret",
+                "USER_PROXY_SECRET": "test-user-secret",
+                "USER_SERVICE_URL": "http://user.example:5001",
+            }),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
+        ):
+            for header in ({}, {"Authorization": "Bearer test-user-secret"}):
+                rejected = self.client.post(route, json=payload, headers=header)
+                self.assertEqual(rejected.status_code, 403)
+            forward.assert_not_called()
+            headers = {"Authorization": "Bearer test-presence-secret"}
+            bad_request = self.client.post(route, json={**payload, "student_id": "1"}, headers=headers)
+            self.assertEqual(bad_request.status_code, 400)
+            forward.assert_not_called()
+            response = self.client.post(route, json=payload, headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"student_id": "9223372036854775807"})
+        forward.assert_called_once()
+        forwarded_request = forward.call_args.args[0]
+        self.assertEqual(forwarded_request.full_url, "http://user.example:5001/internal/students/resolve")
+        self.assertEqual(forwarded_request.get_method(), "POST")
+        self.assertEqual(forwarded_request.get_header("Authorization"), "Bearer test-user-secret")
+        self.assertEqual(json.loads(forwarded_request.data), payload)
+
+    def test_student_resolution_distinguishes_invalid_or_unknown_students_from_user_service_errors(self):
+        with patch.dict(proxy_app.app.config, {
+            "EXAM_PRESENCE_PROXY_SECRET": "test-presence-secret", "USER_PROXY_SECRET": "test-user-secret",
+        }):
+            for upstream_status, body, expected_status, expected_error in (
+                (400, b'{"error":"invalid_request"}', 400, "invalid_request"),
+                (404, b'{"error":"student_not_found"}', 404, "student_not_found"),
+                (404, b"<html>Not found</html>", 503, "lookup_unavailable"),
+                (403, b'{"error":"forbidden"}', 503, "lookup_unavailable"),
+            ):
+                failure = HTTPError("http://user/internal/students/resolve", upstream_status, "", {}, io.BytesIO(body))
+                with (
+                    self.subTest(upstream_status=upstream_status, expected_status=expected_status),
+                    patch.object(proxy_app.service_http, "open", side_effect=failure),
+                ):
+                    response = self.client.post(
+                        "/internal/user/students/resolve", json={"civil_id_number": "01234567"},
+                        headers={"Authorization": "Bearer test-presence-secret"},
+                    )
+                    self.assertEqual(response.status_code, expected_status)
+                    self.assertEqual(response.get_json(), {"error": expected_error})
+
     def test_invalid_credentials_or_unavailable_user_leave_the_portal_locked(self):
         failures = (
             (HTTPError("http://user/internal/authenticate", 401, "Unauthorized", {}, None), 401),

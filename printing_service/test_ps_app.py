@@ -402,6 +402,33 @@ class PrintingServiceTests(unittest.TestCase):
                 self.assertEqual(document.page_count, 10)
         self.assertEqual(self.client.get(f"/exams/{exam_id}/pdf").status_code, 200)
 
+    def test_get_sheet_exam_returns_only_the_sheet_and_exam_identifiers(self):
+        exam_ids = (12, 2**63 - 1)
+        for exam_id in exam_ids:
+            self.proxy.print_exam(str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10"])
+
+        with self.app.extensions["printing_session_factory"]() as session:
+            sheets = session.execute(
+                select(ResolutionSheet.id, ResolutionSheet.exam_id).order_by(ResolutionSheet.id)
+            ).all()
+        self.assertEqual([exam_id for _, exam_id in sheets], list(exam_ids))
+        for sheet_id, exam_id in sheets:
+            with self.subTest(sheet_id=sheet_id):
+                self.assertEqual(
+                    self.proxy.get_sheet_exam(str(sheet_id)),
+                    {"sheet_id": str(sheet_id), "exam_id": str(exam_id)},
+                )
+
+    def test_get_sheet_exam_distinguishes_invalid_and_unknown_identifiers(self):
+        for sheet_id in ("0", "-1", "12:1", True, 1.5, str(2**63)):
+            with self.subTest(sheet_id=sheet_id), self.assertRaises(Fault) as invalid:
+                self.proxy.get_sheet_exam(sheet_id)
+            self.assertEqual(invalid.exception.faultCode, 1)
+
+        with self.assertRaises(Fault) as missing:
+            self.proxy.get_sheet_exam(str(2**63 - 1))
+        self.assertEqual(missing.exception.faultCode, 2)
+
     '''
         Verify that recovery after a failed commit preserves a newer successful
         printing order instead of restoring an outdated PDF or removing new sheets.

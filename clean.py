@@ -14,6 +14,7 @@ SERVICES = (
     "admin_service",
     "printing_service",
     "correction_service",
+    "exam_presence_service",
     "proxy_service",
 )
 DATABASE_SUFFIXES = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")

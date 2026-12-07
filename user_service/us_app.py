@@ -2,7 +2,7 @@ import csv
 import io
 import os
 import re
-from secrets import token_hex
+from secrets import compare_digest, token_hex
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import create_engine, event, func, inspect, select
@@ -19,6 +19,7 @@ else:
     from user_data import CIVIL_ID_LENGTH, Base, Course, Role, StudentIdentity, User, UserCourse
 
 app = Flask(__name__)
+app.config["USER_PROXY_SECRET"] = os.environ.get("USER_PROXY_SECRET")
 
 DATABASE_FILE = path.join(path.dirname(path.abspath(__file__)), "users.sqlite")
 db_exists = False
@@ -424,6 +425,36 @@ def authenticate():
             return jsonify(error="invalid_credentials"), 401
 
         return jsonify(user_id=str(user.id), roles=sorted(role.name for role in user.roles))
+
+
+@app.post("/internal/students/resolve")
+def resolve_student():
+    secret = app.config["USER_PROXY_SECRET"]
+    if not secret:
+        return jsonify(error="lookup_unavailable"), 503
+    authorization = request.headers.get("Authorization", "")
+    if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+        return jsonify(error="forbidden"), 403
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.keys() != {"civil_id_number"}:
+        return jsonify(error="invalid_request"), 400
+    civil_id = payload["civil_id_number"]
+    if not isinstance(civil_id, str) or not re.fullmatch(CIVIL_ID_PATTERN, civil_id):
+        return jsonify(error="invalid_request"), 400
+
+    with Session() as session:
+        student_id = session.scalar(
+            select(StudentIdentity.student_id)
+            .join(User, User.id == StudentIdentity.student_id)
+            .where(
+                StudentIdentity.civil_id_number == civil_id,
+                User.roles.any(Role.name == "Student"),
+            )
+        )
+    if student_id is None:
+        return jsonify(error="student_not_found"), 404
+    return jsonify(student_id=str(student_id))
 
 
 # Web application routes

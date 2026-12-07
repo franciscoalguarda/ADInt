@@ -25,7 +25,7 @@ Instala as dependências e inicia o serviço:
 
 ```powershell
 .\venv\Scripts\python.exe -m pip install -r user_service\requirements.txt
-.\venv\Scripts\python.exe user_service\su_app.py
+.\venv\Scripts\python.exe user_service\us_app.py
 ```
 
 Abre [http://127.0.0.1:5001](http://127.0.0.1:5001) no navegador.
@@ -185,7 +185,7 @@ nem altera os dados dos existentes.
 ## Base de dados
 
 Por omissão, o serviço utiliza o ficheiro SQLite `user_service/users.sqlite`.
-O caminho é calculado a partir da localização de `su_app.py`, independentemente
+O caminho é calculado a partir da localização de `us_app.py`, independentemente
 da pasta a partir da qual o serviço é iniciado.
 `USER_DATABASE_URL` permite configurar outra ligação SQLAlchemy, incluindo
 uma base em memória para inicialização isolada durante os testes.
@@ -246,7 +246,7 @@ na base de dados, incluindo o rollback de toda a importação CSV.
 
 ## Estrutura
 
-- [su_app.py](su_app.py): configuração da aplicação, consultas, validação,
+- [us_app.py](us_app.py): configuração da aplicação, consultas, validação,
   criação de utilizadores, importação CSV, contagens do resumo e rotas.
 - [user_data.py](user_data.py): modelos SQLAlchemy `User` e `Role` e a tabela
   de associação `UserRoles`.

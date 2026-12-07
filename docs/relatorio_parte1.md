@@ -33,7 +33,7 @@ O Admin Service comunica com o Printing Service por XML-RPC, no entanto, não ex
 
 As aplicações usam **Python**, **Flask**, **SQLAlchemy** e **SQLite**. O Printing Service disponibiliza o endpoint XML-RPC com **Flask-XML-RPC-Reloaded**, um fork compatível com Python 3. A geração e o processamento de PDFs usam **PyMuPDF**, os QR codes são gerados com **qrcode** e detetados no Correction Service com **OpenCV**, com apoio de **NumPy**. O User Service usa o Werkzeug para gerar e verificar hashes de passwords.
 
-Cada diretório de serviço contém a aplicação, o módulo de dados, os templates HTML e as dependências. Os ficheiros principais são `su_app.py`, `as_app.py`, `ps_app.py` e `cs_app.py`.
+Cada diretório de serviço contém a aplicação, o módulo de dados, os templates HTML e as dependências. Os ficheiros principais são `us_app.py`, `as_app.py`, `ps_app.py` e `cs_app.py`.
 
 ## 2. Funcionalidades implementadas
 
@@ -323,7 +323,7 @@ python -m venv venv
 Iniciar cada aplicação numa janela de terminal diferente, mantendo a raiz como diretório de trabalho.
 
 ```powershell
-.\venv\Scripts\python.exe user_service\su_app.py
+.\venv\Scripts\python.exe user_service\us_app.py
 .\venv\Scripts\python.exe admin_service\as_app.py
 .\venv\Scripts\python.exe printing_service\ps_app.py
 .\venv\Scripts\python.exe correction_service\cs_app.py

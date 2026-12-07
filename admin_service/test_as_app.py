@@ -72,6 +72,120 @@ class AdminServiceTests(unittest.TestCase):
         self.assertIn(b"Algorithms", response.data)
         self.assertIn(self.exam_date.isoformat().encode(), response.data)
 
+    def test_internal_exam_list_returns_only_exam_metadata_in_chronological_order(self):
+        response = self.client.get("/internal/exams")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [])
+
+        exam_id = self.schedule_exam()
+        earlier_date = self.exam_date - timedelta(days=14)
+        large_id = 2**63 - 1
+        session_factory = self.app.extensions["admin_session_factory"]
+        with session_factory.begin() as session:
+            session.add_all([
+                Exam(id=2, date=self.exam_date, course="Português"),
+                Exam(id=large_id, date=earlier_date, course="Matemática A"),
+            ])
+
+        response = self.client.get("/internal/exams")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [
+            {"exam_id": str(large_id), "exam_date": earlier_date.isoformat(), "course_name": "Matemática A"},
+            {"exam_id": str(exam_id), "exam_date": self.exam_date.isoformat(), "course_name": "Algorithms"},
+            {"exam_id": "2", "exam_date": self.exam_date.isoformat(), "course_name": "Português"},
+        ])
+
+    def test_internal_enrollment_checks_the_requested_exam_and_student(self):
+        exam_id = self.schedule_exam()
+        student_id = 2**63 - 1
+        self.assertEqual(self.client.post(f"/exams/{exam_id}/enroll", data={
+            "file": (io.BytesIO(f"student_id\n{student_id}\n".encode()), "students.csv"),
+        }).status_code, 302)
+        session_factory = self.app.extensions["admin_session_factory"]
+        with session_factory.begin() as session:
+            session.add(Exam(id=2, date=self.exam_date, course="Português"))
+
+        for requested_exam, requested_student, expected in (
+            (exam_id, student_id, True),
+            (exam_id, 10, False),
+            (2, student_id, False),
+        ):
+            with self.subTest(exam_id=requested_exam, student_id=requested_student):
+                response = self.client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json(), {"enrolled": expected})
+
+    def test_internal_enrollment_distinguishes_invalid_ids_and_missing_exams(self):
+        exam_id = self.schedule_exam()
+        for requested_exam, requested_student, status, error in (
+            (999, 10, 404, "exam_not_found"),
+            (-1, 10, 404, "exam_not_found"),
+            (0, 10, 404, "exam_not_found"),
+            (2**63, 10, 404, "exam_not_found"),
+            (exam_id, -1, 400, "invalid_student_id"),
+            (exam_id, 0, 400, "invalid_student_id"),
+            (exam_id, 2**63, 400, "invalid_student_id"),
+        ):
+            with self.subTest(exam_id=requested_exam, student_id=requested_student):
+                response = self.client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.get_json(), {"error": error})
+
+    def test_internal_sheet_validation_compares_the_exam_returned_by_printing(self):
+        exam_id = self.schedule_exam()
+        sheet_id = 2**63 - 1
+        rpc = self.default_proxy.__enter__.return_value
+        rpc.get_sheet_exam.return_value = {"sheet_id": str(sheet_id), "exam_id": str(exam_id)}
+        route = f"/internal/exams/{exam_id}/sheets/{sheet_id}"
+        response = self.client.get(route)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"sheet_id": str(sheet_id), "exam_id": str(exam_id)})
+        rpc.get_sheet_exam.assert_called_once_with(str(sheet_id))
+
+        rpc.get_sheet_exam.return_value["exam_id"] = "2"
+        mismatch = self.client.get(route)
+        self.assertEqual(mismatch.status_code, 422)
+        self.assertEqual(mismatch.get_json(), {"error": "sheet_exam_mismatch"})
+
+    def test_internal_sheet_validation_rejects_bad_ids_before_calling_printing(self):
+        exam_id = self.schedule_exam()
+        for requested_exam, sheet_id, status, error in (
+            (999, 12, 404, "exam_not_found"),
+            (2**63, 12, 404, "exam_not_found"),
+            (exam_id, -1, 400, "invalid_sheet_id"),
+            (exam_id, 2**63, 400, "invalid_sheet_id"),
+        ):
+            with self.subTest(exam_id=requested_exam, sheet_id=sheet_id):
+                response = self.client.get(f"/internal/exams/{requested_exam}/sheets/{sheet_id}")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.get_json(), {"error": error})
+        self.default_proxy.__enter__.assert_not_called()
+
+    def test_internal_sheet_validation_distinguishes_missing_sheets_from_failed_lookups(self):
+        exam_id = self.schedule_exam()
+        route = f"/internal/exams/{exam_id}/sheets/12"
+        rpc = self.default_proxy.__enter__.return_value
+        for failure, status, error in (
+            (Fault(2, "Resolution sheet not found."), 404, "sheet_not_found"),
+            (TimeoutError("Printing Service timed out"), 503, "printing_unavailable"),
+        ):
+            with self.subTest(failure=failure):
+                rpc.get_sheet_exam.side_effect = failure
+                response = self.client.get(route)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.get_json(), {"error": error})
+
+        rpc.get_sheet_exam.side_effect = None
+        for payload in (
+            {"sheet_id": "13", "exam_id": str(exam_id)},
+            {"sheet_id": "12", "exam_id": str(2**63)},
+        ):
+            with self.subTest(payload=payload):
+                rpc.get_sheet_exam.return_value = payload
+                response = self.client.get(route)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.get_json(), {"error": "printing_unavailable"})
+
     '''
         Verify that a malformed exam date displays a validation message.
     '''

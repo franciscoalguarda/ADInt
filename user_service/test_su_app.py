@@ -12,9 +12,9 @@ from werkzeug.security import check_password_hash
 
 with patch.dict(os.environ, {"USER_DATABASE_URL": "sqlite:///:memory:"}):
     if __package__:
-        from . import su_app as user_service
+        from . import us_app as user_service
     else:
-        import su_app as user_service
+        import us_app as user_service
 
 
 class UserServiceTests(unittest.TestCase):
@@ -143,6 +143,38 @@ class UserServiceTests(unittest.TestCase):
                 response = self.client.post("/internal/authenticate", **options)
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.get_json(), {"error": "invalid_request"})
+
+    def test_student_resolution_requires_proxy_credentials_and_returns_only_student_id(self):
+        with self.session_factory.begin() as session:
+            student = user_service.create_user({
+                "name": "Test Student", "password": "student-password",
+                "role": "Student", "civil_id": "01234567", "courses": "Matemática A",
+            }, session)
+            student_id = str(student.id)
+            professor = user_service.create_user({
+                "name": "Test Professor", "password": "professor-password",
+                "role": "Professor", "courses": "Matemática A",
+            }, session)
+            professor.student_identity = user_service.StudentIdentity(civil_id_number="12345678")
+
+        route = "/internal/students/resolve"
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            unauthorized = self.client.post(route, json={"civil_id_number": "01234567"})
+            self.assertEqual(unauthorized.status_code, 403)
+            headers = {"Authorization": "Bearer test-proxy-secret"}
+            for number, status, expected in (
+                ("01234567", 200, {"student_id": student_id}),
+                ("12345678", 404, {"error": "student_not_found"}),
+                ("00000000", 404, {"error": "student_not_found"}),
+                ("1234567", 400, {"error": "invalid_request"}),
+                ("01234567 ", 400, {"error": "invalid_request"}),
+                ("\u06612345678", 400, {"error": "invalid_request"}),
+                (12345678, 400, {"error": "invalid_request"}),
+            ):
+                with self.subTest(number=number):
+                    response = self.client.post(route, json={"civil_id_number": number}, headers=headers)
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.get_json(), expected)
 
     '''
         Verify that two connections from the service engine both enforce SQLite foreign keys.

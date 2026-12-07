@@ -20,7 +20,7 @@ Iniciar cada aplicação numa janela PowerShell diferente, sempre a partir da
 raiz:
 
 ```powershell
-.\venv\Scripts\python.exe user_service\su_app.py
+.\venv\Scripts\python.exe user_service\us_app.py
 .\venv\Scripts\python.exe admin_service\as_app.py
 .\venv\Scripts\python.exe printing_service\ps_app.py
 .\venv\Scripts\python.exe correction_service\cs_app.py

@@ -21,7 +21,7 @@ O Proxy usa o `user_id` emitido no User e o papel ativo da sessão. A opção po
 ## Do número civil ao caderno
 
 1. O User associa à conta com papel `Student` o número verificado no documento. As contas já existentes podem receber essa associação quando o número for confirmado. Uma conta com o papel `Student` tem de ter uma associação válida para ser resolvida pelo número civil na confirmação da presença.
-2. No exame, o vigilante seleciona a prova, indica o número civil e lê o QR. O Exam Presence pede ao Proxy que resolva o número através do User. Depois confirma a inscrição no Admin e verifica no Printing se o caderno pertence ao exame.
+2. No exame, o vigilante seleciona a prova, indica o número civil e lê o QR. O Exam Presence pede ao Proxy que resolva o número através do User. Depois pede ao Admin que confirme a inscrição e que verifique se o caderno pertence ao exame. O Admin consulta o Printing por XML-RPC para obter o exame do caderno.
 3. O Exam Presence guarda o número civil, `student_id`, `exam_id`, `sheet_id` e a data/hora da confirmação. O Printing mantém a associação da encomenda. É a entrega confirmada que liga o aluno à resolução para a consulta dos resultados.
 
 Por exemplo, se a conta `1` estiver inscrita no exame `42` e o vigilante lhe entregar o caderno `702`, o registo associa `(42, 1)` a `702`. As correções e as notas referenciam o `702` pelas suas questões. O Grades resolve a entrega a partir da conta autenticada para encontrar o caderno certo.
@@ -44,12 +44,14 @@ Na autenticação (A02), o Proxy já envia `user_id` e `password` por REST para 
 
 Para as consultas propostas, o serviço consumidor pede os dados ao Proxy. O Proxy autentica o serviço chamador, aplica as permissões da tabela e encaminha os campos previstos para a operação REST no User. O User valida os dados e responde ao Proxy, que devolve o resultado em JSON ao serviço chamador.
 
-| Chamador autorizado do Proxy | Operação interna proposta no Proxy | Operação REST proposta no User | Pedido | Resposta |
+| Chamador autorizado do Proxy | Operação interna no Proxy | Operação REST no User | Pedido | Resposta |
 | --- | --- | --- | --- | --- |
 | Admin ao preparar ou validar o agendamento (D01) | `GET /internal/user/courses` e `GET /internal/user/courses/{course_id}` | `GET /internal/courses` e `GET /internal/courses/{course_id}` | Sem corpo. O detalhe recebe `course_id` na rota. | Lista ou detalhe com `course_id`, `course_name`. |
 | Correction para o formulário do administrador (D05) | `GET /internal/user/professors?course_id={course_id}` | `GET /internal/professors?course_id={course_id}` | Disciplina do exame selecionado. | Lista com `professor_id`, `name`, filtrada por papel `Professor` e disciplina. |
 | Admin para `Student` (D02) e Correction para `Professor` (D05) | `POST /internal/user/eligibility` | `POST /internal/users/eligibility` | `user_ids`, `role`, `course_id` | Por ID, `user_id` e `status` com `eligible`, `unknown_user`, `missing_role` ou `missing_course`. |
-| Exam Presence ao confirmar uma entrega (C02) | `POST /internal/user/students/resolve` | `POST /internal/students/resolve` | `civil_id_number` no corpo | `student_id` quando corresponde a uma conta com o papel `Student`. Um número sem associação válida dá `404`. |
+| Exam Presence ao confirmar uma entrega (C02, consulta disponível) | `POST /internal/user/students/resolve` | `POST /internal/students/resolve` | `civil_id_number` no corpo, como texto com oito algarismos. | `200` com `student_id` em texto decimal. Um pedido inválido dá `400`. Um número sem associação a um aluno dá `404`. |
+
+A consulta da C02 usa dois segredos distintos no cabeçalho `Authorization: Bearer`. Define o mesmo valor de `EXAM_PRESENCE_PROXY_SECRET` no Exam Presence e no Proxy. Define outro valor de `USER_PROXY_SECRET` no Proxy e no User. Um pedido sem a credencial aceite no destino dá `403`. A ausência de configuração ou uma falha no serviço consultado é comunicada ao Exam Presence com `503`. O Exam Presence usa `EXAM_PRESENCE_PROXY_URL` para localizar o Proxy, com o valor predefinido `http://127.0.0.1:5000`.
 
 Para AD_2 e AD_4, a decisão do grupo é exigir a associação prévia à disciplina. O Admin usa o `course_id` do exame para pedir ao Proxy a validação do lote antes de gravar as inscrições. O Correction obtém o `course_id` junto do Admin e pede ao Proxy a validação do professor antes de gravar a atribuição. O User verifica o papel e a associação `(user_id, course_id)` nos dois casos. O repositório já guarda essa associação. Os exames do Admin ainda guardam a disciplina em `Exam.course` como texto e passarão a referenciar o ID do catálogo. As inscrições existentes continuam identificadas pelo par `(exam_id, student_id)`.
 
@@ -57,10 +59,13 @@ Para AD_2 e AD_4, a decisão do grupo é exigir a associação prévia à discip
 
 | Destino e operação | Chamador autorizado | Pedido | Resposta |
 | --- | --- | --- | --- |
-| Admin · `GET /internal/exams` e `GET /internal/exams/{exam_id}` (C02, D01) | Exam Presence para escolher e validar a prova, Correction para selecionar e validar o exame | Sem corpo. O detalhe recebe o ID na rota. | Lista ou detalhe com `exam_id`, `exam_date`, `course_id`, `course_name`. |
-| Admin · `GET /internal/exams/{exam_id}/enrollments/{student_id}` (C02) | Exam Presence ao confirmar uma entrega | IDs na rota | `enrolled` booleano para o exame existente. |
+| Admin · `GET /internal/exams` (C02) | Exam Presence para apresentar a lista de provas | Sem corpo. | Lista JSON ordenada por data e por ID, com `exam_id`, `exam_date` e `course_name`. Devolve `[]` se não houver exames. A passagem a `course_id` está prevista na D01. |
+| Admin · `GET /internal/exams/{exam_id}` (previsto, C02 e D01) | Exam Presence e Correction para validar o exame | ID na rota. | Detalhe com `exam_id`, `exam_date`, `course_name` e, após a D01, `course_id`. |
+| Admin · `GET /internal/exams/{exam_id}/enrollments/{student_id}` (C02) | Exam Presence ao confirmar uma entrega | IDs na rota | `200` com `enrolled` booleano para um exame existente. Devolve `404` com `error: exam_not_found` para um exame inexistente ou ID fora do intervalo. Devolve `400` com `error: invalid_student_id` se o ID do aluno estiver fora do intervalo. |
+| Admin · `GET /internal/exams/{exam_id}/sheets/{sheet_id}` (C02) | Exam Presence ao validar o QR geral | IDs na rota. O Admin consulta o Printing por XML-RPC. | `200` com `exam_id` e `sheet_id` em texto decimal. Devolve `400` com `invalid_sheet_id`, `404` com `exam_not_found` ou `sheet_not_found`, `422` com `sheet_exam_mismatch` ou `503` com `printing_unavailable`. |
 | Admin · `GET /internal/students/{student_id}/enrollments` (D04, D13) | Grades, com o contexto do aluno autenticado | `student_id` na rota, igual ao ID do aluno autenticado | Lista dos seus exames com `exam_id`, `exam_date`, `course_id`, `course_name`, incluindo exames futuros. |
-| Printing · `GET /internal/sheets/{sheet_id}` (C02, D06) | Exam Presence e Correction | `sheet_id` do QR | `sheet_id`, `exam_id`. A informação da encomenda fica no Printing. |
+| Printing · `get_sheet_exam(sheet_id)` em `POST /RPC2` ou `POST /` (C02) | Admin, por XML-RPC | `sheet_id` do QR geral, enviado como texto decimal. | `sheet_id` e `exam_id` como texto decimal. Falha XML-RPC `1` para um ID inválido e `2` para um caderno desconhecido. |
+| Printing · `GET /internal/sheets/{sheet_id}` (proposta para D06) | Correction | `sheet_id` do QR | `sheet_id`, `exam_id`. A informação da encomenda fica no Printing. |
 | Printing · `POST /RPC2`, também disponível em `POST /` (existente, D03) | Admin, através de `print_exam` em XML-RPC | `exam_id`, `exam_date`, `course` como nome da disciplina e `student_ids` como lista de IDs. O Admin envia os IDs como texto decimal. | Mensagem de sucesso que atualmente inclui o caminho do PDF no Printing, ou falha XML-RPC. O caminho é de uso interno. |
 
 O Admin resolverá o nome da disciplina para compor o argumento `course` da impressão. A assinatura instalada em [Printing](../printing_service/README.md#páginas-e-comunicação) continua a transportar a lista dos inscritos. O Exam Presence confirma a entrega efetiva a partir do QR lido, inclusive quando os alunos trocam os cadernos previstos na encomenda.
@@ -125,13 +130,13 @@ O exame `42` é de Matemática A (`course_id` `7`). A Ana (`1`) e o Bruno (`2`) 
 | Ana (`1`) | `701` | `702` | 3, 0, 4, 2 | Nota `9` e PDF do `702` |
 | Bruno (`2`) | `702` | `701` | 2, 1, 3, 2 | Nota `8` e PDF do `701` |
 
-1. O vigilante envia o número civil, `exam_id` e o `sheet_id` lido. O Exam Presence pede ao Proxy que obtenha o `student_id` do User, confirma `enrolled: true` no Admin e recebe do Printing o `exam_id` de cada caderno. A resposta `201` confirma a entrega identificada por `(exam_id, student_id, sheet_id)`.
+1. O vigilante envia o número civil, `exam_id` e o `sheet_id` lido. O Exam Presence pede ao Proxy que obtenha o `student_id` do User e pede ao Admin que confirme a inscrição e o exame do caderno. Para a segunda confirmação, o Admin invoca `get_sheet_exam` no Printing. A resposta `201` confirma a entrega identificada por `(exam_id, student_id, sheet_id)`.
 2. O Correction lê os QR antes de os ocultar, ignora as capas na correção e identifica as quatro questões de cada caderno, mesmo fora de ordem. Cada professor recebe a sua página pelo `answer_id`, com os campos da correção. O Correction sincroniza com o Grades pela referência `(exam_id, sheet_id, question_number)`, com `grade` e `revision`.
 3. Nas duas sessões de aluno, o caminho do PDF tem o mesmo `exam_id`. O Grades obtém a conta da sessão, confirma a inscrição e consulta o Exam Presence por `(exam_id, student_id)`. Recebe `702` para a Ana e `701` para o Bruno. Usa esse ID para escolher as notas e pedir ao Correction o PDF correspondente. A propriedade do caderno vem da entrega registada.
 
 ### QR de outro exame (C03, T02)
 
-O vigilante seleciona `42` para a Ana, que está inscrita nesse exame, e lê `703`. O Printing devolve `sheet_id: "703"` e `exam_id: "43"`. Esses dois campos permitem ao Exam Presence detetar a divergência mesmo que os dois exames sejam da mesma disciplina. A confirmação termina com `422` e `sheet_exam_mismatch` antes de gravar a presença. Uma entrega já confirmada permanece como estava. A resposta de erro ao navegador contém o código de erro.
+O vigilante seleciona `42` para a Ana, que está inscrita nesse exame, e lê `703`. O Admin recebe do Printing `sheet_id: "703"` e `exam_id: "43"`. O Admin deteta a divergência mesmo que os dois exames sejam da mesma disciplina. A confirmação no Exam Presence termina com `422` e `sheet_exam_mismatch` antes de gravar a presença. Uma entrega já confirmada permanece como estava. A resposta de erro ao navegador contém o código de erro.
 
 ### Tentativa de obter o PDF de outro aluno (D13, T02)
 
