@@ -64,7 +64,7 @@ class CorrectionServiceTests(unittest.TestCase):
 
     @classmethod
     def make_pdf(cls, page_count):
-        return cls.make_scan(f"{index // 4 + 1}:{index % 4 + 1}" for index in range(page_count))
+        return cls.make_scan(f"{index // 4 + 1}:7:{index % 4 + 1}" for index in range(page_count))
 
     def upload_pdf(self, contents, filename="scan.pdf"):
         return self.client.post(
@@ -659,7 +659,9 @@ class CorrectionServiceTests(unittest.TestCase):
             "question_corrections"
         )
         self.assertTrue({"sheet_number", "page_number"}.isdisjoint(column["name"] for column in columns))
-        scan = self.make_scan(("82:2", "41:4", "41:1", "82", "41:2", "82:4", "41", "82:3", "41:3", "82:1"))
+        scan = self.make_scan((
+            "82:7:2", "41:7:4", "41:7:1", "82:7", "41:7:2", "82:7:4", "41:7", "82:7:3", "41:7:3", "82:7:1"
+        ))
         self.assertEqual(self.upload_pdf(scan).status_code, 302)
         with self.session_factory() as session:
             answers = session.scalars(select(QuestionCorrection).order_by(
@@ -727,7 +729,7 @@ class CorrectionServiceTests(unittest.TestCase):
             for question, rotation in enumerate(rotations, start=1):
                 page = document.new_page(width=595, height=842)
                 page.insert_text((200, 400), "Visible answer content")
-                qr_png = self.qr_image(f"42:{question}")
+                qr_png = self.qr_image(f"42:7:{question}")
                 for x, y in ((18, 18), (505, 18), (18, 752), (505, 752)):
                     page.insert_image(pymupdf.Rect(x, y, x + 72, y + 72), stream=qr_png)
                 page.set_rotation(rotation)
@@ -779,7 +781,7 @@ class CorrectionServiceTests(unittest.TestCase):
         adding any source or answer records.
     '''
     def test_scan_with_intro_page_is_supported_and_invalid_scan_is_atomic(self):
-        self.assertEqual(self.upload_pdf(self.make_scan(("1", "1:1", "1:2", "1:3", "1:4"))).status_code, 302)
+        self.assertEqual(self.upload_pdf(self.make_scan(("1:7", "1:7:1", "1:7:2", "1:7:3", "1:7:4"))).status_code, 302)
         with self.session_factory() as session:
             self.assertEqual(
                 session.scalar(select(QuestionCorrection.id).order_by(
@@ -810,23 +812,27 @@ class CorrectionServiceTests(unittest.TestCase):
             )
 
     def test_scan_rejects_wrong_page_qrs_and_duplicate_or_missing_pages(self):
+        invalid_qr = "O código QR da página 1 do PDF tem um identificador de caderno, disciplina ou questão inválido."
         cases = (
-            (("", "1:2", "1:3", "1:4"), "A página 1 do PDF não tem um código QR legível.".encode()),
-            (("1:5",), "O código QR da página 1 do PDF tem um identificador de caderno ou um número de resposta inválido.".encode()),
-            (("9223372036854775808:1",), "O código QR da página 1 do PDF tem um identificador de caderno ou um número de resposta inválido.".encode()),
-            (("1:1|2:1",), "A página 1 do PDF tem códigos QR contraditórios.".encode()),
-            (("1:1", "1:2", "1:2", "1:4"), "O caderno 1 contém a página de resposta 2 mais do que uma vez.".encode()),
-            (("1", "1"), "O caderno 1 contém a capa mais do que uma vez.".encode()),
-            (("1",), "Páginas de resposta em falta no caderno 1 (1, 2, 3, 4).".encode()),
-            (("1:1", "1:2", "1:3", "1:4", "2", "2:2", "2:3", "2:4"),
-             "Páginas de resposta em falta no caderno 2 (1).".encode()),
+            (("", "1:7:2", "1:7:3", "1:7:4"), "A página 1 do PDF não tem um código QR legível."),
+            (("1",), invalid_qr),
+            (("1:7:5",), invalid_qr),
+            (("9223372036854775808:7:1",), invalid_qr),
+            (("1:9223372036854775808:1",), invalid_qr),
+            (("1:7:1|2:7:1",), "A página 1 do PDF tem códigos QR contraditórios."),
+            (("1:7:1", "1:7:2", "1:7:2", "1:7:4"), "O caderno 1 contém a página de resposta 2 mais do que uma vez."),
+            (("1:7", "1:7"), "O caderno 1 contém a capa mais do que uma vez."),
+            (("1:7",), "Páginas de resposta em falta no caderno 1 (1, 2, 3, 4)."),
+            (("1:7:1", "1:7:2", "1:7:3", "1:7:4", "2:7", "2:7:2", "2:7:3", "2:7:4"),
+             "Páginas de resposta em falta no caderno 2 (1)."),
+            (("1:7", "1:8:1"), "A página 2 do PDF tem uma disciplina diferente das restantes páginas."),
         )
         for payloads, message in cases:
             with self.subTest(payloads=payloads):
                 response = self.upload_pdf(self.make_scan(payloads))
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
-                self.assertIn(message, response.data)
+                self.assertIn(message.encode(), response.data)
         with self.session_factory() as session:
             self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
             self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
@@ -848,7 +854,7 @@ class CorrectionServiceTests(unittest.TestCase):
             for question, rotation in enumerate((0, 90, 180, 270), start=1):
                 page = document.new_page(width=595, height=842)
                 page.insert_text((200, 400), "Visible answer content")
-                payload = f"10:{question}"
+                payload = f"10:7:{question}"
                 qr_png = self.qr_image(payload)
                 for x, y in ((18, 18), (505, 18), (18, 752), (505, 752)):
                     page.insert_image(pymupdf.Rect(x, y, x + 72, y + 72), stream=qr_png)

@@ -1,33 +1,44 @@
 import json
 import os
 import re
+from datetime import datetime, timezone
 from http.client import HTTPException
 from pathlib import Path
+from secrets import compare_digest
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from flask import Flask
+from flask import Flask, jsonify, render_template, request
 from sqlalchemy import create_engine
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 if __package__:
-    from .exam_presence_data import Base
+    from .exam_presence_data import CIVIL_ID_LENGTH, Base, StudentExamAttendance
 else:
-    from exam_presence_data import Base
+    from exam_presence_data import CIVIL_ID_LENGTH, Base, StudentExamAttendance
 
 
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=0, x_prefix=1)
 
+MAX_IDENTIFIER = 2**63 - 1
+IDENTIFIER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+COVER_QR_PATTERN = re.compile(rf"({IDENTIFIER_PATTERN.pattern}):({IDENTIFIER_PATTERN.pattern})")
+CIVIL_ID_PATTERN = re.compile(rf"[0-9]{{{CIVIL_ID_LENGTH}}}")
 DATABASE_FILE = Path(__file__).resolve().with_name("exam_presence.sqlite")
 app.config.from_mapping(
     DATABASE_URL=os.environ.get("EXAM_PRESENCE_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
     PROXY_URL=os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000"),
+    ADMIN_URL=os.environ.get("EXAM_PRESENCE_ADMIN_URL", "http://127.0.0.1:5002"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
 )
 
 engine = create_engine(app.config["DATABASE_URL"])
 Base.metadata.create_all(engine)
-Session = sessionmaker(bind=engine)
+Session = sessionmaker(bind=engine, expire_on_commit=False)
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -35,7 +46,48 @@ class NoRedirects(HTTPRedirectHandler):
         return None
 
 
-proxy_http = build_opener(NoRedirects())
+service_http = build_opener(NoRedirects())
+
+
+class DeliveryValidationError(ValueError):
+    def __init__(self, code, status):
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def parse_wire_id(value):
+    if isinstance(value, str) and IDENTIFIER_PATTERN.fullmatch(value):
+        identifier = int(value)
+        if identifier <= MAX_IDENTIFIER:
+            return identifier
+    return None
+
+
+def parse_cover_qr(payload):
+    """Read the sheet and course identifiers from a cover QR."""
+    match = COVER_QR_PATTERN.fullmatch(payload) if isinstance(payload, str) else None
+    if match is None:
+        raise DeliveryValidationError("invalid_cover_qr", 400)
+    sheet_id, course_id = map(int, match.groups())
+    if max(sheet_id, course_id) > MAX_IDENTIFIER:
+        raise DeliveryValidationError("invalid_cover_qr", 400)
+    return sheet_id, course_id
+
+
+def request_json(url, accepted_statuses, *, headers=None, data=None):
+    try:
+        request = Request(url, data=data, headers={"Accept": "application/json", **(headers or {})})
+        try:
+            response = service_http.open(request, timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            if response.status in accepted_statuses:
+                return response.status, json.load(response)
+    except (OSError, ValueError, HTTPException):
+        return 503, None
+    return 503, None
 
 
 def resolve_student_id(civil_id_number):
@@ -45,40 +97,183 @@ def resolve_student_id(civil_id_number):
         return 503, None
 
     proxy_url = app.config["PROXY_URL"].rstrip("/")
-    try:
-        lookup_request = Request(
-            f"{proxy_url}/internal/user/students/resolve",
-            data=json.dumps({"civil_id_number": civil_id_number}).encode(),
-            headers={
-                "Authorization": f"Bearer {secret}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            response = proxy_http.open(lookup_request, timeout=5)
-        except HTTPError as error:
-            response = error
-        with response:
-            status = response.status
-            if status not in (200, 400, 404):
-                return 503, None
-            identity = json.load(response)
-    except (OSError, ValueError, HTTPException):
-        return 503, None
+    status, identity = request_json(
+        f"{proxy_url}/internal/user/students/resolve",
+        {200, 400, 404},
+        headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"},
+        data=json.dumps({"civil_id_number": civil_id_number}).encode(),
+    )
 
-    if status != 200:
+    if status in (400, 404):
         error_code = {400: "invalid_request", 404: "student_not_found"}[status]
         return (status if identity == {"error": error_code} else 503), None
-
-    student_id = identity.get("student_id") if isinstance(identity, dict) else None
-    if not isinstance(student_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", student_id):
+    if status != 200 or not isinstance(identity, dict):
         return 503, None
-    student_id = int(student_id)
-    if student_id > 2**63 - 1:
+
+    student_id = parse_wire_id(identity.get("student_id"))
+    if student_id is None:
         return 503, None
     return 200, student_id
+
+
+def read_admin_data(path, expected_errors):
+    admin_url = app.config["ADMIN_URL"].rstrip("/")
+    status, payload = request_json(f"{admin_url}{path}", {200, *expected_errors.values()})
+    if isinstance(payload, dict):
+        if status == 200:
+            return payload
+        code = payload.get("error")
+        if isinstance(code, str) and expected_errors.get(code) == status:
+            raise DeliveryValidationError(code, status)
+    raise DeliveryValidationError("admin_unavailable", 503)
+
+
+def validate_delivery(exam_id, civil_id_number, qr):
+    """Validate a delivery and return an attendance record ready to persist."""
+    selected_exam_id = parse_wire_id(exam_id)
+    if selected_exam_id is None:
+        raise DeliveryValidationError("invalid_exam_id", 400)
+    if not isinstance(civil_id_number, str) or not CIVIL_ID_PATTERN.fullmatch(civil_id_number):
+        raise DeliveryValidationError("invalid_civil_id", 400)
+    sheet_id, qr_course_id = parse_cover_qr(qr)
+
+    status, student_id = resolve_student_id(civil_id_number)
+    if status == 404:
+        raise DeliveryValidationError("student_not_found", 404)
+    if status == 400:
+        raise DeliveryValidationError("invalid_civil_id", 400)
+    if status != 200:
+        raise DeliveryValidationError("student_lookup_unavailable", 503)
+
+    exam_path = f"/internal/exams/{selected_exam_id}"
+    enrollment = read_admin_data(f"{exam_path}/enrollments/{student_id}", {"exam_not_found": 404})
+    enrolled = enrollment.get("enrolled")
+    if not isinstance(enrolled, bool):
+        raise DeliveryValidationError("admin_unavailable", 503)
+    if not enrolled:
+        raise DeliveryValidationError("student_not_enrolled", 422)
+
+    sheet = read_admin_data(f"{exam_path}/sheets/{sheet_id}", {
+        "exam_not_found": 404,
+        "sheet_not_found": 404,
+        "sheet_exam_mismatch": 422,
+        "sheet_course_mismatch": 422,
+        "printing_unavailable": 503,
+    })
+    course_id = parse_wire_id(sheet.get("course_id"))
+    if sheet.get("exam_id") != exam_id or sheet.get("sheet_id") != str(sheet_id) or course_id is None:
+        raise DeliveryValidationError("admin_unavailable", 503)
+    if course_id != qr_course_id:
+        raise DeliveryValidationError("sheet_course_mismatch", 422)
+
+    return StudentExamAttendance(
+        exam_id=selected_exam_id, student_id=student_id, sheet_id=sheet_id,
+        civil_id_number=civil_id_number,
+    )
+
+
+def save_attendance(attendance):
+    """Persist a validated delivery and return its status and stored record."""
+    statement = insert(StudentExamAttendance).values(
+        exam_id=attendance.exam_id,
+        student_id=attendance.student_id,
+        sheet_id=attendance.sheet_id,
+        civil_id_number=attendance.civil_id_number,
+    ).on_conflict_do_nothing()
+
+    with Session.begin() as session:
+        result = session.execute(statement)
+        stored = session.get(StudentExamAttendance, (attendance.exam_id, attendance.student_id))
+        if stored is None:
+            raise DeliveryValidationError("sheet_already_assigned", 409)
+        if stored.sheet_id != attendance.sheet_id:
+            raise DeliveryValidationError("student_already_has_sheet", 409)
+        return (201 if result.rowcount == 1 else 200), stored
+
+
+def proxy_access_error():
+    secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
+    if not secret:
+        return jsonify(error="presence_unavailable"), 503
+    authorization = request.headers.get("Authorization", "")
+    if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+        return jsonify(error="forbidden"), 403
+
+
+def load_exam_options():
+    admin_url = app.config["ADMIN_URL"].rstrip("/")
+    status, rows = request_json(f"{admin_url}/internal/exams", {200})
+    if status != 200 or not isinstance(rows, list):
+        raise ValueError("exam_list_unavailable")
+
+    options = []
+    for exam in rows:
+        if not isinstance(exam, dict):
+            raise ValueError("exam_list_unavailable")
+        exam_id = exam.get("exam_id")
+        course_id = exam.get("course_id")
+        course_name = exam.get("course_name")
+        if parse_wire_id(exam_id) is None or parse_wire_id(course_id) is None:
+            raise ValueError("exam_list_unavailable")
+        if not isinstance(course_name, str) or not course_name.strip():
+            raise ValueError("exam_list_unavailable")
+        exam_date = exam.get("exam_date")
+        if not isinstance(exam_date, str):
+            raise ValueError("exam_list_unavailable")
+        starts_at = datetime.fromisoformat(exam_date)
+        if starts_at.utcoffset() is None:
+            raise ValueError("exam_list_unavailable")
+        options.append({
+            "exam_id": exam_id, "course_id": course_id,
+            "label": f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}",
+        })
+    return options
+
+
+@app.get("/")
+def index():
+    if error := proxy_access_error():
+        return error
+
+    portal_prefix = request.script_root.removesuffix("/exam-presence")
+    can_switch_role = request.headers.get("X-Portal-Can-Switch-Role") == "1"
+    try:
+        exams = load_exam_options()
+    except ValueError:
+        return render_template(
+            "presence.html", portal_prefix=portal_prefix, can_switch_role=can_switch_role,
+            error="Não foi possível carregar os exames. Tenta novamente.",
+        ), 503
+    return render_template(
+        "presence.html", portal_prefix=portal_prefix, can_switch_role=can_switch_role, exams=exams,
+    )
+
+
+@app.post("/api/presences")
+def register_presence():
+    if error := proxy_access_error():
+        return error
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.keys() != {"exam_id", "civil_id_number", "qr"}:
+        return jsonify(error="invalid_request"), 400
+
+    try:
+        delivery = validate_delivery(payload["exam_id"], payload["civil_id_number"], payload["qr"])
+        status, attendance = save_attendance(delivery)
+    except DeliveryValidationError as error:
+        return jsonify(error=error.code), error.status
+    except OperationalError:
+        return jsonify(error="attendance_unavailable"), 503
+
+    response = jsonify(
+        exam_id=str(attendance.exam_id),
+        student_id=str(attendance.student_id),
+        sheet_id=str(attendance.sheet_id),
+        registered_at=attendance.registered_at.replace(tzinfo=timezone.utc).isoformat(),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
 
 
 if __name__ == "__main__":

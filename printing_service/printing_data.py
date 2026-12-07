@@ -16,9 +16,11 @@ Base = declarative_base()
 
 class PrintedExam(Base):
     __tablename__ = "printed_exams"
+    __table_args__ = (CheckConstraint("course_id > 0"),)
 
     id = Column(Integer, primary_key=True)
     exam_date = Column(Date, nullable=False)
+    course_id = Column(Integer, nullable=False)
     course = Column(String(255), nullable=False)
     pdf_file = deferred(Column(LargeBinary, nullable=False))
     sheets = relationship(

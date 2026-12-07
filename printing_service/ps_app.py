@@ -85,7 +85,7 @@ def add_qr_code(page, payload):
 
 
 # Generate one cover and four numbered answer pages per resolution sheet.
-def create_exam_pdf(template_path, sheet_ids):
+def create_exam_pdf(template_path, sheet_ids, course_id):
     with pymupdf.open(template_path) as template:
         if template.page_count < PAGES_PER_SHEET:
             raise ValueError(
@@ -96,9 +96,10 @@ def create_exam_pdf(template_path, sheet_ids):
             for sheet_id in sheet_ids:
                 first_page = document.page_count
                 document.insert_pdf(template, from_page=0, to_page=PAGES_PER_SHEET - 1)
-                add_qr_code(document[first_page], str(sheet_id))
+                cover_qr = f"{sheet_id}:{course_id}"
+                add_qr_code(document[first_page], cover_qr)
                 for question_number in range(1, PAGES_PER_SHEET):
-                    add_qr_code(document[first_page + question_number], f"{sheet_id}:{question_number}")
+                    add_qr_code(document[first_page + question_number], f"{cover_qr}:{question_number}")
             return document.tobytes(garbage=4, deflate=True)
         finally:
             document.close()
@@ -165,9 +166,13 @@ def create_print_exam(output_dir, session_factory, template_path=DEFAULT_TEMPLAT
         if parsed_date.isoformat() != exam_date:
             raise Fault(1, "exam_date must use the YYYY-MM-DD format.")
 
-        if not isinstance(course, str) or not course.strip():
-            raise Fault(1, "course is required.")
-        course = course.strip()
+        if not isinstance(course, dict) or course.keys() != {"course_id", "course_name"}:
+            raise Fault(1, "course must include course_id and course_name.")
+        course_id = parse_identifier(course["course_id"], "course_id")
+        course_name = course["course_name"]
+        if not isinstance(course_name, str) or not course_name.strip():
+            raise Fault(1, "course_name is required.")
+        course_name = course_name.strip()
 
         if not isinstance(student_ids, list) or not student_ids:
             raise Fault(1, "student_ids must contain at least one student.")
@@ -189,14 +194,17 @@ def create_print_exam(output_dir, session_factory, template_path=DEFAULT_TEMPLAT
                     exam = PrintedExam(
                         id=exam_id,
                         exam_date=parsed_date,
-                        course=course,
+                        course_id=course_id,
+                        course=course_name,
                         pdf_file=b"",
                     )
                     session.add(exam)
                 else:
-                    changed = exam.exam_date != parsed_date or exam.course != course
+                    if exam.course_id != course_id:
+                        raise Fault(1, "course_id cannot change after printing.")
+                    changed = exam.exam_date != parsed_date or exam.course != course_name
                     exam.exam_date = parsed_date
-                    exam.course = course
+                    exam.course = course_name
 
                 existing_students = {sheet.student_id for sheet in exam.sheets}
                 for student_id in student_ids:
@@ -206,7 +214,7 @@ def create_print_exam(output_dir, session_factory, template_path=DEFAULT_TEMPLAT
                 session.flush()
                 if changed or not exam.pdf_file:
                     exam.pdf_file = create_exam_pdf(
-                        template_path, [sheet.id for sheet in exam.sheets]
+                        template_path, [sheet.id for sheet in exam.sheets], course_id
                     )
 
                 # Publish while holding the write lock, then restore committed
@@ -260,16 +268,19 @@ def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLAT
         sheet_id = parse_identifier(sheet_id, "sheet_id")
         try:
             with session_factory() as session:
-                exam_id = session.scalar(
-                    select(ResolutionSheet.exam_id).where(ResolutionSheet.id == sheet_id)
-                )
+                exam = session.execute(
+                    select(PrintedExam.id, PrintedExam.course_id)
+                    .join(ResolutionSheet, ResolutionSheet.exam_id == PrintedExam.id)
+                    .where(ResolutionSheet.id == sheet_id)
+                ).one_or_none()
         except SQLAlchemyError as error:
             app.logger.exception("Resolution sheet lookup failed.")
             raise Fault(-32500, "The resolution sheet could not be looked up.") from error
 
-        if exam_id is None:
+        if exam is None:
             raise Fault(2, "Resolution sheet not found.")
-        return {"sheet_id": str(sheet_id), "exam_id": str(exam_id)}
+        exam_id, course_id = exam
+        return {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": str(course_id)}
 
     xmlrpc_handler = XMLRPCHandler("printing_xmlrpc", introspection=False)
     xmlrpc_handler.register_function(handle_print_exam, "print_exam")

@@ -30,9 +30,11 @@ app.config.from_mapping(
     ADMIN_SERVICE_URL=os.environ.get("PROXY_ADMIN_SERVICE_URL", "http://127.0.0.1:5002"),
     PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
     CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
+    EXAM_PRESENCE_SERVICE_URL=os.environ.get("PROXY_EXAM_PRESENCE_SERVICE_URL", "http://127.0.0.1:5005"),
     CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
     USER_PROXY_SECRET=os.environ.get("USER_PROXY_SECRET"),
+    ADMIN_PROXY_SECRET=os.environ.get("ADMIN_PROXY_SECRET"),
     SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
     SESSION_COOKIE_NAME="proxy_session",
     SESSION_COOKIE_SAMESITE="Lax",
@@ -106,7 +108,6 @@ PORTAL_ROLES = {
     },
     "Exam invigilator": {
         "label": "Vigilante",
-        "operations": ("Registar a entrega de um caderno",),
     },
     "Student": {
         "label": "Aluno",
@@ -161,6 +162,8 @@ FORWARDED_ROUTES = {
     "view_printed_exam": ("printing", "/exams/{exam_id}/pdf"),
     "save_printed_exam": ("printing", "/exams/{exam_id}/pdf/save"),
     "save_pdf_success": ("printing", "/exams/pdf/saved"),
+    "exam_presence": ("exam-presence", "/"),
+    "register_presence": ("exam-presence", "/api/presences"),
     "correction_home": ("correction", "/"),
     "assign_corrections": ("correction", "/assignments"),
     "assignments_success": ("correction", "/assignments/success"),
@@ -258,6 +261,10 @@ def redirect_to_login(code=302):
     return response
 
 
+def role_home_url(role):
+    return url_for("exam_presence" if role == "Exam invigilator" else "index")
+
+
 @app.get("/")
 def index():
     with Session.begin() as database:
@@ -270,6 +277,10 @@ def index():
         active_menu = available_roles.get(user_session.active_role)
         can_switch_role = len(available_roles) > 1
         choosing_role = can_switch_role and (active_menu is None or request.args.get("choose_role") == "1")
+        if user_session.active_role == "Exam invigilator" and not choosing_role:
+            response = redirect(role_home_url(user_session.active_role))
+            response.headers["Cache-Control"] = "no-store"
+            return response
         response = make_response(render_template(
             "home.html",
             user_id=str(user_session.user_id),
@@ -297,6 +308,7 @@ def login():
     cookie_name = app.config["SESSION_COOKIE_NAME"]
     previous_token = request.cookies.get(cookie_name)
     roles = identity["roles"]
+    active_role = roles[0] if len(roles) == 1 else None
     now = int(time())
     lifetime = app.config["SESSION_TTL_SECONDS"]
     with Session.begin() as database:
@@ -309,11 +321,11 @@ def login():
             token_hash=hash_session_token(token),
             user_id=int(identity["user_id"]),
             roles=roles,
-            active_role=roles[0] if len(roles) == 1 else None,
+            active_role=active_role,
             expires_at=now + lifetime,
         ))
 
-    response = redirect(url_for("index"), code=303)
+    response = redirect(role_home_url(active_role), code=303)
     response.set_cookie(
         cookie_name, token,
         max_age=lifetime,
@@ -340,7 +352,7 @@ def select_role():
         ).values(active_role=requested_role))
         if result.rowcount == 0:
             return redirect_to_login(code=303)
-    return redirect(url_for("index"), code=303)
+    return redirect(role_home_url(requested_role), code=303)
 
 
 @app.post("/logout")
@@ -360,6 +372,37 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 service_http = build_opener(NoRedirects())
+
+
+@app.get("/internal/user/courses")
+def list_user_courses():
+    admin_secret = app.config["ADMIN_PROXY_SECRET"]
+    user_secret = app.config["USER_PROXY_SECRET"]
+    if not admin_secret or not user_secret:
+        return jsonify(error="lookup_unavailable"), 503
+    authorization = request.headers.get("Authorization", "")
+    if not compare_digest(authorization.encode(), f"Bearer {admin_secret}".encode()):
+        return jsonify(error="forbidden"), 403
+
+    user_url = app.config["USER_SERVICE_URL"].rstrip("/")
+    try:
+        lookup = Request(f"{user_url}/internal/courses", headers={
+            "Authorization": f"Bearer {user_secret}", "Accept": "application/json",
+        })
+        with service_http.open(lookup, timeout=5) as response:
+            courses = json.load(response)
+    except HTTPError as error:
+        error.close()
+        return jsonify(error="lookup_unavailable"), 503
+    except (OSError, ValueError, HTTPException):
+        return jsonify(error="lookup_unavailable"), 503
+
+    if not isinstance(courses, list) or any(
+        not isinstance(course, dict) or course.keys() != {"course_id", "course_name"}
+        for course in courses
+    ):
+        return jsonify(error="lookup_unavailable"), 503
+    return jsonify(courses)
 
 
 @app.post("/internal/user/students/resolve")
@@ -472,12 +515,22 @@ def build_service_response(upstream):
     return response
 
 
-def forward_service_request(service, path, *, professor_id=None):
-    service_url = app.config[f"{service.upper()}_SERVICE_URL"].rstrip("/")
-    if request.query_string and professor_id is None:
+def forward_service_request(service, path, *, professor_id=None, can_switch_role=False):
+    service_key = service.upper().replace("-", "_")
+    service_url = app.config[f"{service_key}_SERVICE_URL"].rstrip("/")
+    if request.query_string and professor_id is None and request.endpoint != "register_presence":
         query = quote_from_bytes(request.query_string, safe="!$&'()*+,/:;=?@%")
         path = f"{path}?{query}"
     headers = {"Accept": "text/html", "X-Forwarded-Prefix": f"{request.script_root}/{service}"}
+    if service == "exam-presence":
+        secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
+        if not secret:
+            abort(503)
+        headers["Authorization"] = f"Bearer {secret}"
+        if request.endpoint == "register_presence":
+            headers["Accept"] = "application/json"
+        elif can_switch_role:
+            headers["X-Portal-Can-Switch-Role"] = "1"
     if professor_id is not None:
         secret = app.config["CORRECTION_PROXY_SECRET"]
         if not secret:
@@ -501,6 +554,9 @@ def forward_service_request(service, path, *, professor_id=None):
         elif request.endpoint == "order_printing":
             # Admin can make up to three XML-RPC calls with a 30-second timeout.
             timeout = 100
+        elif request.endpoint == "register_presence":
+            # Allow for identity, enrollment and sheet lookups before the SQLite write.
+            timeout = 25
         body = request.get_data()
         if request.content_type:
             headers["Content-Type"] = request.content_type
@@ -529,14 +585,21 @@ def portal_operation(allowed_roles, **route_values):
     with Session.begin() as database:
         user_session = get_current_session(database)
         if user_session is None:
+            if request.endpoint == "register_presence":
+                response = make_response(jsonify(error="authentication_required"), 401)
+                response.headers["Cache-Control"] = "no-store"
+                return clear_session_cookie(response)
             return redirect_to_login(code=303 if request.method == "POST" else 302)
         if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
             abort(403)
         professor_id = user_session.user_id if request.endpoint in PROFESSOR_TOKEN_SALTS else None
+        can_switch_role = request.endpoint == "exam_presence" and len(user_session.roles) > 1
     destination = FORWARDED_ROUTES.get(request.endpoint)
     if destination is not None:
         service, path = destination
-        return forward_service_request(service, path.format(**route_values), professor_id=professor_id)
+        return forward_service_request(
+            service, path.format(**route_values), professor_id=professor_id, can_switch_role=can_switch_role,
+        )
     abort(501)
 
 
@@ -549,9 +612,19 @@ for endpoint, (path, methods, allowed_roles) in PORTAL_OPERATIONS.items():
 
 @app.errorhandler(HTTPResponseError)
 def http_error(error):
+    if request.endpoint == "register_presence":
+        error_code = {400: "invalid_request", 403: "forbidden"}.get(error.code, "presence_unavailable")
+        response = jsonify(error=error_code)
+        response.headers["Cache-Control"] = "no-store"
+        return response, error.code
     response = error.get_response()
     service, _ = FORWARDED_ROUTES.get(request.endpoint, ("admin", None))
-    service_label = {"admin": "administração", "printing": "impressão", "correction": "correção"}[service]
+    service_label = {
+        "admin": "administração",
+        "printing": "impressão",
+        "correction": "correção",
+        "exam-presence": "presenças",
+    }[service]
     messages = {
         400: "O pedido não é válido.",
         403: "A tua sessão não tem permissão para esta operação.",

@@ -29,6 +29,35 @@ if path.exists(DATABASE_FILE):
 
 engine = create_engine(os.environ.get("USER_DATABASE_URL", 'sqlite:///%s'%(DATABASE_FILE)), echo=False)
 
+# EduQA national upper-secondary exams for 2026/2027, one entry per subject.
+# https://eduqa.pt/wp-content/uploads/2026/11/EDUQA_AvExterna_CartaSolicitacao2027.pdf#page=3
+NATIONAL_EXAM_COURSES = (
+    "Alemão",
+    "Biologia e Geologia",
+    "Desenho A",
+    "Economia A",
+    "Espanhol",
+    "Filosofia",
+    "Física e Química A",
+    "Francês",
+    "Geografia A",
+    "Geometria Descritiva A",
+    "História A",
+    "História B",
+    "História da Cultura e das Artes",
+    "Inglês",
+    "Italiano",
+    "Latim A",
+    "Literatura Portuguesa",
+    "Mandarim",
+    "Matemática A",
+    "Matemática Aplicada às Ciências Sociais",
+    "Matemática B",
+    "Português",
+    "Português Língua Não Materna",
+    "Português Língua Segunda",
+)
+
 # Force foreign key constraints verification in SQLite
 @event.listens_for(engine, "connect")
 def enable_foreign_keys(connection, _):
@@ -39,6 +68,10 @@ def initialize_database(database_engine):
         # Serialize the schema check and upgrade across SQLite processes.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(connection)
+        connection.execute(
+            insert(Course).on_conflict_do_nothing(index_elements=[Course.name]),
+            [{"name": name} for name in NATIONAL_EXAM_COURSES],
+        )
         schema = inspect(connection)
         columns = schema.get_columns("users")
         if any(column["name"] == "course" for column in columns):
@@ -427,14 +460,29 @@ def authenticate():
         return jsonify(user_id=str(user.id), roles=sorted(role.name for role in user.roles))
 
 
-@app.post("/internal/students/resolve")
-def resolve_student():
+def proxy_access_error():
     secret = app.config["USER_PROXY_SECRET"]
     if not secret:
         return jsonify(error="lookup_unavailable"), 503
     authorization = request.headers.get("Authorization", "")
     if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
         return jsonify(error="forbidden"), 403
+
+
+@app.get("/internal/courses")
+def list_internal_courses():
+    if error := proxy_access_error():
+        return error
+
+    with Session() as session:
+        courses = session.execute(select(Course.id, Course.name).order_by(Course.name, Course.id)).all()
+    return jsonify([{"course_id": str(course_id), "course_name": name} for course_id, name in courses])
+
+
+@app.post("/internal/students/resolve")
+def resolve_student():
+    if error := proxy_access_error():
+        return error
 
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or payload.keys() != {"civil_id_number"}:

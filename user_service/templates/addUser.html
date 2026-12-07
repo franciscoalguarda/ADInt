@@ -6,6 +6,35 @@
     {% for component in ('dropdown', 'label', 'icon', 'transition') %}
         <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/components/{{ component }}.min.css">
     {% endfor %}
+    <style>
+        #courses-field > .ui.selection.dropdown {
+            --search-start-padding: .55em;
+            --search-end-padding: 2.1em;
+            box-sizing: border-box;
+            min-width: 0;
+            padding-inline: var(--search-start-padding) var(--search-end-padding);
+            border-radius: .35rem !important;
+        }
+
+        #courses-field > .ui.selection.dropdown > .menu {
+            position: static;
+            width: auto;
+            min-width: 0;
+            max-height: min(12rem, 36vh);
+            margin: .35rem calc(-1 * var(--search-end-padding)) 0 calc(-1 * var(--search-start-padding));
+            border: 0;
+            border-top: 1px solid #dce4ee;
+            box-shadow: none;
+        }
+
+        #add-user-submit {
+            justify-self: center;
+        }
+
+        #courses-field:not([hidden]) + #add-user-submit {
+            margin-block-start: .75rem;
+        }
+    </style>
 {% endblock %}
 
 {% block content %}
@@ -59,7 +88,7 @@
             <p id="courses-help">Indica pelo menos uma disciplina. Separa os nomes com <code>|</code>.</p>
         </div>
 
-        <button type="submit">Adicionar utilizador</button>
+        <button type="submit" id="add-user-submit">Adicionar utilizador</button>
     </form>
 
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
@@ -84,6 +113,7 @@
             courses = picker;
             $(courses).dropdown({
                 placeholder: 'Pesquisa ou escreve uma disciplina',
+                direction: 'downward',
                 fullTextSearch: 'exact',
                 ignoreDiacritics: true,
                 preserveHTML: false,
@@ -98,7 +128,6 @@
                     searchTerm = term;
                 },
                 onAdd(value, text, item) {
-                    // Fomantic escapes the text of new options before storing their values.
                     if (item?.hasClass('addition')) newCourseNames.set(value, searchTerm);
                 },
                 onChange: updateCourseValidity,
@@ -114,10 +143,9 @@
             courseDropdown = $(courses.parentElement);
             courseSearch = courses.parentElement.querySelector('input.search');
             courseSearch.id = 'course-search';
-            courseSearch.setAttribute('aria-describedby', 'courses-help');
             courseSearch.setAttribute('aria-required', 'true');
             coursesField.querySelector('label').htmlFor = courseSearch.id;
-            coursesHelp.textContent = 'Seleciona uma disciplina do catálogo ou escreve um nome e escolhe «Adicionar».';
+            coursesHelp.remove();
         }
 
         function updateField(field, input, visible) {

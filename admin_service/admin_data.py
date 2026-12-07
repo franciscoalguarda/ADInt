@@ -1,13 +1,15 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
 class Exam(Base):
     __tablename__ = "exams"
+    __table_args__ = (CheckConstraint("course_id > 0"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     date = Column(DateTime, nullable=False)
+    course_id = Column(Integer, nullable=False)
     course = Column(String(200), nullable=False)
     enrollment_deadline = Column(DateTime, nullable=False)
 

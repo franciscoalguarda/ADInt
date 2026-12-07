@@ -1,10 +1,14 @@
 import csv
 import io
+import json
 import os
 import re
 from datetime import datetime
+from http.client import HTTPException as HTTPClientError
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from xml.parsers.expat import ExpatError
 from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
 from zoneinfo import ZoneInfo
@@ -24,6 +28,7 @@ else:
 
 MAX_IDENTIFIER = 2**63 - 1
 EXAM_TIME_ZONE = ZoneInfo("Europe/Lisbon")
+IDENTIFIER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 
 
 class TimeoutTransport(Transport):
@@ -58,11 +63,52 @@ def printing_connection(timeout):
     return ServerProxy(rpc_url, transport=transport_type(timeout))
 
 
+def parse_wire_id(value):
+    if isinstance(value, str) and IDENTIFIER_PATTERN.fullmatch(value):
+        identifier = int(value)
+        if identifier <= MAX_IDENTIFIER:
+            return identifier
+    return None
+
+
+def load_course_catalog():
+    secret = current_app.config["ADMIN_PROXY_SECRET"]
+    if not secret:
+        raise ValueError("course_catalog_unavailable")
+    proxy_url = current_app.config["PROXY_URL"].rstrip("/")
+    request_to_proxy = Request(f"{proxy_url}/internal/user/courses", headers={"Accept": "application/json"})
+    request_to_proxy.add_unredirected_header("Authorization", f"Bearer {secret}")
+    try:
+        with urlopen(request_to_proxy, timeout=5) as response:
+            if response.geturl() != request_to_proxy.full_url:
+                raise ValueError("course_catalog_unavailable")
+            rows = json.load(response)
+    except HTTPError as error:
+        error.close()
+        raise ValueError("course_catalog_unavailable") from error
+    except (OSError, ValueError, HTTPClientError) as error:
+        raise ValueError("course_catalog_unavailable") from error
+
+    if not isinstance(rows, list):
+        raise ValueError("course_catalog_unavailable")
+    courses = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("course_catalog_unavailable")
+        course_id = parse_wire_id(row.get("course_id"))
+        name = row.get("course_name")
+        if course_id is None or course_id in courses or not isinstance(name, str) or not name.strip():
+            raise ValueError("course_catalog_unavailable")
+        courses[course_id] = name
+    return courses
+
+
 # Convert an error code into a message and fill in any additional details.
 def get_error_message(reason, **details):
     messages = {
         "missing_course": "A disciplina é obrigatória.",
-        "long_course": "O nome da disciplina pode ter até 200 caracteres.",
+        "invalid_course": "Seleciona uma disciplina do catálogo.",
+        "course_catalog_unavailable": "O catálogo de disciplinas está indisponível. Tenta novamente.",
         "invalid_exam_date": "Indica uma data e hora válidas para o exame.",
         "past_exam_date": "Escolhe uma data e hora futuras para o exame.",
         "invalid_enrollment_deadline": "Indica uma data e hora válidas para o fecho das inscrições.",
@@ -142,6 +188,8 @@ def create_app(database_url=None, printing_rpc_url=None):
     )
     app.config["PRINTING_RPC_TIMEOUT"] = 30
     app.config["PRINTING_LOOKUP_TIMEOUT"] = 5
+    app.config["PROXY_URL"] = os.environ.get("ADMIN_PROXY_URL", "http://127.0.0.1:5000")
+    app.config["ADMIN_PROXY_SECRET"] = os.environ.get("ADMIN_PROXY_SECRET")
 
     # Create the service's own database and expose a session factory to each request.
     engine = create_engine(
@@ -184,15 +232,19 @@ def create_app(database_url=None, printing_rpc_url=None):
     # Display the scheduling form and validate and save submitted exams.
     @app.route("/exams/schedule", methods=["GET", "POST"])
     def schedule_exam():
+        try:
+            courses = load_course_catalog()
+        except ValueError as error:
+            return render_template("scheduleExam.html", courses={}, error=get_error_message(str(error))), 503
         error_message = None
         if request.method == "POST":
-            course = request.form.get("course", "").strip()
+            course_id = parse_wire_id(request.form.get("course_id"))
             exam_date_value = request.form.get("date", "").strip()
             try:
-                if not course:
+                if not request.form.get("course_id"):
                     raise ValueError("missing_course")
-                if len(course) > 200:
-                    raise ValueError("long_course")
+                if course_id not in courses:
+                    raise ValueError("invalid_course")
                 starts_at = parse_exam_datetime(exam_date_value, "invalid_exam_date")
                 if starts_at <= exam_now():
                     raise ValueError("past_exam_date")
@@ -204,24 +256,25 @@ def create_app(database_url=None, printing_rpc_url=None):
 
                 session_factory = current_app.extensions["admin_session_factory"]
                 with session_factory.begin() as session:
-                    session.add(Exam(date=starts_at, course=course, enrollment_deadline=deadline))
+                    session.add(Exam(date=starts_at, course_id=course_id, course=courses[course_id],
+                                     enrollment_deadline=deadline))
             except ValueError as error:
                 error_message = get_error_message(str(error))
             else:
                 return redirect(url_for("exams_success"))
 
-        return render_template("scheduleExam.html", error=error_message)
+        return render_template("scheduleExam.html", courses=courses, error=error_message)
 
     # Display the list of exams in chronological order.
     @app.route("/exams")
     def list_exams():
         return render_exams()
 
-    def load_exams(date_order=Exam.date):
+    def load_exams():
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
             return session.scalars(
-                select(Exam).order_by(date_order, Exam.id)
+                select(Exam).order_by(Exam.date, Exam.id)
             ).all()
 
     @app.get("/internal/exams")
@@ -229,10 +282,11 @@ def create_app(database_url=None, printing_rpc_url=None):
         return jsonify([
             {
                 "exam_id": str(exam.id),
-                "exam_date": exam.date.date().isoformat(),
+                "exam_date": exam.date.replace(tzinfo=EXAM_TIME_ZONE).isoformat(),
+                "course_id": str(exam.course_id),
                 "course_name": exam.course,
             }
-            for exam in load_exams(func.date(Exam.date))
+            for exam in load_exams()
         ])
 
     @app.get("/internal/exams/<int(signed=True):exam_id>/enrollments/<int(signed=True):student_id>")
@@ -264,8 +318,10 @@ def create_app(database_url=None, printing_rpc_url=None):
 
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
-            if session.get(Exam, exam_id) is None:
+            exam = session.get(Exam, exam_id)
+            if exam is None:
                 return jsonify(error="exam_not_found"), 404
+            course_id = exam.course_id
 
         sheet_identifier = str(sheet_id)
         try:
@@ -280,16 +336,15 @@ def create_app(database_url=None, printing_rpc_url=None):
 
         if not isinstance(sheet, dict) or sheet.get("sheet_id") != sheet_identifier:
             return jsonify(error="printing_unavailable"), 503
-        printed_exam_id = sheet.get("exam_id")
-        if (
-            not isinstance(printed_exam_id, str)
-            or not re.fullmatch(r"[1-9][0-9]{0,18}", printed_exam_id)
-            or int(printed_exam_id) > MAX_IDENTIFIER
-        ):
+        printed_exam_id = parse_wire_id(sheet.get("exam_id"))
+        printed_course_id = parse_wire_id(sheet.get("course_id"))
+        if printed_exam_id is None or printed_course_id is None:
             return jsonify(error="printing_unavailable"), 503
-        if printed_exam_id != str(exam_id):
+        if printed_exam_id != exam_id:
             return jsonify(error="sheet_exam_mismatch"), 422
-        return jsonify(exam_id=printed_exam_id, sheet_id=sheet_identifier)
+        if printed_course_id != course_id:
+            return jsonify(error="sheet_course_mismatch"), 422
+        return jsonify(exam_id=str(exam_id), sheet_id=sheet_identifier, course_id=str(course_id))
 
     # Load exams in chronological order and render any error or success message.
     def render_exams(error=None, success=None):
@@ -468,7 +523,8 @@ def create_app(database_url=None, printing_rpc_url=None):
         for _ in range(3):
             with session_factory() as session:
                 exam = get_exam_or_404(session, exam_id)
-                exam_data = (exam.id, exam.date.date().isoformat(), exam.course)
+                printing_course = {"course_id": str(exam.course_id), "course_name": exam.course}
+                exam_date = exam.date.date().isoformat()
                 student_ids = session.scalars(select(Enrollment.student_id).where(
                     Enrollment.exam_id == exam_id
                 ).order_by(Enrollment.student_id)).all()
@@ -478,7 +534,7 @@ def create_app(database_url=None, printing_rpc_url=None):
                 with printing_connection(current_app.config["PRINTING_RPC_TIMEOUT"]) as printing:
                     # Decimal strings preserve 64-bit IDs beyond XML-RPC's int32 limit.
                     result = printing.print_exam(
-                        str(exam_data[0]), exam_data[1], exam_data[2],
+                        str(exam_id), exam_date, printing_course,
                         [str(student_id) for student_id in student_ids],
                     )
             except (Fault, ResponseError, ExpatError, ValueError, TypeError) as error:

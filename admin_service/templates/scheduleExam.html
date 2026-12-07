@@ -4,9 +4,13 @@
 {% block content %}
   <h2>Agendar exame</h2>
   <form method="post">
-    <label for="course">Disciplina
-      <input id="course" name="course" maxlength="200" required
-             value="{{ request.form.get('course', '') }}">
+    <label for="course_id">Disciplina
+      <select id="course_id" name="course_id" required>
+        <option value="">Seleciona uma disciplina</option>
+        {% for course_id, course_name in courses.items() %}
+        <option value="{{ course_id }}"{% if request.form.get('course_id') == course_id|string %} selected{% endif %}>{{ course_name }}</option>
+        {% endfor %}
+      </select>
     </label>
     <label for="date">Data e hora do exame
       <input id="date" name="date" type="datetime-local" required aria-describedby="schedule-time-help"

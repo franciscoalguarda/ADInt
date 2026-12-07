@@ -80,7 +80,7 @@ de dados dos serviços.
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão. |
 
 Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
-`Exam` guarda `id`, `date`, `course` e `enrollment_deadline`. O campo `date`
+`Exam` guarda `id`, `date`, `course_id`, `course` e `enrollment_deadline`. O campo `date`
 contém a data e a hora de início.
 `Enrollment` guarda `exam_id` e `student_id`.
 Inscrever alunos apenas guarda as inscrições. A ação **Pedir impressão** gera
@@ -96,12 +96,13 @@ ou `student_identifier`.
 
 Recebe `print_exam(exam_id, exam_date, course, student_ids)` por XML-RPC e
 transporta os identificadores como texto decimal para suportar inteiros de
-64 bits, mantendo-os como inteiros na base de dados. O serviço
-gera um único PDF com exatamente quatro páginas por aluno. Cada folha tem um
-identificador único em QR code, igual nas suas quatro páginas. A página web
+64 bits, mantendo-os como inteiros na base de dados. O argumento `course`
+contém `course_id` e `course_name`. O serviço gera um único PDF com cinco páginas
+por aluno. A capa usa `sheet_id:course_id` e as quatro questões usam
+`sheet_id:course_id:question_number`. A página web
 lista os exames impressos e disponibiliza os PDFs.
 Pedidos repetidos preservam as folhas e os QR codes existentes. Num novo pedido
-de impressão, novos alunos acrescentam quatro páginas cada um ao PDF; pedidos antigos não
+de impressão, novos alunos acrescentam cinco páginas cada um ao PDF; pedidos antigos não
 removem alunos já incluídos. O endpoint XML-RPC permite gerar e voltar a imprimir
 as folhas mesmo depois da data do exame.
 

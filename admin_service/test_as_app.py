@@ -19,6 +19,10 @@ with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
     from as_app import TimeoutSafeTransport, TimeoutTransport, create_app
 
 
+TEST_COURSES = {7: "Algorithms", 8: "Matemática A", 9: "Português", 10: "Databases"}
+TEST_PRINTING_COURSE = {"course_id": "7", "course_name": "Algorithms"}
+
+
 class AdminServiceTests(unittest.TestCase):
     """Exercise Admin Service routes against an isolated temporary SQLite database."""
 
@@ -35,12 +39,13 @@ class AdminServiceTests(unittest.TestCase):
         rpc_patch = patch("as_app.ServerProxy", return_value=self.default_proxy)
         rpc_patch.start()
         self.addCleanup(rpc_patch.stop)
+        self.catalog = self.enterContext(patch("as_app.load_course_catalog", return_value=TEST_COURSES))
         self.client = self.app.test_client()
         self.exam_date = date.today() + timedelta(days=7)
         self.exam_start = datetime.combine(self.exam_date, time(10))
         self.enrollment_deadline = datetime.combine(self.exam_date, time(9))
         self.exam_form = {
-            "course": "Algorithms", "date": self.exam_start.isoformat(timespec="minutes"),
+            "course_id": "7", "date": self.exam_start.isoformat(timespec="minutes"),
             "enrollment_deadline": self.enrollment_deadline.isoformat(timespec="minutes"),
         }
 
@@ -82,35 +87,50 @@ class AdminServiceTests(unittest.TestCase):
             exam = session.get(Exam, 1)
             self.assertEqual(exam.date, self.exam_start)
             self.assertEqual(exam.enrollment_deadline, self.enrollment_deadline)
+            self.assertEqual(exam.course_id, 7)
+            self.assertEqual(exam.course, "Algorithms")
 
     def test_internal_exam_list_returns_only_exam_metadata_in_chronological_order(self):
         response = self.client.get("/internal/exams")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), [])
 
-        exam_id = self.schedule_exam()
-        earlier_date = self.exam_date - timedelta(days=14)
-        earlier_exam = datetime.combine(earlier_date, time(10))
+        with patch("as_app.exam_now", return_value=datetime(2030, 1, 1)):
+            self.exam_form = {
+                "course_id": "8", "date": "2030-07-15T15:00",
+                "enrollment_deadline": "2030-07-15T14:00",
+            }
+            exam_id = self.schedule_exam()
+        morning_exam = datetime(2030, 7, 15, 9)
+        winter_exam = datetime(2030, 1, 15, 10)
         large_id = 2**63 - 1
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add_all([
                 Exam(
-                    id=2, course="Português", date=self.exam_start - timedelta(hours=2),
-                    enrollment_deadline=self.enrollment_deadline - timedelta(hours=2),
+                    id=3, course_id=9, course="Português", date=morning_exam,
+                    enrollment_deadline=morning_exam - timedelta(hours=1),
                 ),
                 Exam(
-                    id=large_id, course="Matemática A", date=earlier_exam,
-                    enrollment_deadline=earlier_exam - timedelta(hours=1),
+                    id=2, course_id=8, course="Matemática A", date=morning_exam,
+                    enrollment_deadline=morning_exam - timedelta(hours=1),
+                ),
+                Exam(
+                    id=large_id, course_id=8, course="Matemática A", date=winter_exam,
+                    enrollment_deadline=winter_exam - timedelta(hours=1),
                 ),
             ])
 
         response = self.client.get("/internal/exams")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), [
-            {"exam_id": str(large_id), "exam_date": earlier_date.isoformat(), "course_name": "Matemática A"},
-            {"exam_id": str(exam_id), "exam_date": self.exam_date.isoformat(), "course_name": "Algorithms"},
-            {"exam_id": "2", "exam_date": self.exam_date.isoformat(), "course_name": "Português"},
+            {"exam_id": str(identifier), "exam_date": exam_date, "course_id": course_id, "course_name": course}
+            for identifier, exam_date, course_id, course in (
+                (large_id, "2030-01-15T10:00:00+00:00", "8", "Matemática A"),
+                (2, "2030-07-15T09:00:00+01:00", "8", "Matemática A"),
+                (3, "2030-07-15T09:00:00+01:00", "9", "Português"),
+                (exam_id, "2030-07-15T15:00:00+01:00", "8", "Matemática A"),
+            )
         ])
 
     def test_internal_enrollment_checks_the_requested_exam_and_student(self):
@@ -122,7 +142,7 @@ class AdminServiceTests(unittest.TestCase):
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add(Exam(
-                id=2, date=self.exam_start, course="Português", enrollment_deadline=self.enrollment_deadline,
+                id=2, date=self.exam_start, course_id=9, course="Português", enrollment_deadline=self.enrollment_deadline,
             ))
 
         for requested_exam, requested_student, expected in (
@@ -155,17 +175,22 @@ class AdminServiceTests(unittest.TestCase):
         exam_id = self.schedule_exam()
         sheet_id = 2**63 - 1
         rpc = self.default_proxy.__enter__.return_value
-        rpc.get_sheet_exam.return_value = {"sheet_id": str(sheet_id), "exam_id": str(exam_id)}
+        rpc.get_sheet_exam.return_value = {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"}
         route = f"/internal/exams/{exam_id}/sheets/{sheet_id}"
         response = self.client.get(route)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {"sheet_id": str(sheet_id), "exam_id": str(exam_id)})
+        self.assertEqual(response.get_json(), {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"})
         rpc.get_sheet_exam.assert_called_once_with(str(sheet_id))
 
         rpc.get_sheet_exam.return_value["exam_id"] = "2"
         mismatch = self.client.get(route)
         self.assertEqual(mismatch.status_code, 422)
         self.assertEqual(mismatch.get_json(), {"error": "sheet_exam_mismatch"})
+
+        rpc.get_sheet_exam.return_value.update(exam_id=str(exam_id), course_id="8")
+        mismatch = self.client.get(route)
+        self.assertEqual(mismatch.status_code, 422)
+        self.assertEqual(mismatch.get_json(), {"error": "sheet_course_mismatch"})
 
     def test_internal_sheet_validation_rejects_bad_ids_before_calling_printing(self):
         exam_id = self.schedule_exam()
@@ -212,7 +237,7 @@ class AdminServiceTests(unittest.TestCase):
     def test_rejects_invalid_exam_date(self):
         response = self.client.post(
             "/exams/schedule",
-            data={"course": "Algorithms", "date": "not-a-date"},
+            data={"course_id": "7", "date": "not-a-date"},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -257,7 +282,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Location", response.headers)
         self.assertIn(b"Escolhe uma data e hora futuras para o exame.", response.data)
-        self.assertIn(b'value="Algorithms"', response.data)
+        self.assertIn(b'<option value="7" selected>Algorithms</option>', response.data)
         self.assertIn(f'value="{past_date}"'.encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Exam.id)))
@@ -502,7 +527,7 @@ class AdminServiceTests(unittest.TestCase):
             session.add(Enrollment(exam_id=first_exam_id, student_id=10))
         response = self.client.post(
             "/exams/schedule",
-            data={**self.exam_form, "course": "Databases"},
+            data={**self.exam_form, "course_id": "10"},
         )
         self.assertEqual(response.status_code, 302)
 
@@ -552,7 +577,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertIn("Pedido de impressão enviado com sucesso.".encode(), refreshed.data)
         server_proxy.assert_called_once_with("http://printing.test:5003", transport=ANY)
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20"]
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20"]
         )
 
     '''
@@ -565,7 +590,7 @@ class AdminServiceTests(unittest.TestCase):
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add(Exam(
-                id=exam_id, date=self.exam_start, course="Algorithms", enrollment_deadline=self.enrollment_deadline,
+                id=exam_id, date=self.exam_start, course_id=7, course="Algorithms", enrollment_deadline=self.enrollment_deadline,
             ))
             session.flush()
             session.add_all(
@@ -587,7 +612,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Pedido de impressão enviado com sucesso.".encode(), response.data)
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms",
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE,
             [str(student_id) for student_id in student_ids],
         )
 
@@ -755,24 +780,31 @@ class AdminServiceTests(unittest.TestCase):
                 self.assertNotIn(b'class="message success"', response.data)
 
     '''
-        Verify that missing or oversized course names preserve the form and
+        Verify that missing or unknown course IDs preserve the form and
         display specific errors without saving an exam.
     '''
     def test_schedule_errors_preserve_the_form_without_a_session(self):
-        for course, message in (("", "A disciplina é obrigatória.".encode()), ("A" * 201, "O nome da disciplina pode ter até 200 caracteres.".encode())):
-            with self.subTest(course=course):
+        for course_id, message in (("", "A disciplina é obrigatória."), ("999", "Seleciona uma disciplina do catálogo.")):
+            with self.subTest(course_id=course_id):
                 response = self.client.post("/exams/schedule", data={
-                    **self.exam_form, "course": course,
+                    **self.exam_form, "course_id": course_id,
                 })
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
-                self.assertIn(message, response.data)
-                self.assertIn(f'value="{course}"'.encode(), response.data)
+                self.assertIn(message.encode(), response.data)
+                self.assertIn(b'<option value="7">Algorithms</option>', response.data)
                 self.assertIn(f'value="{self.exam_form["date"]}"'.encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Exam.id)))
         self.assertNotIn(b'class="message error"', self.client.get("/exams/schedule").data)
+
+    def test_schedule_reports_an_unavailable_course_catalog(self):
+        self.catalog.side_effect = ValueError("course_catalog_unavailable")
+        response = self.client.post("/exams/schedule", data=self.exam_form)
+        self.assertEqual(response.status_code, 503)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Exam.id)))
 
     '''
         Verify that invalid uploads, encoding, headers, and student values
@@ -996,7 +1028,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/exams/printing/success")
         self.default_proxy.__enter__.return_value.print_exam.assert_called_once_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10"]
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10"]
         )
         self.assertIn("Inscrições encerradas".encode(), listing.data)
         self.assertIn(f'action="/exams/{exam_id}/order-printing"'.encode(), listing.data)
@@ -1021,7 +1053,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(enrollment_response.status_code, 302)
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10"]
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10"]
         )
 
     '''
@@ -1078,7 +1110,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.headers["Location"], "/enrollments/success?count=2")
         self.assertEqual(proxy.__enter__.return_value.print_exam.call_count, 2)
         proxy.__enter__.return_value.print_exam.assert_called_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20", "30", "40"]
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40"]
         )
 
     '''
@@ -1116,17 +1148,17 @@ class AdminServiceTests(unittest.TestCase):
             with patch("as_app.ServerProxy", return_value=proxy):
                 response = restarted.test_client().post(f"/exams/{exam_id}/order-printing")
             self.assertEqual(response.status_code, 302)
-            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20", "30", "40"])
+            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40"])
             with patch("as_app.ServerProxy", return_value=proxy) as server_proxy:
                 response = restarted.test_client().post(f"/exams/{exam_id}/enroll", data={
                     "file": (io.BytesIO(b"student_id\n50\n"), "students.csv"),
                 })
                 server_proxy.assert_not_called()
             self.assertEqual(response.status_code, 302)
-            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20", "30", "40"])
+            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40"])
             with patch("as_app.ServerProxy", return_value=proxy):
                 self.assertEqual(restarted.test_client().post(f"/exams/{exam_id}/order-printing").status_code, 302)
-            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20", "30", "40", "50"])
+            remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40", "50"])
         finally:
             restarted.extensions["admin_engine"].dispose()
 
@@ -1200,7 +1232,7 @@ class AdminServiceTests(unittest.TestCase):
             self.assertEqual(session.scalars(select(Enrollment.student_id).order_by(Enrollment.student_id)).all(), [10, 20])
         self.assertEqual(proxy.__enter__.return_value.print_exam.call_count, 2)
         proxy.__enter__.return_value.print_exam.assert_called_with(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10", "20"]
+            str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20"]
         )
 
     '''

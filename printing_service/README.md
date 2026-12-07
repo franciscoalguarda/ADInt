@@ -22,7 +22,7 @@ também é aceite por compatibilidade com o endereço predefinido no Admin.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` ou `/exams` | GET | Listagem de exames, número de folhas e páginas e ligação ao PDF atual. |
-| `/RPC2` ou `/` | POST XML-RPC | Receber pedidos `print_exam`. |
+| `/RPC2` ou `/` | POST XML-RPC | Receber `print_exam` e consultar o exame e a disciplina de um caderno com `get_sheet_exam`. |
 | `/exams/<exam_id>/pdf` | GET | Consultar o PDF guardado na base de dados. |
 | `/exams/<exam_id>/pdf/save` | POST | Guardar o PDF atual na pasta de output do serviço. |
 | `/exams/pdf/saved` | GET | Confirmar a gravação e apresentar a listagem. |
@@ -38,7 +38,8 @@ Guardar esta cópia não gera novas folhas nem altera os QR codes.
 Sem PDFs, apresenta as instruções para pedir a primeira impressão no Admin.
 
 `print_exam(exam_id, exam_date, course, student_ids)` recebe o identificador do
-exame, a data no formato `YYYY-MM-DD`, a unidade curricular e a lista de alunos.
+exame, a data no formato `YYYY-MM-DD`, a disciplina como estrutura com
+`course_id` e `course_name` e a lista de alunos.
 Os IDs aceitam inteiros ou textos decimais positivos até `9223372036854775807`.
 O Admin envia texto decimal para evitar o limite de 32 bits dos inteiros XML-RPC.
 IDs inválidos, repetidos ou fora do intervalo são rejeitados.
@@ -51,9 +52,10 @@ Os PDFs guardados continuam disponíveis para consulta.
 ## PDFs e QR codes
 
 O modelo é `printing_service/Exam-template.pdf`. Para cada aluno, o PDF inclui
-a página de instruções e as quatro páginas de resposta. A capa usa o `sheet_id`
-como conteúdo do QR, por exemplo `42`. As respostas usam `sheet_id:question_number`,
-de `42:1` a `42:4`. Os quatro cantos de cada página recebem o mesmo QR.
+a página de instruções e as quatro páginas de resposta. A capa usa
+`sheet_id:course_id`, por exemplo `42:7`. As respostas usam
+`sheet_id:course_id:question_number`, de `42:7:1` a `42:7:4`. Os quatro cantos
+de cada página recebem o mesmo QR.
 O Correction descarta a capa ao preparar as respostas para os professores.
 
 Cada par exame/aluno mantém a mesma folha e o mesmo identificador em pedidos

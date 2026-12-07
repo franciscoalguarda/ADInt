@@ -17,6 +17,9 @@ else:
     from printing_data import PrintedExam
 
 
+TEST_COURSE = {"course_id": "7", "course_name": "Algorithms"}
+
+
 class AdminPrintingIntegrationTests(unittest.TestCase):
     """Exercise both services through the real XML-RPC encoder and Flask endpoint."""
 
@@ -68,9 +71,10 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         rpc_patch = patch.object(as_app, "ServerProxy", return_value=self.proxy)
         rpc_patch.start()
         self.addCleanup(rpc_patch.stop)
+        self.enterContext(patch.object(as_app, "load_course_catalog", return_value={7: "Algorithms"}))
         self.exam_date = date.today() + timedelta(days=7)
         self.assertEqual(self.client.post("/exams/schedule", data={
-            "course": "Algorithms", "date": f"{self.exam_date.isoformat()}T10:00",
+            "course_id": "7", "date": f"{self.exam_date.isoformat()}T10:00",
             "enrollment_deadline": f"{self.exam_date.isoformat()}T09:00",
         }).status_code, 302)
 
@@ -157,7 +161,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
     '''
     def test_pdf_created_outside_admin_requires_a_new_order_after_admin_restart(self):
         self.assertEqual(self.enroll([10, 20]).status_code, 302)
-        self.proxy.print_exam("1", self.exam_date.isoformat(), "Algorithms", ["10", "20"])
+        self.proxy.print_exam("1", self.exam_date.isoformat(), TEST_COURSE, ["10", "20"])
         original_pdf, original_ids = self.snapshot()
         restarted = self.admin_module.create_app(database_url=self.admin_app.config["DATABASE_URL"])
         restarted.testing = True
@@ -193,7 +197,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
                 response = self.client.post("/exams/1/order-printing")
                 self.assertEqual(len(self.proxy.calls), calls + 1)
                 self.assertEqual(self.snapshot(), original)
-                self.proxy.print_exam("1", self.exam_date.isoformat(), "Algorithms", ["10", "20"])
+                self.proxy.print_exam("1", self.exam_date.isoformat(), TEST_COURSE, ["10", "20"])
         self.assertEqual(response.status_code, 302)
         self.assertEqual(enrollment_response.status_code, 409)
         self.assertIn("O prazo de inscrição deste exame terminou.".encode(), enrollment_response.data)

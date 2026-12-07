@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Registar presença — Portal de exames</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/fomantic-ui@2.9.4/dist/semantic.min.css">
+</head>
+<body>
+    <main class="ui text container" style="padding-block: 1.5rem;">
+        <h1 class="ui header">Registar presença</h1>
+        <section class="ui segment" aria-label="Dados da presença">
+            {% if error %}
+            <p class="ui negative message" role="alert">{{ error }}</p>
+            {% elif exams %}
+            <form id="presence-form" class="ui form" method="post" action="{{ url_for('register_presence') }}">
+                <fieldset id="presence-fields" style="border: 0; margin: 0; padding: 0; min-inline-size: 0;">
+                    <div class="field">
+                        <label for="exam_id">Prova</label>
+                        <select id="exam_id" name="exam_id" required>
+                            <option value="">Seleciona uma prova</option>
+                            {% for exam in exams %}
+                            <option value="{{ exam.exam_id }}" data-course-id="{{ exam.course_id }}">{{ exam.label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="civil_id_number">Número de Cartão de Cidadão</label>
+                        <input id="civil_id_number" name="civil_id_number" type="text" inputmode="numeric"
+                               pattern="[0-9]{8}" maxlength="8" autocomplete="off" required>
+                    </div>
+                    <div class="field">
+                        <label for="qr_image">Fotografar o QR da capa</label>
+                        <input id="qr_image" type="file" accept="image/*" capture="environment"
+                               aria-describedby="qr-feedback" disabled>
+                        <input id="qr" name="qr" type="hidden">
+                        <div id="qr-feedback" role="status" aria-atomic="true"></div>
+                    </div>
+                    <button id="submit-presence" class="ui primary button" type="submit" disabled>Registar presença</button>
+                </fieldset>
+                <div id="presence-feedback" role="status" aria-atomic="true"></div>
+            </form>
+            {% else %}
+            <p>Ainda não há exames agendados.</p>
+            {% endif %}
+        </section>
+        <nav aria-label="Sessão" style="display: flex; flex-wrap: wrap; gap: .5rem;">
+            {% if can_switch_role %}
+            <a class="ui button" href="{{ portal_prefix }}/?choose_role=1">Mudar de papel</a>
+            {% endif %}
+            <form method="post" action="{{ portal_prefix }}/logout">
+                <button class="ui button" type="submit">Terminar sessão</button>
+            </form>
+        </nav>
+    </main>
+    {% if exams %}
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"
+            integrity="sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx"
+            crossorigin="anonymous"></script>
+    <script>
+        const presenceForm = document.getElementById("presence-form");
+        const presenceFields = document.getElementById("presence-fields");
+        const submitButton = document.getElementById("submit-presence");
+        const presenceFeedback = document.getElementById("presence-feedback");
+        const examSelect = document.getElementById("exam_id");
+        const civilIdInput = document.getElementById("civil_id_number");
+        const imageInput = document.getElementById("qr_image");
+        const qrInput = document.getElementById("qr");
+        const qrFeedback = document.getElementById("qr-feedback");
+        const coverPattern = /^([1-9][0-9]{0,18}):([1-9][0-9]{0,18})$/;
+        const maxIdentifier = "9223372036854775807";
+        const maxImageSide = 1600;
+        const registrationErrors = new Map([
+            ["authentication_required", "A sessão terminou. Volta a iniciar sessão."],
+            ["forbidden", "A tua sessão não tem permissão para registar presenças."],
+            ["invalid_exam_id", "Seleciona uma prova válida."],
+            ["invalid_civil_id", "O número de Cartão de Cidadão tem de ter oito algarismos."],
+            ["invalid_cover_qr", "Volta a fotografar o QR da capa do caderno."],
+            ["student_not_found", "Não foi encontrado um aluno com esse número de Cartão de Cidadão."],
+            ["exam_not_found", "A prova selecionada já não está disponível. Volta a abrir a página."],
+            ["student_not_enrolled", "O aluno não está inscrito na prova selecionada."],
+            ["sheet_not_found", "O caderno não foi encontrado. Confirma o QR da capa."],
+            ["sheet_exam_mismatch", "O caderno pertence a outra prova. Confirma a prova selecionada."],
+            ["sheet_course_mismatch", "O caderno é de outra disciplina. Confirma a prova selecionada."],
+            ["student_already_has_sheet", "O aluno já tem outro caderno registado nesta prova."],
+            ["sheet_already_assigned", "Este caderno já está atribuído a outro aluno ou prova."],
+        ]);
+        const registrationFailure = "Não foi possível confirmar o registo da presença. Tenta novamente.";
+        let scanVersion = 0;
+
+        function showFeedback(element, message, style) {
+            element.className = message ? `ui ${style} message` : "";
+            element.textContent = message;
+        }
+
+        function resetQr() {
+            scanVersion += 1;
+            imageInput.value = "";
+            qrInput.value = "";
+            const readerAvailable = typeof window.jsQR === "function";
+            imageInput.disabled = !examSelect.value || !readerAvailable;
+            if (!readerAvailable) {
+                showFeedback(qrFeedback, "O leitor de QR está indisponível. Tenta novamente mais tarde.", "negative");
+            } else if (!examSelect.value) {
+                showFeedback(qrFeedback, "Seleciona primeiro a prova.", "info");
+            } else {
+                showFeedback(qrFeedback, "");
+            }
+        }
+
+        async function readQr(file) {
+            const imageUrl = URL.createObjectURL(file);
+            try {
+                const image = new Image();
+                image.src = imageUrl;
+                await image.decode();
+
+                const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
+                const scale = Math.min(1, maxImageSide / longestSide);
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                const context = canvas.getContext("2d");
+                context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+                return window.jsQR(data, canvas.width, canvas.height)?.data;
+            } finally {
+                URL.revokeObjectURL(imageUrl);
+            }
+        }
+
+        imageInput.addEventListener("change", async () => {
+            const file = imageInput.files[0];
+            if (!file) return;
+
+            const version = ++scanVersion;
+            const courseId = examSelect.selectedOptions[0].dataset.courseId;
+            imageInput.value = "";
+            qrInput.value = "";
+            showFeedback(qrFeedback, "A ler o QR…", "info");
+
+            let payload;
+            try {
+                payload = await readQr(file);
+            } catch {
+                if (version === scanVersion) {
+                    showFeedback(qrFeedback, "Não foi possível ler a imagem. Volta a fotografar o QR.", "negative");
+                }
+                return;
+            }
+            if (version !== scanVersion) return;
+            if (!payload) {
+                showFeedback(qrFeedback, "Não foi encontrado um QR legível. Volta a fotografar a capa.", "negative");
+                return;
+            }
+
+            const match = coverPattern.exec(payload);
+            if (!match || match[0] !== payload || match.slice(1).some(
+                id => id.length === maxIdentifier.length && id > maxIdentifier
+            )) {
+                showFeedback(qrFeedback, "Lê o QR da capa do caderno.", "negative");
+                return;
+            }
+            const [, sheetId, scannedCourseId] = match;
+            if (scannedCourseId !== courseId) {
+                showFeedback(qrFeedback, "O caderno é de outra disciplina. Confirma a prova selecionada.", "negative");
+                return;
+            }
+
+            qrInput.value = payload;
+            showFeedback(qrFeedback, `Caderno ${sheetId} lido.`, "positive");
+        });
+
+        presenceForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (presenceFields.disabled) return;
+            if (!qrInput.value) {
+                showFeedback(presenceFeedback, "Fotografa o QR da capa antes de registar a presença.", "negative");
+                return;
+            }
+
+            const payload = {
+                exam_id: examSelect.value,
+                civil_id_number: civilIdInput.value,
+                qr: qrInput.value,
+            };
+            const [sheetId] = payload.qr.split(":");
+            presenceFields.disabled = true;
+            showFeedback(presenceFeedback, "A registar a presença…", "info");
+
+            let registered = false;
+            try {
+                const response = await fetch(presenceForm.action, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                    redirect: "error",
+                    body: JSON.stringify(payload),
+                });
+                const result = await response.json();
+                registered = (response.status === 201 || response.status === 200)
+                    && result?.exam_id === payload.exam_id && result.sheet_id === sheetId;
+                if (registered) {
+                    civilIdInput.value = "";
+                    resetQr();
+                    const message = response.status === 201 ? "Presença registada." : "A presença já estava registada.";
+                    showFeedback(presenceFeedback, message, "positive");
+                } else {
+                    const message = registrationErrors.get(result?.error) ?? registrationFailure;
+                    showFeedback(presenceFeedback, message, "negative");
+                }
+            } catch {
+                showFeedback(presenceFeedback, registrationFailure, "negative");
+            } finally {
+                presenceFields.disabled = false;
+                if (registered) civilIdInput.focus();
+            }
+        });
+
+        examSelect.addEventListener("change", () => {
+            resetQr();
+            showFeedback(presenceFeedback, "");
+        });
+        resetQr();
+        submitButton.disabled = false;
+    </script>
+    {% endif %}
+</body>
+</html>

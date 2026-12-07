@@ -19,6 +19,9 @@ else:
     from printing_data import PrintedExam, ResolutionSheet
 
 
+TEST_COURSE = {"course_id": "7", "course_name": "Algorithms"}
+
+
 class PrintingServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -58,7 +61,7 @@ class PrintingServiceTests(unittest.TestCase):
     def test_print_exam_marks_cover_and_each_answer_page(self):
         with patch("qrcode.make", wraps=qrcode.make) as qr_factory:
             result = self.proxy.print_exam(
-                12, self.exam_date.isoformat(), "Algorithms", [10, 20]
+                12, self.exam_date.isoformat(), TEST_COURSE, [10, 20]
             )
 
         pdf_path = self.output_dir / "exam_12.pdf"
@@ -90,8 +93,8 @@ class PrintingServiceTests(unittest.TestCase):
 
         expected_payloads = []
         for sheet_id in sheet_ids:
-            expected_payloads.append(str(sheet_id))
-            expected_payloads.extend(f"{sheet_id}:{question}" for question in range(1, 5))
+            expected_payloads.append(f"{sheet_id}:7")
+            expected_payloads.extend(f"{sheet_id}:7:{question}" for question in range(1, 5))
         self.assertEqual([call.args[0] for call in qr_factory.call_args_list], expected_payloads)
         with pymupdf.open(stream=pdf_contents, filetype="pdf") as document:
             for page_number in range(document.page_count):
@@ -106,7 +109,7 @@ class PrintingServiceTests(unittest.TestCase):
         stored PDF inline, and returns 404 for missing exam view and save requests.
     '''
     def test_web_page_lists_exams_and_serves_saved_pdf(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
 
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
@@ -140,7 +143,7 @@ class PrintingServiceTests(unittest.TestCase):
                     self.assertEqual(self.client.open(f"/exams/{identifier}/pdf{suffix}", method=method).status_code, 404)
 
         exam_id = 2**63 - 1
-        self.proxy.print_exam(str(exam_id), self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(str(exam_id), self.exam_date.isoformat(), TEST_COURSE, [10])
         response = self.client.get(f"/exams/{exam_id}/pdf")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data.startswith(b"%PDF-"))
@@ -153,8 +156,8 @@ class PrintingServiceTests(unittest.TestCase):
         The action redirects to confirmation and rejects GET.
     '''
     def test_save_to_output_restores_the_latest_pdf_without_regenerating_sheets(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         original_pdf = self.client.get("/exams/12/pdf").data
         with self.app.extensions["printing_session_factory"]() as session:
             original_ids = [sheet.id for sheet in session.get(PrintedExam, 12).sheets]
@@ -185,7 +188,7 @@ class PrintingServiceTests(unittest.TestCase):
         preserves the stored and published PDF, and removes the temporary file.
     '''
     def test_save_to_output_failure_preserves_the_pdf_and_reports_an_error(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
         original_pdf = self.client.get("/exams/12/pdf").data
         with patch.object(Path, "replace", side_effect=OSError("Cannot replace output file")):
             with self.assertLogs(self.app.logger, level="ERROR"):
@@ -202,7 +205,7 @@ class PrintingServiceTests(unittest.TestCase):
         retaining existing sheets and their IDs in the regenerated PDF.
     '''
     def test_printing_metadata_changes_preserve_existing_resolution_sheets(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         session_factory = self.app.extensions["printing_session_factory"]
         with session_factory() as session:
             old_ids = set(
@@ -212,7 +215,7 @@ class PrintingServiceTests(unittest.TestCase):
             )
 
         new_date = self.exam_date + timedelta(days=1)
-        self.proxy.print_exam(12, new_date.isoformat(), "Databases", [30])
+        self.proxy.print_exam(12, new_date.isoformat(), {**TEST_COURSE, "course_name": "Databases"}, [30])
 
         with session_factory() as session:
             exam = session.get(PrintedExam, 12)
@@ -231,19 +234,19 @@ class PrintingServiceTests(unittest.TestCase):
     '''
     def test_invalid_exam_date_is_rejected(self):
         with self.assertRaises(Fault):
-            self.proxy.print_exam(12, "2026-02-30", "Algorithms", [10])
+            self.proxy.print_exam(12, "2026-02-30", TEST_COURSE, [10])
 
     '''
         Verify that repeating an order with reversed student order preserves
         every sheet ID and the exact database and output PDF bytes.
     '''
     def test_repeated_order_preserves_qr_identifiers_and_pdf_bytes(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         original_pdf = self.client.get("/exams/12/pdf").data
         factory = self.app.extensions["printing_session_factory"]
         with factory() as session:
             original_ids = {sheet.student_id: sheet.id for sheet in session.get(PrintedExam, 12).sheets}
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [20, 10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [20, 10])
         self.assertEqual(self.client.get("/exams/12/pdf").data, original_pdf)
         self.assertEqual((self.output_dir / "exam_12.pdf").read_bytes(), original_pdf)
         with factory() as session:
@@ -256,15 +259,15 @@ class PrintingServiceTests(unittest.TestCase):
         pages without changing existing IDs, and stale orders do not remove students.
     '''
     def test_pdf_grows_from_ten_to_twenty_pages_and_stale_orders_keep_all_students(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         factory = self.app.extensions["printing_session_factory"]
         with factory() as session:
             original_ids = {sheet.student_id: sheet.id for sheet in session.get(PrintedExam, 12).sheets}
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20, 30, 40])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20, 30, 40])
         expanded_pdf = self.client.get("/exams/12/pdf").data
         with pymupdf.open(stream=expanded_pdf, filetype="pdf") as document:
             self.assertEqual(document.page_count, 20)
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         self.assertEqual(self.client.get("/exams/12/pdf").data, expanded_pdf)
         with factory() as session:
             ids = {sheet.student_id: sheet.id for sheet in session.get(PrintedExam, 12).sheets}
@@ -280,16 +283,16 @@ class PrintingServiceTests(unittest.TestCase):
         module_name = create_app.__module__
         with patch(f"{module_name}.date", wraps=date) as server_date:
             server_date.today.return_value = self.exam_date
-            self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+            self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
             original_pdf = self.client.get("/exams/12/pdf").data
             with self.app.extensions["printing_session_factory"]() as session:
                 original_id = session.get(PrintedExam, 12).sheets[0].id
             server_date.today.return_value = self.exam_date + timedelta(days=1)
-            self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+            self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
             self.assertEqual(self.client.get("/exams/12/pdf").data, original_pdf)
             self.assertEqual((self.output_dir / "exam_12.pdf").read_bytes(), original_pdf)
-            self.proxy.print_exam(13, self.exam_date.isoformat(), "Algorithms", [10, 20])
-            self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+            self.proxy.print_exam(13, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
+            self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         for exam_id in (12, 13):
             with pymupdf.open(stream=self.client.get(f"/exams/{exam_id}/pdf").data, filetype="pdf") as document:
                 self.assertEqual(document.page_count, 10)
@@ -305,14 +308,14 @@ class PrintingServiceTests(unittest.TestCase):
         rolls back new sheets, preserves the old PDF and QR IDs, and cleans temporary files.
     '''
     def test_failed_pdf_copy_keeps_previous_pdf_and_qr_identifiers(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
         original_pdf = self.client.get("/exams/12/pdf").data
         with self.app.extensions["printing_session_factory"]() as session:
             identifier = session.get(PrintedExam, 12).sheets[0].id
         with patch.object(Path, "replace", side_effect=OSError("Cannot replace output file")):
             with self.assertLogs(self.server.app.logger, level="ERROR"):
                 with self.assertRaises(Fault):
-                    self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+                    self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         self.assertEqual(self.client.get("/exams/12/pdf").data, original_pdf)
         self.assertEqual((self.output_dir / "exam_12.pdf").read_bytes(), original_pdf)
         with self.app.extensions["printing_session_factory"]() as session:
@@ -324,12 +327,12 @@ class PrintingServiceTests(unittest.TestCase):
         original sheet ID, publishing the same fifteen-page PDF stored in the database.
     '''
     def test_concurrent_orders_preserve_existing_students_and_publish_the_latest_pdf(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
         with self.app.extensions["printing_session_factory"]() as session:
             original_id = session.get(PrintedExam, 12).sheets[0].id
         def submit(students):
             with ServerProxy(f"http://127.0.0.1:{self.server.server_address[1]}") as proxy:
-                return proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", students)
+                return proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, students)
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(submit, ([10, 20], [10, 30])))
         self.assertTrue(all("exam_12.pdf" in result for result in results))
@@ -354,7 +357,7 @@ class PrintingServiceTests(unittest.TestCase):
             with self.subTest(existing=existing):
                 output_path = self.output_dir / f"exam_{exam_id}.pdf"
                 if existing:
-                    self.proxy.print_exam(exam_id, self.exam_date.isoformat(), "Algorithms", [10])
+                    self.proxy.print_exam(exam_id, self.exam_date.isoformat(), TEST_COURSE, [10])
                     original_pdf = output_path.read_bytes()
                     with factory() as session:
                         original_ids = [(sheet.student_id, sheet.id) for sheet in session.get(PrintedExam, exam_id).sheets]
@@ -366,7 +369,7 @@ class PrintingServiceTests(unittest.TestCase):
                 try:
                     with self.assertLogs(self.server.app.logger, level="ERROR"):
                         with self.assertRaises(Fault):
-                            self.proxy.print_exam(exam_id, self.exam_date.isoformat(), "Algorithms", [10, 20])
+                            self.proxy.print_exam(exam_id, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
                 finally:
                     event.remove(factory.class_, "before_commit", fail_commit)
 
@@ -379,7 +382,7 @@ class PrintingServiceTests(unittest.TestCase):
                     else:
                         self.assertIsNone(exam)
                         self.assertFalse(output_path.exists())
-                self.proxy.print_exam(exam_id, self.exam_date.isoformat(), "Algorithms", [10, 20])
+                self.proxy.print_exam(exam_id, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
                 with factory() as session:
                     self.assertEqual(output_path.read_bytes(), session.get(PrintedExam, exam_id).pdf_file)
 
@@ -391,7 +394,7 @@ class PrintingServiceTests(unittest.TestCase):
         exam_id = 2**63 - 1
         student_ids = [2**31, 2**63 - 1]
         self.proxy.print_exam(
-            str(exam_id), self.exam_date.isoformat(), "Algorithms",
+            str(exam_id), self.exam_date.isoformat(), TEST_COURSE,
             [str(student_id) for student_id in student_ids],
         )
         with self.app.extensions["printing_session_factory"]() as session:
@@ -402,10 +405,10 @@ class PrintingServiceTests(unittest.TestCase):
                 self.assertEqual(document.page_count, 10)
         self.assertEqual(self.client.get(f"/exams/{exam_id}/pdf").status_code, 200)
 
-    def test_get_sheet_exam_returns_only_the_sheet_and_exam_identifiers(self):
+    def test_get_sheet_exam_returns_only_the_sheet_exam_and_course_identifiers(self):
         exam_ids = (12, 2**63 - 1)
         for exam_id in exam_ids:
-            self.proxy.print_exam(str(exam_id), self.exam_date.isoformat(), "Algorithms", ["10"])
+            self.proxy.print_exam(str(exam_id), self.exam_date.isoformat(), TEST_COURSE, ["10"])
 
         with self.app.extensions["printing_session_factory"]() as session:
             sheets = session.execute(
@@ -416,11 +419,11 @@ class PrintingServiceTests(unittest.TestCase):
             with self.subTest(sheet_id=sheet_id):
                 self.assertEqual(
                     self.proxy.get_sheet_exam(str(sheet_id)),
-                    {"sheet_id": str(sheet_id), "exam_id": str(exam_id)},
+                    {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"},
                 )
 
     def test_get_sheet_exam_distinguishes_invalid_and_unknown_identifiers(self):
-        for sheet_id in ("0", "-1", "12:1", True, 1.5, str(2**63)):
+        for sheet_id in ("0", "-1", "12:7", True, 1.5, str(2**63)):
             with self.subTest(sheet_id=sheet_id), self.assertRaises(Fault) as invalid:
                 self.proxy.get_sheet_exam(sheet_id)
             self.assertEqual(invalid.exception.faultCode, 1)
@@ -429,12 +432,20 @@ class PrintingServiceTests(unittest.TestCase):
             self.proxy.get_sheet_exam(str(2**63 - 1))
         self.assertEqual(missing.exception.faultCode, 2)
 
+    def test_reprinting_rejects_a_change_to_the_course_identifier(self):
+        self.proxy.print_exam("12", self.exam_date.isoformat(), TEST_COURSE, ["10"])
+        original_pdf = (self.output_dir / "exam_12.pdf").read_bytes()
+        with self.assertRaises(Fault) as changed:
+            self.proxy.print_exam("12", self.exam_date.isoformat(), {**TEST_COURSE, "course_id": "8"}, ["10", "20"])
+        self.assertEqual(changed.exception.faultCode, 1)
+        self.assertEqual((self.output_dir / "exam_12.pdf").read_bytes(), original_pdf)
+
     '''
         Verify that recovery after a failed commit preserves a newer successful
         printing order instead of restoring an outdated PDF or removing new sheets.
     '''
     def test_commit_recovery_preserves_an_order_completed_before_recovery(self):
-        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10])
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
         factory = self.server.app.extensions["printing_session_factory"]
         with factory() as session:
             original_id = session.get(PrintedExam, 12).sheets[0].id
@@ -444,7 +455,7 @@ class PrintingServiceTests(unittest.TestCase):
 
         def recover_after_another_order(*args):
             with ServerProxy(f"http://127.0.0.1:{self.server.server_address[1]}") as proxy:
-                proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 30])
+                proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 30])
             restore_committed_pdf(*args)
 
         event.listen(factory.class_, "before_commit", fail_commit, once=True)
@@ -452,7 +463,7 @@ class PrintingServiceTests(unittest.TestCase):
             with patch(f"{create_app.__module__}.restore_committed_pdf", side_effect=recover_after_another_order):
                 with self.assertLogs(self.server.app.logger, level="ERROR"):
                     with self.assertRaises(Fault):
-                        self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 20])
+                        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 20])
         finally:
             event.remove(factory.class_, "before_commit", fail_commit)
 
@@ -470,10 +481,10 @@ class PrintingServiceTests(unittest.TestCase):
         for identifier in ("0", "-1", "1.5", "abc", str(2**63), True, 1.5):
             with self.subTest(identifier=identifier, field="exam_id"):
                 with self.assertRaises(Fault):
-                    self.proxy.print_exam(identifier, self.exam_date.isoformat(), "Algorithms", [10])
+                    self.proxy.print_exam(identifier, self.exam_date.isoformat(), TEST_COURSE, [10])
             with self.subTest(identifier=identifier, field="student_id"):
                 with self.assertRaises(Fault):
-                    self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [identifier])
+                    self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [identifier])
         with self.app.extensions["printing_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(PrintedExam.id)))
 
@@ -483,7 +494,7 @@ class PrintingServiceTests(unittest.TestCase):
     '''
     def test_duplicate_ids_are_detected_after_normalizing_wire_types(self):
         with self.assertRaises(Fault):
-            self.proxy.print_exam("12", self.exam_date.isoformat(), "Algorithms", [10, "010"])
+            self.proxy.print_exam("12", self.exam_date.isoformat(), TEST_COURSE, [10, "010"])
         with self.app.extensions["printing_session_factory"]() as session:
             self.assertIsNone(session.get(PrintedExam, 12))
 
@@ -493,7 +504,7 @@ class PrintingServiceTests(unittest.TestCase):
     '''
     def test_duplicate_student_ids_are_rejected_without_creating_exam(self):
         with self.assertRaises(Fault):
-            self.proxy.print_exam(12, self.exam_date.isoformat(), "Algorithms", [10, 10])
+            self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10, 10])
 
         self.assertFalse((self.output_dir / "exam_12.pdf").exists())
         with self.app.extensions["printing_session_factory"]() as session:
@@ -507,7 +518,7 @@ class PrintingServiceTests(unittest.TestCase):
             f"http://127.0.0.1:{self.server.server_address[1]}/"
         )
         try:
-            result = root_proxy.print_exam(13, self.exam_date.isoformat(), "Algorithms", [11])
+            result = root_proxy.print_exam(13, self.exam_date.isoformat(), TEST_COURSE, [11])
         finally:
             root_proxy.__exit__(None, None, None)
         self.assertIn("exam_13.pdf", result)

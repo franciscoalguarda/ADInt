@@ -72,7 +72,6 @@ class ProxySessionTests(unittest.TestCase):
             "Student": b"Consultar os meus exames",
             "Administrator": b"Agendar exames",
             "Professor": b"Respostas por corrigir",
-            "Exam invigilator": b"Registar a entrega de um caderno",
         }
         for role, expected_operation in menus.items():
             with self.subTest(role=role):
@@ -98,7 +97,7 @@ class ProxySessionTests(unittest.TestCase):
         token_hash = proxy_app.hash_session_token(token)
         menus = {
             "Professor": b"Respostas por corrigir",
-            "Exam invigilator": b"Registar a entrega de um caderno",
+            "Exam invigilator": None,
         }
 
         with patch.object(proxy_app, "time", return_value=10_001):
@@ -106,22 +105,23 @@ class ProxySessionTests(unittest.TestCase):
                 with self.subTest(role=role):
                     response = self.client.post("/session/role", data={"role": role})
                     self.assertEqual(response.status_code, 303)
-                    self.assertEqual(response.headers["Location"], "/")
+                    destination = "/exam-presence/" if role == "Exam invigilator" else "/"
+                    self.assertEqual(response.headers["Location"], destination)
                     self.assertNotIn("Set-Cookie", response.headers)
                     with self.sessions() as database:
                         current = database.get(proxy_app.ProxySession, token_hash)
                         self.assertEqual(current.active_role, role)
                         self.assertEqual(current.expires_at, 10_030)
                     home = self.client.get("/")
-                    self.assertIn(operation, home.data)
-                    self.assertNotIn(b"Escolhe o teu papel", home.data)
-                    self.assertIn(b'href="/?choose_role=1"', home.data)
-                    for other_operation in menus.values():
-                        if other_operation != operation:
-                            self.assertNotIn(other_operation, home.data)
+                    if role == "Exam invigilator":
+                        self.assertEqual((home.status_code, home.location), (302, destination))
+                    else:
+                        self.assertIn(operation, home.data)
+                        self.assertNotIn(b"Escolhe o teu papel", home.data)
+                        self.assertIn(b'href="/?choose_role=1"', home.data)
                     role_selection = self.client.get("/?choose_role=1")
                     self.assertIn(b"Escolhe o teu papel", role_selection.data)
-                    self.assertNotIn(operation, role_selection.data)
+                    self.assertNotIn(menus["Professor"], role_selection.data)
                     with self.sessions() as database:
                         self.assertEqual(database.get(proxy_app.ProxySession, token_hash).active_role, role)
 
@@ -159,8 +159,6 @@ class ProxySessionTests(unittest.TestCase):
     def test_portal_operations_use_the_active_role_for_direct_requests(self):
         cases = (
             ("GET", "/admin/dashboard", {"Administrator"}),
-            ("GET", "/exam-presence/", {"Exam invigilator"}),
-            ("POST", "/exam-presence/api/presences", {"Exam invigilator"}),
             ("GET", "/grades/results/42/resolution.pdf", {"Student"}),
         )
         for role in ("Administrator", "Student", "Professor", "Exam invigilator"):
@@ -189,9 +187,49 @@ class ProxySessionTests(unittest.TestCase):
             self.assertEqual(self.client.get("/exam-presence/?role=Exam+invigilator").status_code, 403)
 
             self.assertEqual(self.client.post("/session/role", data={"role": "Exam invigilator"}).status_code, 303)
-            self.assertEqual(self.client.get("/exam-presence/").status_code, 501)
+            self.assertEqual(self.client.get("/").location, "/exam-presence/")
             self.assertEqual(self.client.get("/correction/answers").status_code, 403)
             self.assertEqual(self.client.get("/correction/answers/corrected").status_code, 403)
+
+    def test_invigilator_login_redirects_directly_to_the_presence_page(self):
+        response = self.login(self.client, roles=("Exam invigilator",))
+        self.assertEqual((response.status_code, response.location), (303, "/exam-presence/"))
+        with patch.object(proxy_app, "time", return_value=10_001):
+            self.assertEqual(self.client.get("/?choose_role=1").location, "/exam-presence/")
+        anonymous = proxy_app.app.test_client().get("/exam-presence/")
+        self.assertEqual((anonymous.status_code, anonymous.location), (302, "/login"))
+
+    def test_presence_page_receives_role_switch_context_only_for_dual_roles(self):
+        for roles in (("Exam invigilator",), ("Professor", "Exam invigilator")):
+            with self.subTest(roles=roles):
+                client = proxy_app.app.test_client()
+                login = self.login(client, roles=roles)
+                upstream = io.BytesIO(b"<h1>Registar presenca</h1>")
+                upstream.status = 200
+                upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+                with (
+                    patch.object(proxy_app, "time", return_value=10_001),
+                    patch.dict(proxy_app.app.config, {
+                        "EXAM_PRESENCE_SERVICE_URL": "http://presence.test:5005",
+                        "EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret",
+                    }),
+                    patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
+                ):
+                    if len(roles) == 2:
+                        self.assertEqual(login.location, "/")
+                        self.assertIn(b"Escolhe o teu papel", client.get("/").data)
+                        self.assertEqual(client.get("/exam-presence/").status_code, 403)
+                        selected = client.post("/session/role", data={"role": "Exam invigilator"})
+                        self.assertEqual(selected.location, "/exam-presence/")
+                    response = client.get("/exam-presence/", headers={"X-Portal-Can-Switch-Role": "1"})
+
+                self.assertEqual(response.status_code, 200)
+                forward.assert_called_once()
+                sent = forward.call_args.args[0]
+                self.assertEqual((sent.get_method(), sent.full_url), ("GET", "http://presence.test:5005/"))
+                self.assertEqual(sent.get_header("Authorization"), "Bearer test-proxy-secret")
+                self.assertEqual(sent.get_header("X-forwarded-prefix"), "/exam-presence")
+                self.assertEqual(sent.get_header("X-portal-can-switch-role"), "1" if len(roles) == 2 else None)
 
     def test_portal_operations_require_an_unexpired_session(self):
         for method, status in (("GET", 302), ("POST", 303)):
@@ -205,6 +243,63 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/login")
         self.assertIsNone(self.client.get_cookie("proxy_session"))
+
+    def test_presence_post_requires_an_active_invigilator_session(self):
+        route = "/exam-presence/api/presences"
+        with patch.object(proxy_app.service_http, "open") as forward:
+            anonymous = self.client.post(route, json={})
+            self.assertEqual(anonymous.status_code, 401)
+            self.assertEqual(anonymous.get_json(), {"error": "authentication_required"})
+
+            self.assertEqual(self.login(self.client).status_code, 303)
+            with patch.object(proxy_app, "time", return_value=10_001):
+                self.assertEqual(self.client.post(route, json={}).status_code, 403)
+                self.assertEqual(self.client.post("/session/role", data={"role": "Professor"}).status_code, 303)
+                forbidden = self.client.post(route, json={})
+                self.assertEqual(forbidden.status_code, 403)
+                self.assertEqual(forbidden.get_json(), {"error": "forbidden"})
+
+            with patch.object(proxy_app, "time", return_value=10_030):
+                expired = self.client.post(route, json={})
+                self.assertEqual(expired.status_code, 401)
+                self.assertEqual(expired.get_json(), {"error": "authentication_required"})
+                self.assertIsNone(self.client.get_cookie("proxy_session"))
+            forward.assert_not_called()
+
+    def test_invigilator_can_submit_a_presence_and_receive_json_through_portal(self):
+        self.assertEqual(self.login(self.client, roles=("Exam invigilator",)).status_code, 303)
+        route = "/exam-presence/api/presences"
+        service_route = "http://presence.test:5005/api/presences"
+        delivery = {"exam_id": "42", "civil_id_number": "01234567", "qr": "702:7"}
+        stored = {"exam_id": "42", "student_id": "17", "sheet_id": "702", "registered_at": "2030-01-15T10:30:00+00:00"}
+        content_type = {"Content-Type": "application/json"}
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "EXAM_PRESENCE_SERVICE_URL": "http://presence.test:5005",
+                "EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret",
+            }),
+        ):
+            for status, body in ((201, stored), (200, stored), (409, {"error": "sheet_already_assigned"})):
+                upstream = io.BytesIO(json.dumps(body).encode())
+                upstream.status = status
+                upstream.headers = content_type
+                with self.subTest(status=status), patch.object(proxy_app.service_http, "open") as forward:
+                    if status == 409:
+                        forward.side_effect = HTTPError(service_route, status, "", content_type, upstream)
+                    else:
+                        forward.return_value = upstream
+                    response = self.client.post(route, json=delivery, headers={"Authorization": "Bearer browser-value"})
+
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.get_json(), body)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    sent = forward.call_args.args[0]
+                    self.assertEqual((sent.get_method(), sent.full_url), ("POST", service_route))
+                    self.assertEqual(sent.get_header("Authorization"), "Bearer test-proxy-secret")
+                    self.assertEqual(sent.get_header("Accept"), "application/json")
+                    self.assertIsNone(sent.get_header("Cookie"))
+                    self.assertEqual(json.loads(sent.data), delivery)
 
     def test_administrator_can_open_admin_home_through_portal(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
@@ -336,7 +431,7 @@ class ProxySessionTests(unittest.TestCase):
     def test_administrator_can_submit_exam_schedule_and_follow_confirmation(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         admin_url = "http://admin.example"
-        form_page = io.BytesIO(b'<form method="post"><input name="course"></form>')
+        form_page = io.BytesIO(b'<form method="post"><select name="course_id"></select></form>')
         confirmation = io.BytesIO(b"Exame agendado com sucesso.")
         for page in (form_page, confirmation):
             page.status = 200
@@ -345,7 +440,7 @@ class ProxySessionTests(unittest.TestCase):
             f"{admin_url}/exams/schedule", 302, "Found", {"Location": "/exams/success"}, None,
         )
         exam = {
-            "course": "Física e Química A", "date": "2027-01-20T10:00",
+            "course_id": "7", "date": "2027-01-20T10:00",
             "enrollment_deadline": "2027-01-20T09:00",
         }
 
@@ -357,7 +452,7 @@ class ProxySessionTests(unittest.TestCase):
             self.assertIn(b'href="/admin/exams/schedule">Agendar exames</a>', self.client.get("/").data)
             form = self.client.get("/admin/exams/schedule")
             self.assertEqual(form.status_code, 200)
-            self.assertIn(b'<input name="course">', form.data)
+            self.assertIn(b'<select name="course_id">', form.data)
             result = self.client.post("/admin/exams/schedule", data=exam, follow_redirects=True)
 
         self.assertEqual(result.status_code, 200)
@@ -387,7 +482,7 @@ class ProxySessionTests(unittest.TestCase):
             patch.object(proxy_app, "time", return_value=10_001),
             patch.object(proxy_app.service_http, "open", side_effect=unexpected) as forward,
         ):
-            response = self.client.post("/admin/exams/schedule", data={"course": "Biologia"})
+            response = self.client.post("/admin/exams/schedule", data={"course_id": "7"})
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("Location", response.headers)
         forward.assert_called_once()

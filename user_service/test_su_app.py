@@ -207,6 +207,22 @@ class UserServiceTests(unittest.TestCase):
             {"id", "name", "password"},
         )
 
+    def test_initialization_seeds_national_exam_courses_with_stable_ids(self):
+        user_service.initialize_database(self.engine)
+        course_query = select(user_service.Course.name, user_service.Course.id)
+        with self.session_factory() as session:
+            courses = dict(session.execute(course_query).all())
+
+        self.assertEqual(len(courses), 24)
+        self.assertTrue({
+            "Espanhol", "Física e Química A", "História A", "História B", "Matemática A",
+            "Português Língua Não Materna", "Português Língua Segunda",
+        }.issubset(courses))
+
+        user_service.initialize_database(self.engine)
+        with self.session_factory() as session:
+            self.assertEqual(dict(session.execute(course_query).all()), courses)
+
     def test_initialization_merges_course_associations_and_preserves_roles(self):
         legacy_engine = create_engine("sqlite:///:memory:")
         self.addCleanup(legacy_engine.dispose)

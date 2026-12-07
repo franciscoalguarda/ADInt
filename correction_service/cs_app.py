@@ -23,7 +23,7 @@ else:
 
 
 QUESTION_NUMBERS = range(1, 5)
-PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18})(?::([1-4]))?")
+PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18}):([1-9][0-9]{0,18})(?::([1-4]))?")
 PENDING_ANSWERS_TOKEN_SALT = "correction.pending-answers"
 CORRECTED_ANSWERS_TOKEN_SALT = "correction.corrected-answers"
 ANSWER_PAGE_TOKEN_SALT = "correction.answer-page"
@@ -91,19 +91,24 @@ def identify_page(payloads, pdf_page):
     if len(payloads) != 1:
         raise ScanPageError("conflicting_page_qr", pdf_page=pdf_page)
     match = PAGE_QR_PATTERN.fullmatch(next(iter(payloads)))
-    if match is None or int(match[1]) > 2**63 - 1:
+    if match is None or max(int(match[1]), int(match[2])) > 2**63 - 1:
         raise ScanPageError("invalid_page_qr", pdf_page=pdf_page)
-    return int(match[1]), int(match[2]) if match[2] else None
+    return int(match[1]), int(match[2]), int(match[3]) if match[3] else None
 
 
 def group_scan_pages(document):
     detector = cv2.QRCodeDetector()
     sheets = {}
+    scan_course_id = None
     for page in document:
         if page.rotation:
             page.remove_rotation()
         payloads, masks = read_page_qr_codes(page, detector)
-        sheet_id, question = identify_page(payloads, page.number + 1)
+        sheet_id, course_id, question = identify_page(payloads, page.number + 1)
+        if scan_course_id is None:
+            scan_course_id = course_id
+        elif course_id != scan_course_id:
+            raise ScanPageError("scan_course_mismatch", pdf_page=page.number + 1)
         sheet_pages = sheets.setdefault(sheet_id, {})
         if question in sheet_pages:
             label = "a capa" if question is None else f"a página de resposta {question}"
@@ -198,7 +203,8 @@ def get_error_message(reason, **details):
         "empty_pdf": "O PDF não contém páginas.",
         "missing_page_qr": "A página {pdf_page} do PDF não tem um código QR legível.",
         "conflicting_page_qr": "A página {pdf_page} do PDF tem códigos QR contraditórios.",
-        "invalid_page_qr": "O código QR da página {pdf_page} do PDF tem um identificador de caderno ou um número de resposta inválido.",
+        "invalid_page_qr": "O código QR da página {pdf_page} do PDF tem um identificador de caderno, disciplina ou questão inválido.",
+        "scan_course_mismatch": "A página {pdf_page} do PDF tem uma disciplina diferente das restantes páginas.",
         "duplicate_scan_page": "O caderno {sheet_id} contém {label} mais do que uma vez.",
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",

@@ -100,13 +100,17 @@ O modelo contém os seguintes campos.
 
 | Modelo | Campos |
 | --- | --- |
-| `Exam` | `id`, `date`, `course`, `enrollment_deadline` |
+| `Exam` | `id`, `date`, `course_id`, `course`, `enrollment_deadline` |
 | `Enrollment` | `exam_id`, `student_id` |
 
 ## Impressão por XML-RPC
 
-O método `print_exam` recebe quatro argumentos: `exam_id` como texto decimal,
-`exam_date` no formato `YYYY-MM-DD`, `course` como texto e `student_ids` como
+O agendamento consulta o catálogo do User através do Proxy. Define
+`ADMIN_PROXY_SECRET` com o mesmo valor no Admin e no Proxy, e
+`USER_PROXY_SECRET` com o mesmo valor no Proxy e no User.
+
+O método `print_exam` recebe `exam_id` como texto decimal,
+`exam_date` no formato `YYYY-MM-DD`, `course` com `course_id` e `course_name` e `student_ids` como
 lista de textos decimais. Os IDs continuam a ser inteiros no SQLite; o texto
 permite transportá-los sem o limite de 32 bits dos inteiros XML-RPC.
 
@@ -115,9 +119,9 @@ erros XML-RPC e rejeições do pedido apresentam mensagens em inglês. Respostas
 com XML inválido ou sem uma resposta XML-RPC válida também apresentam uma
 mensagem de erro, sem provocar HTTP 500. Após sucesso, a aplicação apresenta
 uma confirmação padrão. Os PDFs podem ser consultados
-no Printing Service, que gera quatro páginas por aluno, com um identificador
-único em QR code por caderno e acrescenta o número da questão nas quatro páginas
-de resposta. Consultar `printing_service/README.md` para executar
+no Printing Service, que gera uma capa com `sheet_id:course_id` e quatro
+páginas de resposta com `sheet_id:course_id:question_number` por aluno.
+Consultar `printing_service/README.md` para executar
 esse serviço.
 
 As chamadas XML-RPC usam um timeout de 30 segundos para as operações de rede,
