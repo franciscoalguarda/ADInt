@@ -2,7 +2,8 @@
 {% extends "layout.html" %}
 {% block title %}Inscrever alunos — Serviço de administração{% endblock %}
 {% block content %}
-  <h2>Inscrever alunos — {{ exam.course }} ({{ exam.date.isoformat() }})</h2>
+  <h2>Inscrever alunos — {{ exam.course }} · {{ exam | exam_schedule }}</h2>
+  <p>Fecho das inscrições {{ exam.enrollment_deadline.strftime('%Y-%m-%d às %H:%M') }}.</p>
   {% if not enrollment_closed %}
   <p>Carrega um ficheiro CSV em UTF-8 com a coluna <code>student_id</code> e um identificador de aluno por linha.</p>
   <p>O serviço ignora identificadores repetidos e alunos já inscritos neste exame.</p>

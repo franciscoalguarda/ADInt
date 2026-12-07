@@ -344,7 +344,10 @@ class ProxySessionTests(unittest.TestCase):
         scheduled = HTTPError(
             f"{admin_url}/exams/schedule", 302, "Found", {"Location": "/exams/success"}, None,
         )
-        exam = {"course": "Física e Química A", "date": "2027-01-20"}
+        exam = {
+            "course": "Física e Química A", "date": "2027-01-20T10:00",
+            "enrollment_deadline": "2027-01-20T09:00",
+        }
 
         with (
             patch.object(proxy_app, "time", return_value=10_001),

@@ -6,15 +6,21 @@
   {% if exams %}
     <div class="table-container">
     <table>
-      <thead><tr><th>Identificador do exame</th><th>Data</th><th>Disciplina</th><th>Opções</th></tr></thead>
+      <thead>
+        <tr>
+          <th>Identificador do exame</th><th>Data e hora do exame</th>
+          <th>Fecho das inscrições</th><th>Disciplina</th><th>Opções</th>
+        </tr>
+      </thead>
       <tbody>
         {% for exam in exams %}
           <tr>
             <td>{{ exam.id }}</td>
-            <td>{{ exam.date.isoformat() }}</td>
+            <td>{{ exam | exam_schedule }}</td>
+            <td>{{ exam.enrollment_deadline.strftime('%Y-%m-%d %H:%M') }}</td>
             <td>{{ exam.course }}</td>
             <td class="actions">
-              {% if exam.date < today %}
+              {% if exam.id in closed_exam_ids %}
                 <span>Inscrições encerradas</span>
               {% else %}
                 <a href="{{ url_for('enroll_students', exam_id=exam.id) }}">Inscrever alunos</a>

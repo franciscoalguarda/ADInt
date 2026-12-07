@@ -1,11 +1,9 @@
 import io
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,6 +37,12 @@ class AdminServiceTests(unittest.TestCase):
         self.addCleanup(rpc_patch.stop)
         self.client = self.app.test_client()
         self.exam_date = date.today() + timedelta(days=7)
+        self.exam_start = datetime.combine(self.exam_date, time(10))
+        self.enrollment_deadline = datetime.combine(self.exam_date, time(9))
+        self.exam_form = {
+            "course": "Algorithms", "date": self.exam_start.isoformat(timespec="minutes"),
+            "enrollment_deadline": self.enrollment_deadline.isoformat(timespec="minutes"),
+        }
 
     def tearDown(self):
         # Close SQLite handles before removing the temporary database directory.
@@ -49,7 +53,7 @@ class AdminServiceTests(unittest.TestCase):
         """Create a common exam fixture through the public scheduling route."""
         response = self.client.post(
             "/exams/schedule",
-            data={"course": "Algorithms", "date": self.exam_date.isoformat()},
+            data=self.exam_form,
             follow_redirects=True,
         )
         self.assertEqual(response.status_code, 200)
@@ -64,13 +68,20 @@ class AdminServiceTests(unittest.TestCase):
         Verify that scheduling an exam makes its course and date appear in the exam list.
     '''
     def test_schedule_and_list_exam(self):
+        self.enrollment_deadline -= timedelta(days=1)
+        self.exam_form["enrollment_deadline"] = self.enrollment_deadline.isoformat(timespec="minutes")
         self.schedule_exam()
 
         response = self.client.get("/exams")
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Algorithms", response.data)
-        self.assertIn(self.exam_date.isoformat().encode(), response.data)
+        self.assertIn(self.exam_start.strftime("%Y-%m-%d %H:%M").encode(), response.data)
+        self.assertIn(self.enrollment_deadline.strftime("%Y-%m-%d %H:%M").encode(), response.data)
+        with self.app.extensions["admin_session_factory"]() as session:
+            exam = session.get(Exam, 1)
+            self.assertEqual(exam.date, self.exam_start)
+            self.assertEqual(exam.enrollment_deadline, self.enrollment_deadline)
 
     def test_internal_exam_list_returns_only_exam_metadata_in_chronological_order(self):
         response = self.client.get("/internal/exams")
@@ -79,12 +90,19 @@ class AdminServiceTests(unittest.TestCase):
 
         exam_id = self.schedule_exam()
         earlier_date = self.exam_date - timedelta(days=14)
+        earlier_exam = datetime.combine(earlier_date, time(10))
         large_id = 2**63 - 1
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add_all([
-                Exam(id=2, date=self.exam_date, course="Português"),
-                Exam(id=large_id, date=earlier_date, course="Matemática A"),
+                Exam(
+                    id=2, course="Português", date=self.exam_start - timedelta(hours=2),
+                    enrollment_deadline=self.enrollment_deadline - timedelta(hours=2),
+                ),
+                Exam(
+                    id=large_id, course="Matemática A", date=earlier_exam,
+                    enrollment_deadline=earlier_exam - timedelta(hours=1),
+                ),
             ])
 
         response = self.client.get("/internal/exams")
@@ -103,7 +121,9 @@ class AdminServiceTests(unittest.TestCase):
         }).status_code, 302)
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
-            session.add(Exam(id=2, date=self.exam_date, course="Português"))
+            session.add(Exam(
+                id=2, date=self.exam_start, course="Português", enrollment_deadline=self.enrollment_deadline,
+            ))
 
         for requested_exam, requested_student, expected in (
             (exam_id, student_id, True),
@@ -196,7 +216,7 @@ class AdminServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Indica uma data de exame válida".encode(), response.data)
+        self.assertIn("Indica uma data e hora válidas para o exame.".encode(), response.data)
 
     '''
         Verify that a valid CSV enrolls both students and shows their exam and
@@ -226,18 +246,17 @@ class AdminServiceTests(unittest.TestCase):
         displays an error, and leaves the exam database empty.
     '''
     def test_past_exam_date_is_rejected_without_saving(self):
-        today = date(2030, 1, 15)
-        past_date = (today - timedelta(days=1)).isoformat()
-        with patch("as_app.date", wraps=date) as server_date:
-            server_date.today.return_value = today
+        now = datetime(2030, 1, 15, 8)
+        past_date = (now - timedelta(days=1)).isoformat(timespec="minutes")
+        with patch("as_app.exam_now", return_value=now):
             response = self.client.post(
                 "/exams/schedule",
-                data={"course": "Algorithms", "date": past_date},
+                data={**self.exam_form, "date": past_date},
             )
 
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Location", response.headers)
-        self.assertIn(b"Escolhe a data de hoje ou uma data futura para o exame.", response.data)
+        self.assertIn(b"Escolhe uma data e hora futuras para o exame.", response.data)
         self.assertIn(b'value="Algorithms"', response.data)
         self.assertIn(f'value="{past_date}"'.encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
@@ -247,18 +266,69 @@ class AdminServiceTests(unittest.TestCase):
         Verify that today's date is accepted and persisted before redirecting to confirmation.
     '''
     def test_exam_can_be_scheduled_for_today(self):
-        today = date(2030, 1, 15)
-        with patch("as_app.date", wraps=date) as server_date:
-            server_date.today.return_value = today
+        now = datetime(2030, 1, 15, 8)
+        with patch("as_app.exam_now", return_value=now):
             response = self.client.post(
                 "/exams/schedule",
-                data={"course": "Algorithms", "date": today.isoformat()},
+                data={**self.exam_form, "date": "2030-01-15T10:00", "enrollment_deadline": "2030-01-15T09:00"},
             )
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/exams/success")
         with self.app.extensions["admin_session_factory"]() as session:
-            self.assertEqual(session.get(Exam, 1).date, today)
+            self.assertEqual(session.get(Exam, 1).date, datetime(2030, 1, 15, 10))
+
+    def test_schedule_rejects_invalid_times_and_deadlines(self):
+        now = datetime(2030, 1, 15, 8)
+        form = {**self.exam_form, "date": "2030-01-15T10:00", "enrollment_deadline": "2030-01-15T09:00"}
+        invalid_exam_date = "Indica uma data e hora válidas para o exame."
+        invalid_deadline = "Indica uma data e hora válidas para o fecho das inscrições."
+        deadline_order = "O prazo de inscrição tem de ser anterior ao início do exame."
+        local_time_error = "Escolhe uma hora válida e inequívoca na hora de Portugal continental."
+        cases = (
+            ({"date": "2030-01-15"}, invalid_exam_date),
+            ({"date": "2030-01-15T25:00"}, invalid_exam_date),
+            ({"date": "2030-01-15T07:59"}, "Escolhe uma data e hora futuras para o exame."),
+            ({"enrollment_deadline": ""}, invalid_deadline),
+            ({"enrollment_deadline": "2030-01-15T09:00+00:00"}, invalid_deadline),
+            ({"enrollment_deadline": "2030-01-15T10:00"}, deadline_order),
+            ({"enrollment_deadline": "2030-01-16T09:00"}, deadline_order),
+            ({"date": "2030-03-31T01:30"}, local_time_error),
+            ({"date": "2030-10-27T01:30"}, local_time_error),
+        )
+        with patch("as_app.exam_now", return_value=now):
+            for changes, message in cases:
+                with self.subTest(changes=changes):
+                    response = self.client.post("/exams/schedule", data={**form, **changes})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(message, response.text)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Exam.id)))
+
+    def test_enrollment_closes_at_the_deadline_and_rechecks_before_saving(self):
+        exam_id = self.schedule_exam()
+        before_deadline = self.enrollment_deadline - timedelta(minutes=1)
+        url = f"/exams/{exam_id}/enroll"
+
+        def enroll(student_id):
+            return self.client.post(url, data={
+                "file": (io.BytesIO(f"student_id\n{student_id}\n".encode()), "students.csv"),
+            })
+
+        with patch("as_app.exam_now", return_value=before_deadline):
+            self.assertIn(f'href="{url}"', self.client.get("/exams").text)
+            self.assertEqual(enroll(10).status_code, 302)
+        with patch("as_app.exam_now", return_value=self.enrollment_deadline):
+            self.assertNotIn(f'href="{url}"', self.client.get("/exams").text)
+            self.assertEqual(self.client.get(url).status_code, 409)
+            self.assertEqual(enroll(20).status_code, 409)
+        with patch("as_app.exam_now", side_effect=[before_deadline, self.enrollment_deadline]):
+            response = enroll(30)
+            self.assertEqual(response.status_code, 409)
+            self.assertNotIn('name="file"', response.text)
+
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertEqual(session.scalars(select(Enrollment.student_id)).all(), [10])
 
     '''
         Verify that repeated student IDs, including equivalent numeric forms,
@@ -432,7 +502,7 @@ class AdminServiceTests(unittest.TestCase):
             session.add(Enrollment(exam_id=first_exam_id, student_id=10))
         response = self.client.post(
             "/exams/schedule",
-            data={"course": "Databases", "date": self.exam_date.isoformat()},
+            data={**self.exam_form, "course": "Databases"},
         )
         self.assertEqual(response.status_code, 302)
 
@@ -495,7 +565,7 @@ class AdminServiceTests(unittest.TestCase):
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add(Exam(
-                id=exam_id, date=self.exam_date, course="Algorithms"
+                id=exam_id, date=self.exam_start, course="Algorithms", enrollment_deadline=self.enrollment_deadline,
             ))
             session.flush()
             session.add_all(
@@ -692,14 +762,14 @@ class AdminServiceTests(unittest.TestCase):
         for course, message in (("", "A disciplina é obrigatória.".encode()), ("A" * 201, "O nome da disciplina pode ter até 200 caracteres.".encode())):
             with self.subTest(course=course):
                 response = self.client.post("/exams/schedule", data={
-                    "course": course, "date": self.exam_date.isoformat(),
+                    **self.exam_form, "course": course,
                 })
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertIn(message, response.data)
                 self.assertIn(f'value="{course}"'.encode(), response.data)
-                self.assertIn(f'value="{self.exam_date.isoformat()}"'.encode(), response.data)
+                self.assertIn(f'value="{self.exam_form["date"]}"'.encode(), response.data)
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Exam.id)))
         self.assertNotIn(b'class="message error"', self.client.get("/exams/schedule").data)
@@ -919,8 +989,7 @@ class AdminServiceTests(unittest.TestCase):
         self.client.post(f"/exams/{exam_id}/enroll", data={
             "file": (io.BytesIO(b"student_id\n10\n"), "students.csv"),
         })
-        with patch("as_app.date", wraps=date) as server_date:
-            server_date.today.return_value = self.exam_date + timedelta(days=1)
+        with patch("as_app.exam_now", return_value=self.enrollment_deadline + timedelta(days=1)):
             with patch("as_app.ServerProxy", return_value=self.default_proxy):
                 response = self.client.post(f"/exams/{exam_id}/order-printing")
             listing = self.client.get("/exams")
@@ -934,7 +1003,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertNotIn(f'href="/exams/{exam_id}/enroll"'.encode(), listing.data)
 
     '''
-        Verify that printing and additional enrollment remain allowed on the exam date.
+        Verify that printing and additional enrollment remain allowed on the exam date before the deadline.
     '''
     def test_printing_on_exam_date_is_allowed(self):
         exam_id = self.schedule_exam()
@@ -943,8 +1012,7 @@ class AdminServiceTests(unittest.TestCase):
         })
         proxy = MagicMock()
         proxy.__enter__.return_value.print_exam.return_value = True
-        with patch("as_app.date", wraps=date) as server_date:
-            server_date.today.return_value = self.exam_date
+        with patch("as_app.exam_now", return_value=self.enrollment_deadline - timedelta(minutes=1)):
             with patch("as_app.ServerProxy", return_value=proxy):
                 response = self.client.post(f"/exams/{exam_id}/order-printing")
                 enrollment_response = self.client.post(f"/exams/{exam_id}/enroll", data={
@@ -969,15 +1037,14 @@ class AdminServiceTests(unittest.TestCase):
         proxy.__enter__.return_value.print_exam.return_value = True
         with patch("as_app.ServerProxy", return_value=proxy):
             self.client.post(f"/exams/{exam_id}/order-printing")
-        with patch("as_app.date", wraps=date) as server_date:
-            server_date.today.return_value = self.exam_date + timedelta(days=1)
+        with patch("as_app.exam_now", return_value=self.enrollment_deadline + timedelta(days=1)):
             with patch("as_app.ServerProxy") as server_proxy:
                 for method in ("GET", "POST"):
                     response = self.client.open(f"/exams/{exam_id}/enroll", method=method, data={
                         "file": (io.BytesIO(b"student_id\n20\n"), "students.csv"),
                     })
                     self.assertEqual(response.status_code, 409)
-                    self.assertIn("O prazo de inscrição terminou na data do exame.".encode(), response.data)
+                    self.assertIn("O prazo de inscrição deste exame terminou.".encode(), response.data)
                     self.assertNotIn(b'name="file"', response.data)
                 server_proxy.assert_not_called()
             listing = self.client.get("/exams")
@@ -1157,28 +1224,6 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("As inscrições mudaram durante a atualização do PDF.".encode(), response.data)
         self.assertEqual(proxy.__enter__.return_value.print_exam.call_count, 3)
-
-    '''
-        Verify that opening a legacy database preserves existing exam data
-        and retains exactly the required exam and enrollment columns.
-    '''
-    def test_existing_sqlite_database_keeps_the_required_exam_columns(self):
-        database_path = Path(self.temp_dir.name) / "legacy.sqlite"
-        with closing(sqlite3.connect(database_path)) as connection:
-            connection.execute("CREATE TABLE exams (id INTEGER PRIMARY KEY, date DATE NOT NULL, course VARCHAR(200) NOT NULL)")
-            connection.execute("INSERT INTO exams (id, date, course) VALUES (1, ?, 'Existing exam')", (self.exam_date.isoformat(),))
-            connection.commit()
-        legacy_app = create_app(database_url=f"sqlite:///{database_path.as_posix()}")
-        try:
-            with legacy_app.extensions["admin_session_factory"]() as session:
-                exam = session.get(Exam, 1)
-                self.assertEqual(exam.course, "Existing exam")
-            with legacy_app.extensions["admin_engine"].connect() as connection:
-                self.assertEqual({row[1] for row in connection.exec_driver_sql("PRAGMA table_info(exams)")}, {"id", "date", "course"})
-                self.assertEqual({row[1] for row in connection.exec_driver_sql("PRAGMA table_info(enrolled_students)")}, {"exam_id", "student_id"})
-        finally:
-            legacy_app.extensions["admin_engine"].dispose()
-
 
 if __name__ == "__main__":
     unittest.main()

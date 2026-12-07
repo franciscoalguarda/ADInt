@@ -156,8 +156,9 @@ Para importar:
 4. Confirma a mensagem de sucesso e os quatro utilizadores na listagem.
 
 Os números civis dos CSV de teste são fictícios. Ao importar `test_users.csv`
-numa base nova, os quatro alunos recebem os IDs internos `1` a `4`, usados nos
-CSV de inscrições de teste do Admin. Numa base que já tenha contas, consulta a
+numa base nova, os primeiros quatro alunos recebem os IDs internos `1` a `4`
+e os seis alunos no fim do ficheiro recebem os IDs `9` a `14`. Os CSV de
+inscrições do Admin usam esses IDs. Numa base que já tenha contas, consulta a
 listagem para saber os IDs gerados.
 
 A importação procura contas pelo nome e ignora uma linha quando todos os dados

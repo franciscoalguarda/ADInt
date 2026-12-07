@@ -5,13 +5,13 @@
   <h2>Inscrições de alunos</h2>
   {% if enrollments %}
     <table>
-      <thead><tr><th>Identificador do exame</th><th>Disciplina</th><th>Data do exame</th><th>Identificador do aluno</th></tr></thead>
+      <thead><tr><th>Identificador do exame</th><th>Disciplina</th><th>Data e hora do exame</th><th>Identificador do aluno</th></tr></thead>
       <tbody>
         {% for enrollment in enrollments %}
           <tr>
             <td>{{ enrollment.exam.id }}</td>
             <td>{{ enrollment.exam.course }}</td>
-            <td>{{ enrollment.exam.date.isoformat() }}</td>
+            <td>{{ enrollment.exam | exam_schedule }}</td>
             <td>{{ enrollment.student_id }}</td>
           </tr>
         {% endfor %}

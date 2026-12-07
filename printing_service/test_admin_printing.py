@@ -2,7 +2,7 @@ import io
 import os
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from xmlrpc.client import dumps, loads
@@ -70,7 +70,8 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.addCleanup(rpc_patch.stop)
         self.exam_date = date.today() + timedelta(days=7)
         self.assertEqual(self.client.post("/exams/schedule", data={
-            "course": "Algorithms", "date": self.exam_date.isoformat(),
+            "course": "Algorithms", "date": f"{self.exam_date.isoformat()}T10:00",
+            "enrollment_deadline": f"{self.exam_date.isoformat()}T09:00",
         }).status_code, 302)
 
     def enroll(self, student_ids):
@@ -183,8 +184,8 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.client.post("/exams/1/order-printing")
         original = self.snapshot()
         calls = len(self.proxy.calls)
-        with patch.object(self.admin_module, "date", wraps=date) as admin_date:
-            admin_date.today.return_value = self.exam_date + timedelta(days=1)
+        now = datetime.combine(self.exam_date + timedelta(days=1), time())
+        with patch.object(self.admin_module, "exam_now", return_value=now):
             with patch(f"{create_printing_app.__module__}.date", wraps=date) as printing_date:
                 printing_date.today.return_value = self.exam_date + timedelta(days=1)
                 enrollment_response = self.enroll([30])
@@ -195,7 +196,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
                 self.proxy.print_exam("1", self.exam_date.isoformat(), "Algorithms", ["10", "20"])
         self.assertEqual(response.status_code, 302)
         self.assertEqual(enrollment_response.status_code, 409)
-        self.assertIn("O prazo de inscrição terminou na data do exame.".encode(), enrollment_response.data)
+        self.assertIn("O prazo de inscrição deste exame terminou.".encode(), enrollment_response.data)
         self.assertEqual(len(self.proxy.calls), calls + 2)
         self.assertEqual(self.snapshot(), original)
         self.assertEqual((self.root / "output" / "exam_1.pdf").read_bytes(), original[0])

@@ -2,6 +2,25 @@
 {% extends 'layout.html' %}
 {% block title %}Importar utilizadores — Serviço de utilizadores{% endblock %}
 
+{% block page_styles %}
+    <style>
+        .csv-file-picker { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+        .csv-file-control { position: relative; display: inline-flex; }
+        .csv-file-control .csv-file-input {
+            position: absolute; inset: 0; width: 100%; height: 100%;
+            box-sizing: border-box; padding: 0; opacity: 0; pointer-events: none;
+        }
+        .csv-file-button {
+            padding: .45rem .6rem; border: 1px solid #ccd2da; border-radius: .25rem;
+            background: #f5f7fa; cursor: pointer;
+        }
+        .csv-file-input:focus + .csv-file-button, .csv-file-button:focus-visible {
+            outline: 2px solid #0759a5; outline-offset: 2px;
+        }
+        #csv-file-name { overflow-wrap: anywhere; }
+    </style>
+{% endblock %}
+
 {% block content %}
     <h2>Importar utilizadores</h2>
 
@@ -13,13 +32,16 @@
           action="{{ url_for('bulk_add_users') }}"
           enctype="multipart/form-data">
 
-        <label for="file">Ficheiro CSV
-            <input type="file"
-                   id="file"
-                   name="file"
-                   accept=".csv,text/csv"
-                   required>
-        </label>
+        <div>
+            <label for="file">Ficheiro CSV</label>
+            <div class="csv-file-picker">
+                <div class="csv-file-control">
+                    <input type="file" id="file" name="file" accept=".csv,text/csv" required>
+                    <button type="button" id="csv-file-button" class="csv-file-button" hidden>Escolher ficheiro</button>
+                </div>
+                <span id="csv-file-name" aria-live="polite" hidden></span>
+            </div>
+        </div>
 
         <button type="submit">Importar utilizadores</button>
     </form>
@@ -33,5 +55,25 @@ Ana Silva,temporaria123,Student,Matemática A|Física e Química A,01000001
 João Pereira,temporaria456,Professor|Exam invigilator,Matemática A,
 Maria Costa,temporaria789,Exam invigilator,,
 Pedro Santos,temporaria012,Administrator,,</code></pre>
+
+    <script>
+        const csvInput = document.getElementById('file');
+        const csvButton = document.getElementById('csv-file-button');
+        const csvFileName = document.getElementById('csv-file-name');
+
+        function showSelectedFile() {
+            const file = csvInput.files[0];
+            csvFileName.textContent = file ? file.name : 'Nenhum ficheiro selecionado';
+            csvInput.setCustomValidity(file ? '' : 'Seleciona um ficheiro CSV.');
+        }
+
+        csvInput.addEventListener('change', showSelectedFile);
+        csvButton.addEventListener('click', () => csvInput.click());
+        showSelectedFile();
+        csvInput.classList.add('csv-file-input');
+        csvInput.tabIndex = -1;
+        csvButton.hidden = false;
+        csvFileName.hidden = false;
+    </script>
 
 {% endblock %}

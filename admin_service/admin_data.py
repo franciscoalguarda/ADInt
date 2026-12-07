@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Date, ForeignKey, Integer, String
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -7,8 +7,9 @@ class Exam(Base):
     __tablename__ = "exams"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    date = Column(Date, nullable=False)
+    date = Column(DateTime, nullable=False)
     course = Column(String(200), nullable=False)
+    enrollment_deadline = Column(DateTime, nullable=False)
 
     def __repr__(self):
         return f"<Exam(id={self.id}, course={self.course!r}, date={self.date})>"

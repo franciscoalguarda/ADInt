@@ -8,10 +8,15 @@
       <input id="course" name="course" maxlength="200" required
              value="{{ request.form.get('course', '') }}">
     </label>
-    <label for="date">Data do exame
-      <input id="date" name="date" type="date" required
+    <label for="date">Data e hora do exame
+      <input id="date" name="date" type="datetime-local" required aria-describedby="schedule-time-help"
              value="{{ request.form.get('date', '') }}">
     </label>
+    <label for="enrollment_deadline">Fecho das inscrições
+      <input id="enrollment_deadline" name="enrollment_deadline" type="datetime-local" required
+             aria-describedby="schedule-time-help" value="{{ request.form.get('enrollment_deadline', '') }}">
+    </label>
+    <p id="schedule-time-help">Os horários usam a hora de Portugal continental. O fecho tem de ser anterior ao início do exame.</p>
     <button type="submit">Agendar exame</button>
   </form>
 {% endblock %}

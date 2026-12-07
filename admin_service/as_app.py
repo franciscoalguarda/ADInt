@@ -2,11 +2,12 @@ import csv
 import io
 import os
 import re
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.parsers.expat import ExpatError
 from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
+from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
@@ -22,6 +23,7 @@ else:
 
 
 MAX_IDENTIFIER = 2**63 - 1
+EXAM_TIME_ZONE = ZoneInfo("Europe/Lisbon")
 
 
 class TimeoutTransport(Transport):
@@ -61,8 +63,11 @@ def get_error_message(reason, **details):
     messages = {
         "missing_course": "A disciplina é obrigatória.",
         "long_course": "O nome da disciplina pode ter até 200 caracteres.",
-        "invalid_exam_date": "Indica uma data de exame válida.",
-        "past_exam_date": "Escolhe a data de hoje ou uma data futura para o exame.",
+        "invalid_exam_date": "Indica uma data e hora válidas para o exame.",
+        "past_exam_date": "Escolhe uma data e hora futuras para o exame.",
+        "invalid_enrollment_deadline": "Indica uma data e hora válidas para o fecho das inscrições.",
+        "enrollment_deadline_not_before_exam": "O prazo de inscrição tem de ser anterior ao início do exame.",
+        "ambiguous_exam_time": "Escolhe uma hora válida e inequívoca na hora de Portugal continental.",
         "missing_file": "Seleciona um ficheiro CSV.",
         "invalid_csv_extension": "Só são aceites ficheiros CSV.",
         "invalid_csv_encoding": "O ficheiro CSV deve estar codificado em UTF-8.",
@@ -80,7 +85,7 @@ def get_error_message(reason, **details):
         "printing_unavailable": "O serviço de impressão está indisponível. Tenta novamente.",
         "printing_failed": "O serviço de impressão não conseguiu concluir o pedido. Tenta novamente.",
         "printing_rejected": "O serviço de impressão recusou o pedido.",
-        "past_enrollment_date": "O prazo de inscrição terminou na data do exame.",
+        "enrollment_closed": "O prazo de inscrição deste exame terminou.",
         "printing_changed": "As inscrições mudaram durante a atualização do PDF. Pede novamente a impressão.",
     }
     return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
@@ -100,6 +105,26 @@ def get_exam_or_404(session, exam_id):
 def begin_sqlite_write(session):
     if session.bind.dialect.name == "sqlite":
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def exam_now():
+    # Scheduling fields in SQLite represent local time in this fixed time zone.
+    return datetime.now(EXAM_TIME_ZONE).replace(tzinfo=None)
+
+
+def parse_exam_datetime(value, reason):
+    try:
+        local_time = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(reason) from error
+    if local_time.tzinfo is not None or local_time.isoformat(timespec="minutes") != value:
+        raise ValueError(reason)
+
+    first_offset = local_time.replace(tzinfo=EXAM_TIME_ZONE, fold=0).utcoffset()
+    second_offset = local_time.replace(tzinfo=EXAM_TIME_ZONE, fold=1).utcoffset()
+    if first_offset != second_offset:
+        raise ValueError("ambiguous_exam_time")
+    return local_time
 
 
 def create_app(database_url=None, printing_rpc_url=None):
@@ -137,6 +162,10 @@ def create_app(database_url=None, printing_rpc_url=None):
     )
     app.extensions["admin_engine"] = engine
 
+    @app.template_filter("exam_schedule")
+    def format_exam_schedule(exam):
+        return exam.date.strftime("%Y-%m-%d %H:%M")
+
     # Display the home page with the total numbers of exams and enrollments.
     @app.route("/")
     def index():
@@ -164,17 +193,18 @@ def create_app(database_url=None, printing_rpc_url=None):
                     raise ValueError("missing_course")
                 if len(course) > 200:
                     raise ValueError("long_course")
-                try:
-                    exam_date = date.fromisoformat(exam_date_value)
-                except ValueError as error:
-                    raise ValueError("invalid_exam_date") from error
-
-                if exam_date < date.today():
+                starts_at = parse_exam_datetime(exam_date_value, "invalid_exam_date")
+                if starts_at <= exam_now():
                     raise ValueError("past_exam_date")
+
+                deadline_value = request.form.get("enrollment_deadline", "").strip()
+                deadline = parse_exam_datetime(deadline_value, "invalid_enrollment_deadline")
+                if deadline >= starts_at:
+                    raise ValueError("enrollment_deadline_not_before_exam")
 
                 session_factory = current_app.extensions["admin_session_factory"]
                 with session_factory.begin() as session:
-                    session.add(Exam(date=exam_date, course=course))
+                    session.add(Exam(date=starts_at, course=course, enrollment_deadline=deadline))
             except ValueError as error:
                 error_message = get_error_message(str(error))
             else:
@@ -187,11 +217,11 @@ def create_app(database_url=None, printing_rpc_url=None):
     def list_exams():
         return render_exams()
 
-    def load_exams():
+    def load_exams(date_order=Exam.date):
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
             return session.scalars(
-                select(Exam).order_by(Exam.date, Exam.id)
+                select(Exam).order_by(date_order, Exam.id)
             ).all()
 
     @app.get("/internal/exams")
@@ -199,10 +229,10 @@ def create_app(database_url=None, printing_rpc_url=None):
         return jsonify([
             {
                 "exam_id": str(exam.id),
-                "exam_date": exam.date.isoformat(),
+                "exam_date": exam.date.date().isoformat(),
                 "course_name": exam.course,
             }
-            for exam in load_exams()
+            for exam in load_exams(func.date(Exam.date))
         ])
 
     @app.get("/internal/exams/<int(signed=True):exam_id>/enrollments/<int(signed=True):student_id>")
@@ -263,8 +293,11 @@ def create_app(database_url=None, printing_rpc_url=None):
 
     # Load exams in chronological order and render any error or success message.
     def render_exams(error=None, success=None):
-        return render_template("listExams.html", exams=load_exams(), error=error, success=success,
-                               today=date.today())
+        exams = load_exams()
+        now = exam_now()
+        closed_exam_ids = {exam.id for exam in exams if now >= exam.enrollment_deadline}
+        return render_template("listExams.html", exams=exams, closed_exam_ids=closed_exam_ids,
+                               error=error, success=success)
 
     # Display the exam list with confirmation that an exam was scheduled.
     @app.get("/exams/success")
@@ -276,18 +309,21 @@ def create_app(database_url=None, printing_rpc_url=None):
     def printing_order_success():
         return render_exams(success="Pedido de impressão enviado com sucesso.")
 
-    # Import new student enrollments from CSV, blocking exams with a past date.
+    def render_closed_enrollment(exam):
+        return render_template(
+            "enrollStudents.html", exam=exam,
+            error=get_error_message("enrollment_closed"), enrollment_closed=True,
+        ), 409
+
+    # Import new student enrollments from CSV before the exam's deadline.
     @app.route("/exams/<int:exam_id>/enroll", methods=["GET", "POST"])
     def enroll_students(exam_id):
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
             exam = get_exam_or_404(session, exam_id)
 
-        if exam.date < date.today():
-            return render_template(
-                "enrollStudents.html", exam=exam,
-                error=get_error_message("past_enrollment_date"), enrollment_closed=True,
-            ), 409
+        if exam_now() >= exam.enrollment_deadline:
+            return render_closed_enrollment(exam)
 
         error_message = None
         if request.method == "POST":
@@ -355,8 +391,8 @@ def create_app(database_url=None, printing_rpc_url=None):
                 with session_factory.begin() as session:
                     begin_sqlite_write(session)
                     current_exam = get_exam_or_404(session, exam_id)
-                    if current_exam.date < date.today():
-                        raise ValueError("past_enrollment_date")
+                    if exam_now() >= current_exam.enrollment_deadline:
+                        return render_closed_enrollment(current_exam)
                     existing_ids = set(
                         session.scalars(
                             select(Enrollment.student_id).where(
@@ -432,7 +468,7 @@ def create_app(database_url=None, printing_rpc_url=None):
         for _ in range(3):
             with session_factory() as session:
                 exam = get_exam_or_404(session, exam_id)
-                exam_data = (exam.id, exam.date.isoformat(), exam.course)
+                exam_data = (exam.id, exam.date.date().isoformat(), exam.course)
                 student_ids = session.scalars(select(Enrollment.student_id).where(
                     Enrollment.exam_id == exam_id
                 ).order_by(Enrollment.student_id)).all()

@@ -1094,6 +1094,8 @@ class UserServiceTests(unittest.TestCase):
         self.assertNotIn("Location", response.headers)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b'enctype="multipart/form-data"', response.data)
+        self.assertRegex(response.text, r'<button type="button" id="csv-file-button"[^>]*>Escolher ficheiro</button>')
+        self.assertIn(">Importar utilizadores</button>", response.text)
         self.assertIn("Ficheiro CSV inválido.", response.text)
 
     '''

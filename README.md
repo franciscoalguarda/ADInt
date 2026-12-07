@@ -79,13 +79,16 @@ de dados dos serviços.
 | `/exams/<exam_id>/order-printing` | POST | AD_3: enviar pedido XML-RPC. |
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão. |
 
-Modelos SQLAlchemy em `admin_service/admin_data.py`: `Exam` e `Enrollment`.
-`Exam` contém apenas `id`, `date` e `course`; `Enrollment`, `exam_id` e `student_id`.
+Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
+`Exam` guarda `id`, `date`, `course` e `enrollment_deadline`. O campo `date`
+contém a data e a hora de início.
+`Enrollment` guarda `exam_id` e `student_id`.
 Inscrever alunos apenas guarda as inscrições. A ação **Pedir impressão** gera
 ou atualiza o PDF com todos os alunos inscritos nesse momento, através de
 `print_exam` por XML-RPC.
-As inscrições são bloqueadas após a data do exame; o próprio dia continua
-permitido. Os pedidos de impressão continuam disponíveis depois dessa data.
+As inscrições fecham à hora configurada, que pode ser no próprio dia desde que
+seja anterior ao início do exame. Os pedidos de impressão continuam disponíveis
+após o fecho.
 O CSV aceita apenas uma coluna de identificação, `student_id`
 ou `student_identifier`.
 

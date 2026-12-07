@@ -54,15 +54,20 @@ das listagens não apresentam mensagens de sucesso.
 
 ## Validação e dados
 
-O agendamento exige uma unidade curricular com até 200 caracteres e uma data
-igual ou posterior à data atual do servidor. O identificador do exame é gerado
-pela base de dados. IDs de exame inexistentes ou fora do intervalo positivo
-de 64 bits nos URLs devolvem HTTP 404.
-Depois da data do exame, novas inscrições são bloqueadas, mas no próprio dia,
-continuam permitidas. O bloqueio é aplicado no servidor e a ação de inscrição
-deixa de estar disponível na listagem. O acesso ao formulário de inscrição de
-um exame passado devolve HTTP 409. Os pedidos de impressão continuam disponíveis
-depois da data do exame, usando os alunos já inscritos.
+O agendamento exige uma unidade curricular com até 200 caracteres, uma data e
+hora de início futuras e uma data e hora de fecho das inscrições. Os horários são
+interpretados ao minuto em `Europe/Lisbon`. O fecho pode ser no dia do exame ou
+num dia anterior e tem de ocorrer antes do início da prova. A hora de início e o
+prazo aparecem na listagem de exames. A base de dados gera o ID do exame. IDs de
+exame inexistentes ou fora do intervalo positivo de 64 bits devolvem HTTP 404.
+
+A partir do instante de fecho, a listagem deixa de mostrar a ação de inscrição
+e a rota de inscrição devolve HTTP 409. O servidor volta a verificar o prazo
+na transação de escrita do CSV. O campo `date` guarda o dia e a hora de início,
+e `enrollment_deadline` é obrigatório. Para testar uma alteração ao esquema,
+para os serviços, executa `python clean.py --databases-only` e volta a iniciá-los.
+A impressão usa os alunos já inscritos e está disponível após o fecho e depois
+do exame.
 
 O ficheiro de inscrições deve ter extensão `.csv`, usar UTF-8 com ou sem BOM
 e conter apenas uma coluna de identificação: `student_id` ou `student_identifier`.
@@ -72,9 +77,14 @@ sem distinguir maiúsculas de minúsculas e devem ser únicos. Cada identificado
 é um inteiro positivo até `9223372036854775807`. Colunas adicionais são aceites
 quando declaradas no cabeçalho.
 
-Para experimentar duas importações no mesmo exame, usar primeiro
-[example_students.csv](example_students.csv) e depois
-[example_students_extra.csv](example_students_extra.csv).
+Para testar a partir de bases vazias, importa [test_users.csv](../user_service/test_users.csv)
+no serviço de utilizadores. Os primeiros quatro registos são os alunos com IDs
+`1` a `4`. Agenda um exame de Matemática A com inscrições abertas e importa
+[test_students.csv](test_students.csv) e depois [test_students_extra.csv](test_students_extra.csv).
+Para inscrever também os seis alunos com IDs `9` a `14`, importa
+[test_students_more.csv](test_students_more.csv).
+A coluna `student_name` identifica os alunos para quem lê o ficheiro. O Admin
+usa `student_id` para registar a inscrição.
 
 A importação ignora IDs repetidos no ficheiro e alunos já inscritos nesse exame,
 guardando apenas as novas inscrições. Um aluno inscrito noutro exame continua
@@ -86,11 +96,11 @@ Os IDs fornecidos não são validados na base de dados desse serviço.
 Os modelos `Exam` e `Enrollment` estão em `admin_data.py`. As chaves estrangeiras
 são ativadas em cada ligação SQLite para impedir inscrições em exames
 inexistentes. A remoção direta de um exame elimina as respetivas inscrições.
-O esquema mantém os campos indicados no enunciado:
+O modelo contém os seguintes campos.
 
 | Modelo | Campos |
 | --- | --- |
-| `Exam` | `id`, `date`, `course` |
+| `Exam` | `id`, `date`, `course`, `enrollment_deadline` |
 | `Enrollment` | `exam_id`, `student_id` |
 
 ## Impressão por XML-RPC
@@ -139,8 +149,7 @@ sem criar nem modificar `admin_service/admin.sqlite`.
 Verificam validações, importação atómica das novas inscrições, exclusão de duplicados,
 contagem de novas inscrições, preservação dos campos, mensagens
 sem cookies, confirmações, IDs de 64 bits e integridade das inscrições.
-Também cobrem o bloqueio das inscrições por data, a impressão após o exame e apenas por pedido explícito,
-a independência das inscrições face ao Printing e a preservação da estrutura
-pedida para a base de dados. Os testes de integração entre
+Também cobrem o fecho das inscrições ao minuto, a impressão após o exame e a
+independência das inscrições face ao Printing. Os testes de integração entre
 Admin e Printing estão em `printing_service/test_admin_printing.py` e são
 executados com os testes do Printing Service.
