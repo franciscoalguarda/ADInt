@@ -14,6 +14,7 @@ python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r admin_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r printing_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r correction_service\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r grades_service\requirements.txt
 ```
 
 Iniciar cada aplicação numa janela PowerShell diferente, sempre a partir da
@@ -24,6 +25,7 @@ raiz:
 .\venv\Scripts\python.exe admin_service\as_app.py
 .\venv\Scripts\python.exe printing_service\ps_app.py
 .\venv\Scripts\python.exe correction_service\cs_app.py
+.\venv\Scripts\python.exe grades_service\grades_app.py
 ```
 
 | Serviço | URL | Base de dados |
@@ -32,6 +34,7 @@ raiz:
 | Admin Service | <http://127.0.0.1:5002> | `admin_service\admin.sqlite` |
 | Printing Service | <http://127.0.0.1:5003> | `printing_service\printing.sqlite` |
 | Correction Service | <http://127.0.0.1:5004> | `correction_service\corrections.sqlite` |
+| Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
 
 As aplicações correm em modo de desenvolvimento. Na Parte 1 não há
 autenticação. Cada serviço persiste apenas os dados da sua responsabilidade.
@@ -137,6 +140,15 @@ associa a identidade do aluno à folha nem filtra listas por utilizador.
 
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
 `ProfessorAssignment`, `ExamCorrectionPdf` e `QuestionCorrection`.
+
+### Grades Service
+
+Implementa o armazenamento de notas da D10, identificado por exame, caderno
+e questão. A operação `PUT /internal/exams/<exam_id>/sheets/<sheet_id>/questions/<question_number>/grade`
+é interna e exige a credencial partilhada configurada em
+`GRADES_CORRECTION_SECRET`. O Correction ainda não sincroniza as notas nesta
+tarefa; essa integração pertence à D11. Detalhes de execução, payload e erros
+estão em [grades_service/README.md](grades_service/README.md).
 
 ## Testes
 
