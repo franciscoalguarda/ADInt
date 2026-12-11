@@ -1,15 +1,51 @@
 name,password,role,courses,civil_id
-Ana Silva,TesteAdmin123!,Student,Matemática A,01000001
-Bruno Costa,TesteProf123!,Student,Matemática A,01000002
-Carla Santos,TesteVigilante123!,Student,Matemática A,01000003
-Diogo Ferreira,TesteAluno123!,Student,Matemática A,01000004
-Eva Martins,TesteMulti123!,Professor|Exam invigilator,Matemática A,
-João Pereira,teste2001,Professor,Matemática A,
-Maria Lopes,teste3001,Exam invigilator,,
-Pedro Ramos,teste4001,Administrator,,
-Beatriz Almeida,TesteAluno05!,Student,Matemática A,01000005
-Gonçalo Martins,TesteAluno06!,Student,Matemática A,01000006
-Inês Rocha,TesteAluno07!,Student,Matemática A,01000007
-Miguel Pires,TesteAluno08!,Student,Matemática A,01000008
-Leonor Sousa,TesteAluno09!,Student,Matemática A,01000009
-Tiago Gomes,TesteAluno10!,Student,Matemática A,01000010
+Ana Silva,teste1,Student,Matemática A,01000001
+Bruno Costa,teste2,Student,Matemática A,01000002
+Carla Santos,teste3,Student,Matemática A,01000003
+Diogo Ferreira,teste4,Student,Matemática A,01000004
+Eva Martins,teste5,Professor|Exam invigilator,Matemática A,
+João Pereira,teste6,Professor,Matemática A,
+Maria Lopes,teste7,Exam invigilator,,
+Pedro Ramos,teste8,Administrator,,
+Beatriz Almeida,teste9,Student,Matemática A,01000005
+Gonçalo Martins,teste10,Student,Matemática A,01000006
+Inês Rocha,teste11,Student,Matemática A,01000007
+Miguel Pires,teste12,Student,Matemática A,01000008
+Leonor Sousa,teste13,Student,Matemática A,01000009
+Tiago Gomes,teste14,Student,Matemática A,01000010
+Rita Neves,teste15,Student,Física e Química A,00000015
+Afonso Ribeiro,teste16,Student,Matemática A,00000016
+Alice Mendes,teste17,Student,Matemática A|Português,00000017
+André Campos,teste18,Student,Matemática A|Física e Química A,00000018
+Bárbara Teixeira,teste19,Student,Matemática A|Biologia e Geologia,00000019
+Bernardo Lima,teste20,Student,Matemática A,00000020
+Carolina Lopes,teste21,Student,Matemática A|Economia A,00000021
+Catarina Gomes,teste22,Student,Matemática A|Português,00000022
+Daniel Rocha,teste23,Student,Matemática A|Física e Química A,00000023
+Duarte Correia,teste24,Student,Matemática A,00000024
+Eduardo Nunes,teste25,Student,Matemática A|Física e Química A|Português,00000025
+Filipa Martins,teste26,Student,Matemática A|Biologia e Geologia,00000026
+Francisco Almeida,teste27,Student,Matemática A,00000027
+Gabriela Pinto,teste28,Student,Matemática A|Português,00000028
+Helena Duarte,teste29,Student,Matemática A|Física e Química A,00000029
+Hugo Pinto,teste30,Student,Português,00000030
+Isabel Dias,teste31,Student,Português|História A,00000031
+Jaime Santos,teste32,Student,Física e Química A|Biologia e Geologia,00000032
+Júlia Carvalho,teste33,Student,Biologia e Geologia|Português,00000033
+Luís Oliveira,teste34,Student,Economia A|Português,00000034
+Madalena Sousa,teste35,Professor,Matemática A|Física e Química A,
+Manuel Costa,teste36,Professor,Português,
+Marta Faria,teste37,Professor,Biologia e Geologia|Física e Química A,
+Matilde Lopes,teste38,Professor,Português|História A,
+Nuno Fonseca,teste39,Professor,Matemática A,
+Olga Marques,teste40,Professor,Economia A|Matemática A,
+Patrícia Ribeiro,teste41,Professor,Física e Química A|Matemática A,
+Paulo Reis,teste42,Professor|Exam invigilator,Matemática A|Português,
+Raquel Sousa,teste43,Professor|Exam invigilator,Física e Química A,
+Ricardo Neves,teste44,Professor|Exam invigilator,Matemática A|Biologia e Geologia,
+Sara Lopes,teste45,Professor|Exam invigilator,História A|Português,
+Sofia Reis,teste46,Professor|Exam invigilator,Economia A|Matemática A,
+Teresa Freitas,teste47,Exam invigilator,,
+Tomás Rios,teste48,Exam invigilator,,
+Vasco Ramos,teste49,Exam invigilator,,
+Vitória Matos,teste50,Administrator,,

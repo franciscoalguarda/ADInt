@@ -1,8 +1,12 @@
+import csv
 import io
+import json
 import os
+import re
 import tempfile
 import threading
 import unittest
+from base64 import b64decode
 from datetime import date, datetime, time, timedelta
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 
 from admin_data import Enrollment, Exam
 with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
-    from as_app import TimeoutSafeTransport, TimeoutTransport, create_app
+    from as_app import TimeoutSafeTransport, TimeoutTransport, create_app, load_student_eligibility
 
 
 TEST_COURSES = {7: "Algorithms", 8: "Matemática A", 9: "Português", 10: "Databases"}
@@ -40,6 +44,9 @@ class AdminServiceTests(unittest.TestCase):
         rpc_patch.start()
         self.addCleanup(rpc_patch.stop)
         self.catalog = self.enterContext(patch("as_app.load_course_catalog", return_value=TEST_COURSES))
+        self.eligibility = self.enterContext(patch("as_app.load_student_eligibility", side_effect=(
+            lambda course_id, student_ids: dict.fromkeys(student_ids, "eligible")
+        )))
         self.client = self.app.test_client()
         self.exam_date = date.today() + timedelta(days=7)
         self.exam_start = datetime.combine(self.exam_date, time(10))
@@ -68,6 +75,14 @@ class AdminServiceTests(unittest.TestCase):
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b"Exame agendado com sucesso", response.data)
         return 1
+
+    def read_error_report(self, response):
+        download = re.search(
+            r'href="data:text/csv;charset=utf-8;base64,([^"]+)" download="erros-inscricao\.csv"', response.text,
+        )
+        self.assertIsNotNone(download)
+        contents = b64decode(download[1], validate=True).decode("utf-8-sig")
+        return list(csv.reader(io.StringIO(contents, newline="")))
 
     '''
         Verify that scheduling an exam makes its course and date appear in the exam list.
@@ -354,6 +369,94 @@ class AdminServiceTests(unittest.TestCase):
 
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertEqual(session.scalars(select(Enrollment.student_id)).all(), [10])
+
+    def test_ineligible_csv_reports_all_affected_lines_and_preserves_enrollments(self):
+        exam_id = self.schedule_exam()
+        route = f"/exams/{exam_id}/enroll"
+        self.assertEqual(self.client.post(route, data={
+            "file": (io.BytesIO(b"student_id\n99\n"), "students.csv"),
+        }).status_code, 302)
+        self.eligibility.side_effect = load_student_eligibility
+        self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test/")
+        proxy_url = "http://proxy.test/internal/user/eligibility"
+        results = [
+            {"user_id": "10", "status": "eligible"},
+            {"user_id": "5", "status": "missing_role"},
+            {"user_id": "15", "status": "missing_course"},
+            {"user_id": "99999", "status": "unknown_user"},
+        ]
+        upstream = io.BytesIO(json.dumps(results).encode())
+        upstream.status = 200
+        upstream.geturl = lambda: proxy_url
+        contents = b"student_id,student_name\n010,Ana\n\n5,Eva\n15,Rita\n05,Eva\n99999,Desconhecido\n"
+        with patch("as_app.urlopen", return_value=upstream) as lookup:
+            response = self.client.post(route, data={
+                "file": (io.BytesIO(contents), "students.csv"),
+            })
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Inscrição recusada: <strong>4 linhas com erros.</strong>", response.text)
+        self.assertNotIn("A conta não tem o papel de aluno.", response.text)
+        self.assertEqual(self.read_error_report(response), [
+            ["linha", "student_id", "motivo"],
+            ["4", "5", "A conta não tem o papel de aluno."],
+            ["5", "15", "O aluno não está associado à disciplina do exame."],
+            ["6", "5", "A conta não tem o papel de aluno."],
+            ["7", "99999", "A conta não existe."],
+        ])
+        self.assertIn('name="file"', response.text)
+        lookup.assert_called_once()
+        request = lookup.call_args.args[0]
+        self.assertEqual((request.get_method(), request.full_url), ("POST", proxy_url))
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-admin-secret")
+        self.assertEqual(json.loads(request.data), {
+            "course_id": "7", "role": "Student", "user_ids": ["10", "5", "15", "99999"],
+        })
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertEqual(session.scalars(select(Enrollment.student_id)).all(), [99])
+
+    def test_ineligible_csv_downloads_all_errors_without_listing_them_on_page(self):
+        exam_id = self.schedule_exam()
+        self.eligibility.side_effect = lambda course_id, student_ids: dict.fromkeys(student_ids, "unknown_user")
+        for size in (1, 800, 2000):
+            with self.subTest(size=size):
+                contents = "student_id\n" + "".join(f"{identifier}\n" for identifier in range(1, size + 1))
+                response = self.client.post(f"/exams/{exam_id}/enroll", data={
+                    "file": (io.BytesIO(contents.encode()), "students.csv"),
+                })
+
+                wording = "linha com erros" if size == 1 else "linhas com erros"
+                self.assertEqual(response.status_code, 422)
+                self.assertIn(f"Inscrição recusada: <strong>{size} {wording}.</strong>", response.text)
+                self.assertNotIn("A conta não existe.", response.text)
+                expected_rows = [["linha", "student_id", "motivo"]] + [
+                    [str(identifier + 1), str(identifier), "A conta não existe."]
+                    for identifier in range(1, size + 1)
+                ]
+                self.assertEqual(self.read_error_report(response), expected_rows)
+
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Enrollment.student_id)))
+
+    def test_csv_eligibility_lookup_failure_returns_form_without_writes(self):
+        exam_id = self.schedule_exam()
+        route = f"/exams/{exam_id}/enroll"
+        self.eligibility.side_effect = load_student_eligibility
+        self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test")
+        upstream = io.BytesIO(b'[{"user_id":"20","status":"eligible"}]')
+        upstream.status = 200
+        upstream.geturl = lambda: "http://proxy.test/internal/user/eligibility"
+        with patch("as_app.urlopen", side_effect=[TimeoutError("proxy not responding"), upstream]):
+            for attempt in range(2):
+                response = self.client.post(route, data={
+                    "file": (io.BytesIO(b"student_id\n10\n"), "students.csv"),
+                })
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("Não foi possível verificar a elegibilidade dos alunos.", response.text)
+                self.assertIn('name="file"', response.text)
+                self.assertNotIn("proxy not responding", response.text)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Enrollment.student_id)))
 
     '''
         Verify that repeated student IDs, including equivalent numeric forms,
@@ -1166,7 +1269,7 @@ class AdminServiceTests(unittest.TestCase):
         Verify that the first enrollment succeeds without the Printing Service,
         persists students, and shows a refreshable confirmation without warnings.
     '''
-    def test_first_enrollment_succeeds_when_only_admin_is_running(self):
+    def test_first_enrollment_succeeds_when_printing_is_unavailable(self):
         exam_id = self.schedule_exam()
         with patch("as_app.ServerProxy", side_effect=OSError("service offline")) as server_proxy:
             response = self.client.post(f"/exams/{exam_id}/enroll", data={

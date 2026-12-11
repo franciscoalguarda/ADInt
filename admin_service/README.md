@@ -16,11 +16,15 @@ Na raiz do projeto, com o ambiente virtual `venv`:
 Abrir <http://127.0.0.1:5002>. A base de dados SQLite é criada automaticamente
 em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
 
-Configuração opcional:
+## Configuração
 
 - `ADMIN_DATABASE_URL`: ligação SQLAlchemy à base de dados.
 - `ADMIN_PRINTING_RPC_URL`: endereço XML-RPC do Printing Service;
   por omissão, `http://127.0.0.1:5003`.
+- `ADMIN_PROXY_URL`: endereço do Proxy para consultar o catálogo e a elegibilidade.
+  Por omissão, `http://127.0.0.1:5000`.
+- `ADMIN_PROXY_SECRET`: credencial interna para estas consultas. Define o mesmo
+  valor no Admin e no Proxy.
 
 ## Páginas e endpoints
 
@@ -78,20 +82,32 @@ sem distinguir maiúsculas de minúsculas e devem ser únicos. Cada identificado
 quando declaradas no cabeçalho.
 
 Para testar a partir de bases vazias, importa [test_users.csv](../user_service/test_users.csv)
-no serviço de utilizadores. Os primeiros quatro registos são os alunos com IDs
-`1` a `4`. Agenda um exame de Matemática A com inscrições abertas e importa
-[test_students.csv](test_students.csv) e depois [test_students_extra.csv](test_students_extra.csv).
-Para inscrever também os seis alunos com IDs `9` a `14`, importa
-[test_students_more.csv](test_students_more.csv).
+no serviço de utilizadores. Agenda um exame com inscrições abertas e escolhe os
+CSV da disciplina. Cada lote de Matemática A acrescenta alunos diferentes.
+
+| Disciplina | Ficheiros para inscrição |
+| --- | --- |
+| Matemática A | [test_students.csv](test_students.csv) (6), [test_students_extra.csv](test_students_extra.csv) (6) e [test_students_more.csv](test_students_more.csv) (12). |
+| Português | [test_students_portuguese.csv](test_students_portuguese.csv) (8). |
+| Física e Química A | [test_students_physics.csv](test_students_physics.csv) (6). |
+
 A coluna `student_name` identifica os alunos para quem lê o ficheiro. O Admin
 usa `student_id` para registar a inscrição.
 
-A importação ignora IDs repetidos no ficheiro e alunos já inscritos nesse exame,
+[test_students_eligibility.csv](test_students_eligibility.csv) serve para testar
+a recusa de uma inscrição em Matemática A. O formulário apresenta a contagem de
+quatro linhas com erros. O ficheiro `erros-inscricao.csv`, obtido pelo botão
+**Descarregar relatório de erros**, identifica as linhas 3, 4, 6 e 7 e os seus
+motivos. A inscrição é recusada por inteiro.
+
+A importação consulta a elegibilidade no User através do Proxy, com o papel
+`Student` e a disciplina do exame. Uma falha de ligação ou resposta inválida
+devolve `503`. A presença de alunos inelegíveis devolve `422`, com a contagem e
+um relatório descarregável em CSV com `linha`, `student_id` e `motivo`.
+Para um lote válido, o Admin ignora IDs repetidos e alunos já inscritos no exame,
 guardando apenas as novas inscrições. Um aluno inscrito noutro exame continua
-a poder ser inscrito no exame selecionado. Dados inválidos continuam a anular
-todo o lote; as novas inscrições são guardadas numa única transação.
-As mensagens identificam a linha quando existe um erro nos campos ou no identificador.
-Os IDs fornecidos não são validados na base de dados desse serviço.
+a poder ser inscrito no exame selecionado. As novas inscrições são guardadas
+numa única transação, que volta a verificar o prazo do exame.
 
 Os modelos `Exam` e `Enrollment` estão em `admin_data.py`. As chaves estrangeiras
 são ativadas em cada ligação SQLite para impedir inscrições em exames

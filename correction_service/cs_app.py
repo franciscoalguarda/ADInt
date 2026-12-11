@@ -1,8 +1,13 @@
+import json
 import math
 import os
 import re
+from datetime import datetime
+from http.client import HTTPException as HTTPClientError
 from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import cv2
 import numpy as np
@@ -169,6 +174,41 @@ def positive_identifier(value, reason):
     return identifier
 
 
+def load_exam_options(admin_url):
+    try:
+        catalog_request = Request(
+            f"{admin_url.rstrip('/')}/internal/exams", headers={"Accept": "application/json"},
+        )
+        with urlopen(catalog_request, timeout=3) as response:
+            if response.status != 200:
+                return None
+            rows = json.load(response)
+        if not isinstance(rows, list):
+            return None
+
+        exams = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            exam_id = row.get("exam_id")
+            course_name = row.get("course_name")
+            exam_date = row.get("exam_date")
+            if str(positive_identifier(exam_id, "invalid_exam_id")) != exam_id or exam_id in exams:
+                return None
+            if not isinstance(course_name, str) or not course_name.strip() or not isinstance(exam_date, str):
+                return None
+            starts_at = datetime.fromisoformat(exam_date)
+            if starts_at.utcoffset() is None:
+                return None
+            exams[exam_id] = f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}"
+        return exams
+    except HTTPError as error:
+        error.close()
+        return None
+    except (OSError, ValueError, HTTPClientError):
+        return None
+
+
 def get_record_or_404(session, model, identifier):
     if not 0 < identifier <= 2**63 - 1:
         abort(404)
@@ -187,6 +227,8 @@ def begin_sqlite_write(session):
 def get_error_message(reason, **details):
     messages = {
         "invalid_exam_id": "O identificador do exame deve ser um inteiro positivo de 64 bits.",
+        "exam_not_scheduled": "Seleciona um exame agendado na lista.",
+        "exam_list_unavailable": "Não foi possível carregar os exames agendados. Tenta novamente.",
         "invalid_professor_id": "O identificador do professor deve ser um inteiro positivo de 64 bits.",
         "invalid_question_number": "O número da questão deve ser um inteiro positivo de 64 bits.",
         "invalid_question_range": "O número da questão deve estar entre 1 e 4.",
@@ -221,6 +263,7 @@ def create_app(database_url=None):
         DATABASE_URL=database_url or os.environ.get(
             "CORRECTION_DATABASE_URL", f"sqlite:///{database_path.as_posix()}"
         ),
+        ADMIN_URL=os.environ.get("CORRECTION_ADMIN_URL", "http://127.0.0.1:5002"),
         CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
         MAX_CONTENT_LENGTH=50 * 1024 * 1024,
     )
@@ -261,10 +304,15 @@ def create_app(database_url=None):
 
     @app.route("/assignments", methods=["GET", "POST"])
     def assignments():
+        exams = load_exam_options(app.config["ADMIN_URL"])
+        if exams is None:
+            return render_assignments(exams)
         error_message = None
         if request.method == "POST":
             try:
                 exam_id = positive_identifier(request.form.get("exam_id"), "invalid_exam_id")
+                if str(exam_id) not in exams:
+                    raise ValueError("exam_not_scheduled")
                 professor_id = positive_identifier(request.form.get("professor_id"), "invalid_professor_id")
                 question = positive_identifier(request.form.get("question_number"), "invalid_question_number")
                 if question not in range(1, 5):
@@ -306,18 +354,23 @@ def create_app(database_url=None):
                 error_message = get_error_message("assignment_changed")
             else:
                 return redirect(url_for("assignments_success"))
-        return render_assignments(error=error_message)
+        return render_assignments(exams, error=error_message)
 
-    def render_assignments(error=None, success=None):
+    def render_assignments(exams, error=None, success=None):
+        if exams is None:
+            error = get_error_message("exam_list_unavailable")
         with Session() as session:
             rows = session.scalars(select(ProfessorAssignment).order_by(
                 ProfessorAssignment.exam_id, ProfessorAssignment.question_number
             )).all()
-        return render_template("assignments.html", assignments=rows, error=error, success=success)
+        return render_template(
+            "assignments.html", assignments=rows, exams=exams, error=error, success=success,
+        ), 503 if exams is None else 200
 
     @app.get("/assignments/success")
     def assignments_success():
-        return render_assignments(success="Atribuição do professor guardada com sucesso.")
+        exams = load_exam_options(app.config["ADMIN_URL"])
+        return render_assignments(exams, success="Atribuição do professor guardada com sucesso.")
 
     @app.route("/scans/upload", methods=["GET", "POST"])
     def upload_scan():

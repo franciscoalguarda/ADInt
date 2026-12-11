@@ -72,6 +72,9 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         rpc_patch.start()
         self.addCleanup(rpc_patch.stop)
         self.enterContext(patch.object(as_app, "load_course_catalog", return_value={7: "Algorithms"}))
+        self.enterContext(patch.object(as_app, "load_student_eligibility", side_effect=(
+            lambda course_id, student_ids: dict.fromkeys(student_ids, "eligible")
+        )))
         self.exam_date = date.today() + timedelta(days=7)
         self.assertEqual(self.client.post("/exams/schedule", data={
             "course_id": "7", "date": f"{self.exam_date.isoformat()}T10:00",

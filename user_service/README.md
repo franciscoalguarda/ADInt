@@ -40,6 +40,7 @@ O serviço é iniciado em modo de desenvolvimento, com `debug=True`.
 | `/list_users/sucess` | GET | Listar utilizadores com a confirmação de adição ou importação. |
 | `/users/add` | GET, POST | SU_2: apresentar o formulário e adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: apresentar o formulário e importar um CSV. |
+| `/internal/users/eligibility` | POST | Consultar em lote a existência, o papel e a associação à disciplina. |
 
 ## Autenticação REST (A02)
 
@@ -155,11 +156,14 @@ Para importar:
 3. Seleciona o ficheiro e carrega em **Importar utilizadores**.
 4. Confirma a mensagem de sucesso e os quatro utilizadores na listagem.
 
-Os números civis dos CSV de teste são fictícios. Ao importar `test_users.csv`
-numa base nova, os primeiros quatro alunos recebem os IDs internos `1` a `4`
-e os seis alunos no fim do ficheiro recebem os IDs `9` a `14`. Os CSV de
-inscrições do Admin usam esses IDs. Numa base que já tenha contas, consulta a
-listagem para saber os IDs gerados.
+As contas e os números civis de [test_users.csv](test_users.csv) são fictícios.
+O ficheiro contém 30 alunos, 8 professores, 6 professores que também são
+vigilantes, 4 vigilantes e 2 administradores. Há alunos e professores associados
+a uma ou a várias disciplinas. Numa base vazia, cada conta recebe o ID da sua
+posição no ficheiro, excluindo o cabeçalho. A palavra-passe de teste segue o
+padrão `teste<ID>`, por exemplo `teste2` para o ID `2`. Os CSV de inscrições do
+Admin usam esses IDs. Numa base que já tenha contas, consulta a listagem para
+saber os IDs gerados.
 
 A importação procura contas pelo nome e ignora uma linha quando todos os dados
 coincidem. Para um aluno, confirma também se o número civil coincide com o que
@@ -182,6 +186,16 @@ Ficheiros sem utilizadores, cabeçalhos inválidos, linhas com um número incorr
 de campos e ficheiros com codificação inválida são rejeitados. Linhas vazias são
 ignoradas. Uma segunda importação do mesmo ficheiro não adiciona utilizadores
 nem altera os dados dos existentes.
+
+## Consulta de elegibilidade (D02)
+
+`POST /internal/users/eligibility` recebe `user_ids` (uma lista de IDs), `role`
+(`Student` ou `Professor`) e `course_id`. Os IDs no JSON são textos decimais
+positivos. A chamada usa `USER_PROXY_SECRET` no cabeçalho `Authorization: Bearer`.
+
+Uma resposta `200` contém uma lista de objetos com `user_id` e `status`, pela
+ordem pedida. Os estados são `eligible`, `unknown_user`, `missing_role` e
+`missing_course`. Um pedido malformado devolve `400 invalid_request`.
 
 ## Base de dados
 

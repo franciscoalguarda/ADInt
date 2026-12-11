@@ -58,8 +58,11 @@ O progresso corresponde às respostas corrigidas sobre o total de respostas;
 uma nota zero também conta como correção. Sem digitalizações, apresenta um
 convite para carregar o primeiro PDF. O layout adapta-se a ecrãs pequenos.
 
-Os identificadores de exame e professor são introduzidos manualmente. Cada
-par exame/questão tem uma atribuição, e cada professor só pode ficar responsável
+Na atribuição, o seletor de exame mostra a disciplina, a data e a hora obtidas
+por `GET /internal/exams` do Admin. Define `CORRECTION_ADMIN_URL` se o Admin
+estiver noutro endereço. Por omissão, usa `http://127.0.0.1:5002`.
+O identificador do professor é introduzido manualmente. Cada par exame/questão
+tem uma atribuição, e cada professor só pode ficar responsável
 por uma questão por exame. O mesmo professor pode participar noutros exames.
 É possível trocar o professor enquanto não existir nenhuma resposta corrigida
 para esse exame/questão. Depois da primeira correção, incluindo uma nota zero,

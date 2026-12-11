@@ -1,9 +1,18 @@
 {# Multipart form for uploading the CSV of student IDs for this exam. #}
 {% extends "layout.html" %}
 {% block title %}Inscrever alunos — Serviço de administração{% endblock %}
+{% block page_styles %}
+  <style>
+    .download-report { display: inline-block; padding: .45rem .6rem; border: 1px solid currentColor; border-radius: .25rem; }
+  </style>
+{% endblock %}
 {% block content %}
   <h2>Inscrever alunos — {{ exam.course }} · {{ exam | exam_schedule }}</h2>
   <p>Fecho das inscrições {{ exam.enrollment_deadline.strftime('%Y-%m-%d às %H:%M') }}.</p>
+  {% if error_count %}
+  <p class="message error" role="alert">Inscrição recusada: <strong>{{ error_count }} {{ 'linha com erros' if error_count == 1 else 'linhas com erros' }}.</strong></p>
+  <p><a class="download-report" href="data:text/csv;charset=utf-8;base64,{{ error_report }}" download="erros-inscricao.csv">Descarregar relatório de erros</a></p>
+  {% endif %}
   {% if not enrollment_closed %}
   <p>Carrega um ficheiro CSV em UTF-8 com a coluna <code>student_id</code> e um identificador de aluno por linha.</p>
   <p>O serviço ignora identificadores repetidos e alunos já inscritos neste exame.</p>

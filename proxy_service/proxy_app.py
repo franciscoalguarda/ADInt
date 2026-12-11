@@ -374,8 +374,7 @@ class NoRedirects(HTTPRedirectHandler):
 service_http = build_opener(NoRedirects())
 
 
-@app.get("/internal/user/courses")
-def list_user_courses():
+def admin_user_lookup_error():
     admin_secret = app.config["ADMIN_PROXY_SECRET"]
     user_secret = app.config["USER_PROXY_SECRET"]
     if not admin_secret or not user_secret:
@@ -384,6 +383,13 @@ def list_user_courses():
     if not compare_digest(authorization.encode(), f"Bearer {admin_secret}".encode()):
         return jsonify(error="forbidden"), 403
 
+
+@app.get("/internal/user/courses")
+def list_user_courses():
+    if error := admin_user_lookup_error():
+        return error
+
+    user_secret = app.config["USER_PROXY_SECRET"]
     user_url = app.config["USER_SERVICE_URL"].rstrip("/")
     try:
         lookup = Request(f"{user_url}/internal/courses", headers={
@@ -467,6 +473,75 @@ def resolve_student():
     ):
         return jsonify(error="lookup_unavailable"), 503
     return jsonify(student_id=student_id)
+
+
+def canonical_wire_id(value):
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        return None
+    try:
+        identifier = int(value)
+    except ValueError:
+        return None
+    return str(identifier) if 0 < identifier <= 2**63 - 1 else None
+
+
+@app.post("/internal/user/eligibility")
+def lookup_student_eligibility():
+    if error := admin_user_lookup_error():
+        return error
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.keys() != {"user_ids", "role", "course_id"}:
+        return jsonify(error="invalid_request"), 400
+    if payload["role"] == "Professor":
+        return jsonify(error="forbidden"), 403
+    if payload["role"] != "Student" or not isinstance(payload["user_ids"], list):
+        return jsonify(error="invalid_request"), 400
+
+    course_id = canonical_wire_id(payload["course_id"])
+    user_ids = [canonical_wire_id(value) for value in payload["user_ids"]]
+    if course_id is None or None in user_ids:
+        return jsonify(error="invalid_request"), 400
+
+    user_secret = app.config["USER_PROXY_SECRET"]
+    user_url = app.config["USER_SERVICE_URL"].rstrip("/")
+    try:
+        lookup_request = Request(
+            f"{user_url}/internal/users/eligibility",
+            data=json.dumps({"user_ids": user_ids, "role": "Student", "course_id": course_id}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {user_secret}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            response = service_http.open(lookup_request, timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            status = response.status
+            if status not in (200, 400):
+                return jsonify(error="lookup_unavailable"), 503
+            results = json.load(response)
+    except (OSError, ValueError, HTTPException):
+        return jsonify(error="lookup_unavailable"), 503
+
+    if status == 400:
+        if results == {"error": "invalid_request"}:
+            return jsonify(results), 400
+        return jsonify(error="lookup_unavailable"), 503
+
+    if not isinstance(results, list) or len(results) != len(user_ids) or any(
+        not isinstance(row, dict)
+        or row.keys() != {"user_id", "status"}
+        or row["user_id"] != user_id
+        or row["status"] not in ("eligible", "unknown_user", "missing_role", "missing_course")
+        for user_id, row in zip(user_ids, results)
+    ):
+        return jsonify(error="lookup_unavailable"), 503
+    return jsonify(results)
 
 
 def build_confirmation_redirect(upstream):
@@ -557,6 +632,9 @@ def forward_service_request(service, path, *, professor_id=None, can_switch_role
         elif request.endpoint == "register_presence":
             # Allow for identity, enrollment and sheet lookups before the SQLite write.
             timeout = 25
+        elif request.endpoint == "enroll_students":
+            # Let the Admin complete its eligibility lookup and return the form on failure.
+            timeout = 15
         body = request.get_data()
         if request.content_type:
             headers["Content-Type"] = request.content_type

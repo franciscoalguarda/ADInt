@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import sqlite3
 import tempfile
@@ -39,6 +40,23 @@ class CorrectionServiceTests(unittest.TestCase):
         self.app.testing = True
         self.client = self.app.test_client()
         self.session_factory = self.app.extensions["correction_session_factory"]
+        self.app.config["ADMIN_URL"] = "http://admin.test/"
+        self.admin_exams = [
+            {
+                "exam_id": str(exam_id), "course_id": "10", "course_name": "Aplicações Distribuídas",
+                "exam_date": f"2026-12-{day}T10:00:00+00:00",
+            }
+            for exam_id, day in ((81001, 16), (81002, 17))
+        ]
+
+        def admin_response(*args, **kwargs):
+            response = io.BytesIO(json.dumps(self.admin_exams).encode())
+            response.status = 200
+            return response
+
+        admin_request = patch.object(correction_service, "urlopen", side_effect=admin_response)
+        self.admin_request = admin_request.start()
+        self.addCleanup(admin_request.stop)
 
     def tearDown(self):
         self.app.extensions["correction_engine"].dispose()
@@ -305,6 +323,36 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b'<progress value="4" max="4"', response.data)
         self.assertIn("Todas as respostas disponíveis foram corrigidas.".encode(), response.data)
 
+    def test_assignment_form_lists_scheduled_exams_from_admin(self):
+        response = self.client.get("/assignments", headers={"X-Forwarded-Prefix": "/correction"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('action="/correction/assignments"', response.text)
+        self.assertIn('<select name="exam_id" required>', response.text)
+        self.assertIn('<option value="81001">Aplicações Distribuídas · 16/12/2026 às 10:00</option>', response.text)
+        self.assertIn('<option value="81002">Aplicações Distribuídas · 17/12/2026 às 10:00</option>', response.text)
+        self.admin_request.assert_called_once()
+        request = self.admin_request.call_args.args[0]
+        self.assertEqual(request.full_url, "http://admin.test/internal/exams")
+        self.assertEqual(request.get_method(), "GET")
+
+    def test_assignment_form_distinguishes_empty_list_from_unavailable_admin(self):
+        self.admin_exams.clear()
+        empty = self.client.get("/assignments")
+        self.assertEqual(empty.status_code, 200)
+        self.assertIn("Ainda não há exames agendados.", empty.text)
+        self.assertIn('<button type="submit" disabled>', empty.text)
+
+        self.admin_request.side_effect = ConnectionRefusedError
+        unavailable = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82001", "question_number": "1",
+        })
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn("Não foi possível carregar os exames agendados.", unavailable.text)
+        self.assertIn('<button type="submit" disabled>', unavailable.text)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(ProfessorAssignment.id)))
+
     '''
         Verify that a valid professor assignment is saved with confirmation,
         while a question outside 1-4 preserves the form and adds no assignment.
@@ -342,6 +390,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(invalid_response.status_code, 200)
         self.assertNotIn("Location", invalid_response.headers)
         self.assertNotIn("Set-Cookie", invalid_response.headers)
+        self.assertIn(b'<option value="81001" selected>', invalid_response.data)
         self.assertIn(b'value="82002"', invalid_response.data)
         with self.session_factory() as session:
             assignments = session.scalars(select(ProfessorAssignment)).all()
@@ -1028,6 +1077,7 @@ class CorrectionServiceTests(unittest.TestCase):
         form = {"exam_id": "81001", "professor_id": "82001", "question_number": "2"}
         cases = (
             ({"exam_id": "invalid"}, b"O identificador do exame deve ser um inteiro positivo de 64 bits."),
+            ({"exam_id": "81003"}, "Seleciona um exame agendado na lista.".encode()),
             ({"professor_id": "0"}, b"O identificador do professor deve ser um inteiro positivo de 64 bits."),
             ({"question_number": "invalid"}, "O número da questão deve ser um inteiro positivo de 64 bits.".encode()),
         )

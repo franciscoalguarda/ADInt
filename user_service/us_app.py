@@ -5,7 +5,7 @@ import re
 from secrets import compare_digest, token_hex
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
-from sqlalchemy import create_engine, event, func, inspect, select
+from sqlalchemy import case, create_engine, event, func, inspect, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import joinedload, selectinload, sessionmaker
 from sqlalchemy.exc import IntegrityError
@@ -179,6 +179,13 @@ def validate_user_id(value):
         raise ValueError("invalid_id_range")
 
     return user_id
+
+
+def validate_wire_id(value):
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        raise ValueError("invalid_id")
+    return validate_user_id(value)
+
 
 # User name and password validation
 def validate_user_details(name, password):
@@ -477,6 +484,47 @@ def list_internal_courses():
     with Session() as session:
         courses = session.execute(select(Course.id, Course.name).order_by(Course.name, Course.id)).all()
     return jsonify([{"course_id": str(course_id), "course_name": name} for course_id, name in courses])
+
+
+@app.post("/internal/users/eligibility")
+def check_user_eligibility():
+    if error := proxy_access_error():
+        return error
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.keys() != {"user_ids", "role", "course_id"}:
+        return jsonify(error="invalid_request"), 400
+    role = payload["role"]
+    if role not in ("Student", "Professor") or not isinstance(payload["user_ids"], list):
+        return jsonify(error="invalid_request"), 400
+    try:
+        course_id = validate_wire_id(payload["course_id"])
+        user_ids = [validate_wire_id(value) for value in payload["user_ids"]]
+    except ValueError:
+        return jsonify(error="invalid_request"), 400
+    if not user_ids:
+        return jsonify([])
+
+    status = case(
+        (~User.roles.any(Role.name == role), "missing_role"),
+        (~User.course_memberships.any(UserCourse.course_id == course_id), "missing_course"),
+        else_="eligible",
+    )
+    query = select(User.id, status)
+    unique_ids = list(dict.fromkeys(user_ids))
+    batch_size = 900  # Leave room for the other parameters under SQLite's 999-variable limit.
+    statuses = {}
+    with Session() as session:
+        # A read transaction gives all batches the same SQLite snapshot.
+        session.connection().exec_driver_sql("BEGIN")
+        for start in range(0, len(unique_ids), batch_size):
+            batch = unique_ids[start:start + batch_size]
+            statuses.update(session.execute(query.where(User.id.in_(batch))).all())
+
+    return jsonify([
+        {"user_id": str(user_id), "status": statuses.get(user_id, "unknown_user")}
+        for user_id in user_ids
+    ])
 
 
 @app.post("/internal/students/resolve")

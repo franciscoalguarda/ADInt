@@ -527,6 +527,7 @@ class ProxySessionTests(unittest.TestCase):
         )
         self.assertEqual(requests[1].data, body)
         self.assertEqual(requests[1].get_header("Content-type"), content_type)
+        self.assertEqual(forward.call_args_list[1].kwargs["timeout"], 15)
 
     def test_administrator_can_open_enrollment_list_through_portal(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
@@ -1042,6 +1043,98 @@ class ProxySessionTests(unittest.TestCase):
                     )
                     self.assertEqual(response.status_code, expected_status)
                     self.assertEqual(response.get_json(), {"error": expected_error})
+
+    def test_student_eligibility_forwards_admin_lookup_using_user_secret(self):
+        route = "/internal/user/eligibility"
+        headers = {"Authorization": "Bearer test-admin-secret"}
+        payload = {"user_ids": ["001", "5", "15", "999999", "1"], "role": "Student", "course_id": "019"}
+        expected = [
+            {"user_id": "1", "status": "eligible"},
+            {"user_id": "5", "status": "missing_role"},
+            {"user_id": "15", "status": "missing_course"},
+            {"user_id": "999999", "status": "unknown_user"},
+            {"user_id": "1", "status": "eligible"},
+        ]
+        upstream = io.BytesIO(json.dumps(expected).encode())
+        upstream.status = 200
+        with (
+            patch.dict(proxy_app.app.config, {
+                "ADMIN_PROXY_SECRET": "test-admin-secret", "USER_PROXY_SECRET": "test-user-secret",
+                "USER_SERVICE_URL": "http://user.example:5001/",
+            }),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
+        ):
+            response = self.client.post(route, json=payload, headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), expected)
+        forward.assert_called_once()
+        sent = forward.call_args.args[0]
+        self.assertEqual(sent.full_url, "http://user.example:5001/internal/users/eligibility")
+        self.assertEqual(sent.get_method(), "POST")
+        self.assertEqual(sent.get_header("Authorization"), "Bearer test-user-secret")
+        self.assertIsNone(sent.get_header("Cookie"))
+        self.assertEqual(json.loads(sent.data), {
+            "user_ids": [row["user_id"] for row in expected], "role": "Student", "course_id": "19",
+        })
+
+    def test_student_eligibility_rejects_untrusted_callers_and_invalid_requests(self):
+        route = "/internal/user/eligibility"
+        headers = {"Authorization": "Bearer test-admin-secret"}
+        payload = {"user_ids": ["1"], "role": "Student", "course_id": "19"}
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        settings = {"ADMIN_PROXY_SECRET": "test-admin-secret", "USER_PROXY_SECRET": "test-user-secret"}
+        with patch.dict(proxy_app.app.config, settings), patch.object(proxy_app.service_http, "open") as forward:
+            for credentials in ({}, {"Authorization": "Bearer test-user-secret"}):
+                response = self.client.post(route, headers=credentials, json=payload)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.get_json(), {"error": "forbidden"})
+            professor = self.client.post(route, headers=headers, json={**payload, "role": "Professor"})
+            self.assertEqual(professor.status_code, 403)
+            self.assertEqual(professor.get_json(), {"error": "forbidden"})
+            for invalid in (
+                {**payload, "user_ids": "1"}, {**payload, "user_ids": [1]},
+                {**payload, "user_ids": ["9223372036854775808"]}, {**payload, "course_id": "0"},
+                {**payload, "role": "Administrator"}, {**payload, "extra": True},
+            ):
+                with self.subTest(payload=invalid):
+                    response = self.client.post(route, headers=headers, json=invalid)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.get_json(), {"error": "invalid_request"})
+            with patch.dict(proxy_app.app.config, {"USER_PROXY_SECRET": None}):
+                unavailable = self.client.post(route, headers=headers, json=payload)
+                self.assertEqual(unavailable.status_code, 503)
+                self.assertEqual(unavailable.get_json(), {"error": "lookup_unavailable"})
+        forward.assert_not_called()
+
+    def test_student_eligibility_rejects_incomplete_or_unexpected_user_responses(self):
+        route = "/internal/user/eligibility"
+        headers = {"Authorization": "Bearer test-admin-secret"}
+        payload = {"user_ids": ["1"], "role": "Student", "course_id": "19"}
+        settings = {"ADMIN_PROXY_SECRET": "test-admin-secret", "USER_PROXY_SECRET": "test-user-secret"}
+        with patch.dict(proxy_app.app.config, settings):
+            for body in (
+                b"[]", b"not JSON", b'[{"user_id":"2","status":"eligible"}]',
+                b'[{"user_id":"1","status":"other"}]',
+                b'[{"user_id":"1","status":"eligible","name":"Unexpected"}]',
+            ):
+                upstream = io.BytesIO(body)
+                upstream.status = 200
+                with self.subTest(body=body), patch.object(proxy_app.service_http, "open", return_value=upstream):
+                    response = self.client.post(route, headers=headers, json=payload)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.get_json(), {"error": "lookup_unavailable"})
+
+            for failure, status, code in (
+                (HTTPError(route, 400, "", {}, io.BytesIO(b'{"error":"invalid_request"}')), 400, "invalid_request"),
+                (HTTPError(route, 403, "", {}, io.BytesIO(b'{"error":"forbidden"}')), 503, "lookup_unavailable"),
+                (HTTPError(route, 302, "", {"Location": "/other"}, io.BytesIO()), 503, "lookup_unavailable"),
+                (URLError("Service unavailable"), 503, "lookup_unavailable"),
+            ):
+                with self.subTest(failure=failure), patch.object(proxy_app.service_http, "open", side_effect=failure):
+                    response = self.client.post(route, headers=headers, json=payload)
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.get_json(), {"error": code})
 
     def test_invalid_credentials_or_unavailable_user_leave_the_portal_locked(self):
         failures = (

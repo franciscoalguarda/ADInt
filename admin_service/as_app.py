@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+from base64 import b64encode
 from datetime import datetime
 from http.client import HTTPException as HTTPClientError
 from pathlib import Path
@@ -29,6 +30,11 @@ else:
 MAX_IDENTIFIER = 2**63 - 1
 EXAM_TIME_ZONE = ZoneInfo("Europe/Lisbon")
 IDENTIFIER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+ENROLLMENT_ELIGIBILITY_ERRORS = {
+    "unknown_user": "A conta não existe.",
+    "missing_role": "A conta não tem o papel de aluno.",
+    "missing_course": "O aluno não está associado à disciplina do exame.",
+}
 
 
 class TimeoutTransport(Transport):
@@ -71,24 +77,32 @@ def parse_wire_id(value):
     return None
 
 
-def load_course_catalog():
+def request_proxy_json(path, error_code, *, payload=None, timeout=5):
     secret = current_app.config["ADMIN_PROXY_SECRET"]
     if not secret:
-        raise ValueError("course_catalog_unavailable")
+        raise ValueError(error_code)
     proxy_url = current_app.config["PROXY_URL"].rstrip("/")
-    request_to_proxy = Request(f"{proxy_url}/internal/user/courses", headers={"Accept": "application/json"})
-    request_to_proxy.add_unredirected_header("Authorization", f"Bearer {secret}")
+    headers = {"Accept": "application/json"}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
     try:
-        with urlopen(request_to_proxy, timeout=5) as response:
-            if response.geturl() != request_to_proxy.full_url:
-                raise ValueError("course_catalog_unavailable")
-            rows = json.load(response)
+        request_to_proxy = Request(f"{proxy_url}{path}", data=data, headers=headers)
+        request_to_proxy.add_unredirected_header("Authorization", f"Bearer {secret}")
+        with urlopen(request_to_proxy, timeout=timeout) as response:
+            if response.status != 200 or response.geturl() != request_to_proxy.full_url:
+                raise ValueError(error_code)
+            return json.load(response)
     except HTTPError as error:
         error.close()
-        raise ValueError("course_catalog_unavailable") from error
+        raise ValueError(error_code) from error
     except (OSError, ValueError, HTTPClientError) as error:
-        raise ValueError("course_catalog_unavailable") from error
+        raise ValueError(error_code) from error
 
+
+def load_course_catalog():
+    rows = request_proxy_json("/internal/user/courses", "course_catalog_unavailable")
     if not isinstance(rows, list):
         raise ValueError("course_catalog_unavailable")
     courses = {}
@@ -101,6 +115,27 @@ def load_course_catalog():
             raise ValueError("course_catalog_unavailable")
         courses[course_id] = name
     return courses
+
+
+def load_student_eligibility(course_id, student_ids):
+    rows = request_proxy_json("/internal/user/eligibility", "eligibility_unavailable", payload={
+        "course_id": str(course_id), "role": "Student", "user_ids": [str(student_id) for student_id in student_ids],
+    }, timeout=8)
+    if not isinstance(rows, list) or len(rows) != len(student_ids):
+        raise ValueError("eligibility_unavailable")
+
+    statuses = {}
+    valid_statuses = ("eligible", *ENROLLMENT_ELIGIBILITY_ERRORS)
+    for student_id, row in zip(student_ids, rows):
+        if (
+            not isinstance(row, dict)
+            or row.keys() != {"user_id", "status"}
+            or row["user_id"] != str(student_id)
+            or row["status"] not in valid_statuses
+        ):
+            raise ValueError("eligibility_unavailable")
+        statuses[student_id] = row["status"]
+    return statuses
 
 
 # Convert an error code into a message and fill in any additional details.
@@ -126,6 +161,7 @@ def get_error_message(reason, **details):
         "invalid_student_id_range": "Os identificadores dos alunos devem ser inteiros positivos de 64 bits (linha {line_number} do CSV).",
         "empty_csv": "O ficheiro CSV não contém identificadores de alunos.",
         "invalid_csv": "Formato CSV inválido.",
+        "eligibility_unavailable": "Não foi possível verificar a elegibilidade dos alunos. Tenta novamente.",
         "enrollment_changed": "Um ou mais alunos já estão inscritos neste exame.",
         "no_students": "Inscreve alunos antes de pedir a impressão dos cadernos.",
         "printing_unavailable": "O serviço de impressão está indisponível. Tenta novamente.",
@@ -381,6 +417,7 @@ def create_app(database_url=None, printing_rpc_url=None):
             return render_closed_enrollment(exam)
 
         error_message = None
+        status = 200
         if request.method == "POST":
             upload = request.files.get("file")
             error_details = {}
@@ -414,7 +451,7 @@ def create_app(database_url=None, printing_rpc_url=None):
                 if identifier_header is None:
                     raise ValueError("invalid_csv_headers")
 
-                student_ids = []
+                student_rows = []
                 for row in reader:
                     line_number = reader.line_num
                     error_details["line_number"] = line_number
@@ -435,11 +472,25 @@ def create_app(database_url=None, printing_rpc_url=None):
                         raise ValueError("invalid_student_id") from error
                     if not 0 < student_id <= MAX_IDENTIFIER:
                         raise ValueError("invalid_student_id_range")
-                    student_ids.append(student_id)
+                    student_rows.append((line_number, student_id))
 
-                if not student_ids:
+                if not student_rows:
                     raise ValueError("empty_csv")
-                student_ids = list(dict.fromkeys(student_ids))
+                student_ids = list(dict.fromkeys(student_id for _, student_id in student_rows))
+                eligibility = load_student_eligibility(exam.course_id, student_ids)
+                row_errors = [
+                    (line_number, student_id, ENROLLMENT_ELIGIBILITY_ERRORS[eligibility[student_id]])
+                    for line_number, student_id in student_rows if eligibility[student_id] != "eligible"
+                ]
+                if row_errors:
+                    report = io.StringIO(newline="")
+                    writer = csv.writer(report)
+                    writer.writerow(("linha", "student_id", "motivo"))
+                    writer.writerows(row_errors)
+                    encoded_report = b64encode(report.getvalue().encode("utf-8-sig")).decode("ascii")
+                    return render_template(
+                        "enrollStudents.html", exam=exam, error_count=len(row_errors), error_report=encoded_report,
+                    ), 422
 
                 # Filter existing enrollments within the write transaction so
                 # overlapping uploads cannot insert the same student twice.
@@ -467,13 +518,16 @@ def create_app(database_url=None, printing_rpc_url=None):
             except csv.Error:
                 error_message = get_error_message("invalid_csv")
             except ValueError as error:
-                error_message = get_error_message(str(error), **error_details)
+                code = str(error)
+                error_message = get_error_message(code, **error_details)
+                if code == "eligibility_unavailable":
+                    status = 503
             except IntegrityError:
                 error_message = get_error_message("enrollment_changed")
             else:
                 return redirect(url_for("enrollments_success", count=len(student_ids)))
 
-        return render_template("enrollStudents.html", exam=exam, error=error_message)
+        return render_template("enrollStudents.html", exam=exam, error=error_message), status
 
     # Display each enrollment alongside the corresponding exam details.
     @app.route("/enrollments")

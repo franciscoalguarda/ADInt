@@ -3,8 +3,17 @@
   <h2>Atribuição de professores</h2>
   <p>Atribui um professor a cada questão. Cada professor pode ficar responsável por uma única questão por exame.</p>
   <p>Podes mudar o professor até ser corrigida a primeira resposta a essa questão.</p>
+  {% if exams is not none and not exams %}<p>Ainda não há exames agendados.</p>{% endif %}
   <form method="post" action="{{ url_for('assignments') }}">
-    <label>Identificador do exame <input name="exam_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('exam_id', '') }}"></label>
+    {% set selected_exam = request.form.get('exam_id') %}
+    <label>Exame
+      <select name="exam_id" required{% if not exams %} disabled{% endif %}>
+        <option value="" disabled{% if selected_exam not in (exams or {}) %} selected{% endif %}>Seleciona um exame</option>
+        {% for exam_id, label in (exams or {}).items() %}
+          <option value="{{ exam_id }}"{% if selected_exam == exam_id %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <label>Identificador do professor <input name="professor_id" type="number" min="1" max="9223372036854775807" required value="{{ request.form.get('professor_id', '') }}"></label>
     <label>Número da questão
       <select name="question_number" required>
@@ -13,7 +22,7 @@
         {% endfor %}
       </select>
     </label>
-    <button type="submit">Guardar atribuição</button>
+    <button type="submit"{% if not exams %} disabled{% endif %}>Guardar atribuição</button>
   </form>
   {% if assignments %}
     <table>

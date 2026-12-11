@@ -176,6 +176,95 @@ class UserServiceTests(unittest.TestCase):
                     self.assertEqual(response.status_code, status)
                     self.assertEqual(response.get_json(), expected)
 
+    def test_eligibility_reports_existence_role_and_course_in_input_order(self):
+        with self.session_factory.begin() as session:
+            student = user_service.create_user({
+                "name": "Ana", "password": "test-password", "role": "Student",
+                "courses": "Matemática A", "civil_id": "00000001",
+            }, session)
+            other_student = user_service.create_user({
+                "name": "Rita", "password": "test-password", "role": "Student",
+                "courses": "Física e Química A", "civil_id": "00000002",
+            }, session)
+            professor = user_service.create_user({
+                "name": "Eva", "password": "test-password", "role": "Professor|Exam invigilator",
+                "courses": "Matemática A",
+            }, session)
+            student_id = str(student.id)
+            other_student_id = str(other_student.id)
+            professor_id = str(professor.id)
+            course_id = str(student.course_memberships[0].course_id)
+
+        missing_id = "9223372036854775807"
+        route = "/internal/users/eligibility"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            response = self.client.post(route, headers=headers, json={
+                "user_ids": [missing_id, other_student_id, professor_id, student_id, "0" + student_id],
+                "role": "Student", "course_id": course_id,
+            })
+            response_professor = self.client.post(route, headers=headers, json={
+                "user_ids": [professor_id], "role": "Professor", "course_id": course_id,
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [
+            {"user_id": missing_id, "status": "unknown_user"},
+            {"user_id": other_student_id, "status": "missing_course"},
+            {"user_id": professor_id, "status": "missing_role"},
+            {"user_id": student_id, "status": "eligible"},
+            {"user_id": student_id, "status": "eligible"},
+        ])
+        self.assertEqual(response_professor.status_code, 200)
+        self.assertEqual(response_professor.get_json(), [{"user_id": professor_id, "status": "eligible"}])
+
+    def test_eligibility_requires_proxy_credentials_and_valid_json(self):
+        route = "/internal/users/eligibility"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        valid = {"user_ids": ["1"], "role": "Student", "course_id": "1"}
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": None}):
+            unavailable = self.client.post(route, headers=headers, json=valid)
+            self.assertEqual(unavailable.status_code, 503)
+            self.assertEqual(unavailable.get_json(), {"error": "lookup_unavailable"})
+
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            forbidden = self.client.post(route, json=valid)
+            self.assertEqual(forbidden.status_code, 403)
+            self.assertEqual(forbidden.get_json(), {"error": "forbidden"})
+            invalid_payloads = (
+                [valid], {"user_ids": ["1"], "role": "Student"},
+                {**valid, "password": "unexpected"}, {**valid, "role": "Administrator"},
+                {**valid, "user_ids": "1"}, {**valid, "user_ids": [1]},
+                {**valid, "user_ids": ["1", "9223372036854775808"]},
+                {**valid, "course_id": "0"}, {**valid, "course_id": "\u0661"},
+            )
+            for payload in invalid_payloads:
+                with self.subTest(payload=payload):
+                    invalid = self.client.post(route, headers=headers, json=payload)
+                    self.assertEqual(invalid.status_code, 400)
+                    self.assertEqual(invalid.get_json(), {"error": "invalid_request"})
+
+    def test_eligibility_handles_more_than_one_sqlite_batch(self):
+        with self.session_factory.begin() as session:
+            student_role = session.scalar(select(user_service.Role).where(user_service.Role.name == "Student"))
+            membership = user_service.UserCourse(course=user_service.Course(name="Matemática A"))
+            session.add(user_service.User(
+                id=1200, name="Last Student", password="unused-hash",
+                roles=[student_role], course_memberships=[membership],
+            ))
+            session.flush()
+            course_id = str(membership.course_id)
+        user_ids = [str(user_id) for user_id in range(1, 1201)]
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            response = self.client.post("/internal/users/eligibility", headers={
+                "Authorization": "Bearer test-proxy-secret",
+            }, json={"user_ids": user_ids, "role": "Student", "course_id": course_id})
+
+        self.assertEqual(response.status_code, 200)
+        expected = [{"user_id": user_id, "status": "unknown_user"} for user_id in user_ids[:-1]]
+        expected.append({"user_id": "1200", "status": "eligible"})
+        self.assertEqual(response.get_json(), expected)
+
     '''
         Verify that two connections from the service engine both enforce SQLite foreign keys.
     '''
