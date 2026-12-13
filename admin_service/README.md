@@ -2,7 +2,7 @@
 
 Aplicação Flask independente para agendar exames, inscrever alunos por CSV,
 consultar inscrições e pedir a impressão das folhas de resolução.
-Implementa AD_1–AD_3 e ST_1, sem autenticação nesta parte do projeto.
+Implementa AD_1–AD_3 e serve a página do aluno (ST_1) através do Proxy.
 
 ## Executar
 
@@ -23,8 +23,13 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
   por omissão, `http://127.0.0.1:5003`.
 - `ADMIN_PROXY_URL`: endereço do Proxy para consultar o catálogo e a elegibilidade.
   Por omissão, `http://127.0.0.1:5000`.
-- `ADMIN_PROXY_SECRET`: credencial interna para estas consultas. Define o mesmo
-  valor no Admin e no Proxy.
+- `ADMIN_PROXY_SECRET`: credencial interna para as consultas do Admin ao Proxy e
+  para abrir a página «As minhas provas». Quando os dois serviços correm
+  localmente a partir da mesma cópia do projeto, o Proxy cria a credencial no
+  diretório temporário e o Admin lê-a. Em máquinas distintas, configura o
+  mesmo valor nos dois serviços.
+
+Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 
 ## Páginas e endpoints
 

@@ -33,6 +33,7 @@ class UserServiceTests(unittest.TestCase):
             )
         user_service.app.testing = True
         self.client = user_service.app.test_client()
+        self.enterContext(patch.object(user_service, "gettempdir", return_value=self.temp_dir.name))
 
     def tearDown(self):
         user_service.Session = self.original_session
@@ -175,6 +176,61 @@ class UserServiceTests(unittest.TestCase):
                     response = self.client.post(route, json={"civil_id_number": number}, headers=headers)
                     self.assertEqual(response.status_code, status)
                     self.assertEqual(response.get_json(), expected)
+
+    def test_professor_list_filters_by_role_and_course_and_orders_by_name(self):
+        with self.session_factory.begin() as session:
+            rita = user_service.create_user({
+                "name": "Rita", "password": "test-password", "role": "Professor",
+                "courses": "Matemática A",
+            }, session)
+            ana = user_service.create_user({
+                "name": "Ana", "password": "test-password", "role": "Professor|Exam invigilator",
+                "courses": "Matemática A|Física e Química A",
+            }, session)
+            user_service.create_user({
+                "name": "Bruno", "password": "test-password", "role": "Professor",
+                "courses": "Física e Química A",
+            }, session)
+            user_service.create_user({
+                "name": "Carla", "password": "test-password", "role": "Student",
+                "courses": "Matemática A", "civil_id": "00000001",
+            }, session)
+            maths_id = session.scalar(
+                select(user_service.Course.id).where(user_service.Course.name == "Matemática A")
+            )
+            expected = [
+                {"professor_id": str(ana.id), "name": "Ana"},
+                {"professor_id": str(rita.id), "name": "Rita"},
+            ]
+
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            response = self.client.get(f"/internal/professors?course_id={maths_id}", headers=headers)
+            empty = self.client.get("/internal/professors?course_id=9223372036854775807", headers=headers)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), expected)
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.get_json(), [])
+
+    def test_professor_list_requires_proxy_credentials_and_one_valid_course_id(self):
+        route = "/internal/professors"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": None}):
+            unavailable = self.client.get(f"{route}?course_id=1", headers=headers)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertEqual(unavailable.get_json(), {"error": "lookup_unavailable"})
+
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            forbidden = self.client.get(f"{route}?course_id=1")
+            self.assertEqual(forbidden.status_code, 403)
+            self.assertEqual(forbidden.get_json(), {"error": "forbidden"})
+            for query in ("", "?course_id=0", "?course_id=abc", "?course_id=9223372036854775808",
+                          "?course_id=1&course_id=2", "?course_id=1&role=Student"):
+                with self.subTest(query=query):
+                    response = self.client.get(route + query, headers=headers)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.get_json(), {"error": "invalid_request"})
 
     def test_eligibility_reports_existence_role_and_course_in_input_order(self):
         with self.session_factory.begin() as session:

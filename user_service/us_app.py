@@ -2,7 +2,10 @@ import csv
 import io
 import os
 import re
+from hashlib import sha256
+from pathlib import Path
 from secrets import compare_digest, token_hex
+from tempfile import gettempdir
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import case, create_engine, event, func, inspect, select
@@ -470,6 +473,14 @@ def authenticate():
 def proxy_access_error():
     secret = app.config["USER_PROXY_SECRET"]
     if not secret:
+        workspace = path.normcase(str(Path(__file__).resolve().parents[1]))
+        workspace_id = sha256(workspace.encode()).hexdigest()[:24]
+        secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "user-proxy.key"
+        try:
+            secret = secret_file.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            pass
+    if not secret:
         return jsonify(error="lookup_unavailable"), 503
     authorization = request.headers.get("Authorization", "")
     if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
@@ -484,6 +495,29 @@ def list_internal_courses():
     with Session() as session:
         courses = session.execute(select(Course.id, Course.name).order_by(Course.name, Course.id)).all()
     return jsonify([{"course_id": str(course_id), "course_name": name} for course_id, name in courses])
+
+
+@app.get("/internal/professors")
+def list_internal_professors():
+    if error := proxy_access_error():
+        return error
+
+    course_ids = request.args.getlist("course_id")
+    if len(course_ids) != 1 or len(request.args) != 1:
+        return jsonify(error="invalid_request"), 400
+    try:
+        course_id = validate_wire_id(course_ids[0])
+    except ValueError:
+        return jsonify(error="invalid_request"), 400
+
+    with Session() as session:
+        professors = session.execute(
+            select(User.id, User.name).where(
+                User.roles.any(Role.name == "Professor"),
+                User.course_memberships.any(UserCourse.course_id == course_id),
+            ).order_by(User.name, User.id)
+        ).all()
+    return jsonify([{"professor_id": str(professor_id), "name": name} for professor_id, name in professors])
 
 
 @app.post("/internal/users/eligibility")

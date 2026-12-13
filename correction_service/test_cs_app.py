@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -41,6 +42,8 @@ class CorrectionServiceTests(unittest.TestCase):
         self.client = self.app.test_client()
         self.session_factory = self.app.extensions["correction_session_factory"]
         self.app.config["ADMIN_URL"] = "http://admin.test/"
+        self.app.config["PROXY_URL"] = "http://proxy.test/"
+        self.app.config["CORRECTION_PROXY_SECRET"] = "test-correction-secret"
         self.admin_exams = [
             {
                 "exam_id": str(exam_id), "course_id": "10", "course_name": "Aplicações Distribuídas",
@@ -49,9 +52,17 @@ class CorrectionServiceTests(unittest.TestCase):
             for exam_id, day in ((81001, 16), (81002, 17))
         ]
 
-        def admin_response(*args, **kwargs):
-            response = io.BytesIO(json.dumps(self.admin_exams).encode())
+        professor_ids = (2001, 2002, 82001, 82002, 82003, 82004, 82005, 82011, 82012, 82013)
+        self.professors = [
+            {"professor_id": str(identifier), "name": f"Professor {identifier}"}
+            for identifier in professor_ids
+        ]
+
+        def admin_response(outgoing, **kwargs):
+            payload = self.professors if outgoing.full_url.startswith("http://proxy.test/") else self.admin_exams
+            response = io.BytesIO(json.dumps(payload).encode())
             response.status = 200
+            response.geturl = lambda: outgoing.full_url
             return response
 
         admin_request = patch.object(correction_service, "urlopen", side_effect=admin_response)
@@ -101,6 +112,18 @@ class CorrectionServiceTests(unittest.TestCase):
             "question_number": str(question_number),
         })
         self.assertEqual(response.status_code, 302)
+
+    def store_answers_for_distribution(self, exam_id, sheet_ids):
+        with self.session_factory.begin() as session:
+            session.add(ExamCorrectionPdf(
+                exam_id=exam_id, filename="scan.pdf", pdf_file=b"scan",
+                corrections=[
+                    QuestionCorrection(
+                        sheet_id=sheet_id, question_number=number, page_pdf_file=b"pdf", page_png_file=b"png",
+                    )
+                    for sheet_id in sheet_ids for number in range(1, 5)
+                ],
+            ))
 
     def test_internal_answer_lists_only_show_the_signed_professors_work(self):
         secret = "test-correction-secret"
@@ -336,6 +359,30 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://admin.test/internal/exams")
         self.assertEqual(request.get_method(), "GET")
 
+    def test_assignment_form_uses_only_the_course_of_the_selected_exam(self):
+        self.admin_exams[1]["course_id"] = "11"
+        self.professors = [{"professor_id": "82001", "name": "Ana"}]
+        response = self.client.get("/assignments?exam_id=81002&course_id=999")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('<option value="82001">Ana</option>', response.text)
+        self.assertIn('name="exam_id" value="81002"', response.text)
+        self.assertNotIn('name="professor_id" type="number"', response.text)
+        outgoing = self.admin_request.call_args.args[0]
+        self.assertEqual(outgoing.full_url, "http://proxy.test/internal/user/professors?course_id=11")
+        self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-correction-secret")
+
+    def test_assignment_form_distinguishes_no_professors_from_unavailable_lookup(self):
+        self.professors.clear()
+        empty = self.client.get("/assignments?exam_id=81001")
+        self.assertEqual(empty.status_code, 200)
+        self.assertIn("Ainda não há professores associados a esta disciplina.", empty.text)
+        self.assertIn('<button type="submit" disabled>Guardar atribuição</button>', empty.text)
+
+        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        unavailable = self.client.get("/assignments?exam_id=81001")
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn("Não foi possível carregar os professores da disciplina.", unavailable.text)
+
     def test_assignment_form_distinguishes_empty_list_from_unavailable_admin(self):
         self.admin_exams.clear()
         empty = self.client.get("/assignments")
@@ -352,6 +399,142 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn('<button type="submit" disabled>', unavailable.text)
         with self.session_factory() as session:
             self.assertIsNone(session.scalar(select(ProfessorAssignment.id)))
+
+    def test_assignment_rechecks_eligibility_using_the_exams_course(self):
+        self.admin_exams[0]["course_id"] = "11"
+        self.assign_professor(professor_id=82001)
+        self.assertIn('<option value="82002">Professor 82002</option>',
+                      self.client.get("/assignments?exam_id=81001").text)
+        self.professors = [{"professor_id": "82001", "name": "Professor 82001"}]
+        self.admin_request.reset_mock()
+
+        response = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82002", "question_number": "1", "course_id": "99",
+        })
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Seleciona um professor associado à disciplina do exame.", response.text)
+        self.assertEqual(
+            [call.args[0].full_url for call in self.admin_request.call_args_list],
+            ["http://admin.test/internal/exams", "http://proxy.test/internal/user/professors?course_id=11"],
+        )
+        with self.session_factory() as session:
+            rows = session.scalars(select(ProfessorAssignment)).all()
+            self.assertEqual([(row.question_number, row.professor_id) for row in rows], [(1, 82001)])
+
+    def test_assignment_leaves_current_professor_when_lookup_is_unavailable(self):
+        self.assign_professor(professor_id=82001)
+        self.app.config["CORRECTION_PROXY_SECRET"] = None
+
+        response = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82002", "question_number": "1",
+        })
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Não foi possível carregar os professores da disciplina.", response.text)
+        with self.session_factory() as session:
+            rows = session.scalars(select(ProfessorAssignment)).all()
+            self.assertEqual([(row.question_number, row.professor_id) for row in rows], [(1, 82001)])
+
+    def test_automatic_distribution_keeps_each_professor_on_one_question(self):
+        for exam_id, professor_count, expected_loads in (
+            (81001, 14, Counter({25: 8, 33: 4, 34: 2})),
+            (81002, 16, Counter({25: 16})),
+        ):
+            with self.subTest(professor_count=professor_count):
+                self.store_answers_for_distribution(exam_id, range(1, 101))
+                self.professors = [
+                    {"professor_id": str(identifier), "name": f"Professor {identifier}"}
+                    for identifier in range(82001, 82001 + professor_count)
+                ]
+                page = self.client.get(f"/assignments?exam_id={exam_id}")
+                self.assertIn('value="distribute">Atribuir Professores</button>', page.text)
+                response = self.client.post(
+                    "/assignments", data={"exam_id": str(exam_id), "action": "distribute"}, follow_redirects=True,
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Respostas atribuídas: 400.", response.text)
+                with self.session_factory() as session:
+                    answers = session.scalars(
+                        select(QuestionCorrection).join(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)
+                    ).all()
+                loads = Counter(answer.professor_id for answer in answers)
+                self.assertEqual(set(loads), set(range(82001, 82001 + professor_count)))
+                self.assertEqual(Counter(loads.values()), expected_loads)
+                questions_by_professor = defaultdict(set)
+                for answer in answers:
+                    questions_by_professor[answer.professor_id].add(answer.question_number)
+                self.assertTrue(all(len(questions) == 1 for questions in questions_by_professor.values()))
+                self.assertEqual(Counter(answer.question_number for answer in answers), {q: 100 for q in range(1, 5)})
+
+    def test_automatic_distribution_preserves_assignments_and_limits_professor_access(self):
+        self.store_answers_for_distribution(81001, range(1, 5))
+        self.assign_professor(question_number=1, professor_id=82001)
+        self.professors = self.professors[2:6]
+        form = {"exam_id": "81001", "action": "distribute"}
+        response = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Respostas atribuídas: 12.", response.text)
+        with self.session_factory() as session:
+            assigned = dict(session.execute(select(QuestionCorrection.id, QuestionCorrection.professor_id)).all())
+        self.assertEqual(Counter(assigned.values()), Counter({None: 4, 82002: 4, 82003: 4, 82004: 4}))
+        answer_id = next(identifier for identifier, professor in assigned.items() if professor == 82002)
+        manual = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82002", "question_number": "3",
+        })
+        self.assertIn("Este professor já está atribuído a outra questão deste exame.", manual.text)
+
+        def professor_headers(salt, professor_id):
+            token = URLSafeTimedSerializer(self.app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(professor_id))
+            return {"Authorization": f"Bearer {token}"}
+
+        answer_url = f"/internal/professors/answers/{answer_id}"
+        for suffix, salt in (("correct", correction_service.GRADE_ANSWER_TOKEN_SALT),
+                             ("page.pdf", correction_service.ANSWER_PAGE_TOKEN_SALT)):
+            self.assertEqual(self.client.get(f"{answer_url}/{suffix}", headers=professor_headers(salt, 82002)).status_code, 200)
+            self.assertEqual(self.client.get(f"{answer_url}/{suffix}", headers=professor_headers(salt, 82003)).status_code, 404)
+        grade_headers = professor_headers(correction_service.GRADE_ANSWER_TOKEN_SALT, 82002)
+        self.assertEqual(self.client.post(f"{answer_url}/correct", data={"grade": "0"}, headers=grade_headers).status_code, 303)
+
+        repeat = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Todas as respostas já têm professor.", repeat.text)
+        self.store_answers_for_distribution(81001, (5,))
+        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        self.assertEqual(self.client.post("/assignments", data=form).status_code, 503)
+        self.app.config["CORRECTION_PROXY_SECRET"] = "test-correction-secret"
+        later = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Respostas atribuídas: 3.", later.text)
+        with self.session_factory() as session:
+            current = dict(session.execute(select(QuestionCorrection.id, QuestionCorrection.professor_id)).all())
+            self.assertEqual({identifier: current[identifier] for identifier in assigned}, assigned)
+            self.assertEqual(session.get(QuestionCorrection, answer_id).grade, 0)
+
+    def test_automatic_distribution_leaves_questions_free_when_there_are_too_few_professors(self):
+        self.store_answers_for_distribution(81001, range(1, 3))
+        professors = self.professors
+        self.professors = professors[:2]
+        form = {"exam_id": "81001", "action": "distribute"}
+
+        first = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Respostas atribuídas: 4.", first.text)
+        self.assertIn("Respostas por atribuir: 4.", first.text)
+        repeat = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Faltam professores disponíveis para as questões por atribuir.", repeat.text)
+        self.professors = professors[:4]
+        final = self.client.post("/assignments", data=form, follow_redirects=True)
+        self.assertIn("Respostas atribuídas: 4.", final.text)
+        self.assertIn("Todas as respostas digitalizadas deste exame já têm professor.", final.text)
+        with self.session_factory() as session:
+            pairs = session.execute(select(QuestionCorrection.question_number, QuestionCorrection.professor_id)).all()
+            self.assertEqual(set(pairs), {(1, 2001), (2, 2002), (3, 82001), (4, 82002)})
+
+    def test_automatic_distribution_requires_scans_and_eligible_professors(self):
+        form = {"exam_id": "81001", "action": "distribute"}
+        self.assertEqual(self.client.post("/assignments", data=form).status_code, 409)
+        self.store_answers_for_distribution(81001, (1,))
+        self.professors.clear()
+        self.assertEqual(self.client.post("/assignments", data=form).status_code, 422)
+        with self.session_factory() as session:
+            self.assertEqual(set(session.scalars(select(QuestionCorrection.professor_id))), {None})
 
     '''
         Verify that a valid professor assignment is saved with confirmation,
@@ -614,7 +797,10 @@ class CorrectionServiceTests(unittest.TestCase):
             )
             connection.commit()
         legacy_app = correction_service.create_app(f"sqlite:///{database_path.as_posix()}")
-        legacy_app.testing = True
+        legacy_app.config.update(
+            TESTING=True, ADMIN_URL=self.app.config["ADMIN_URL"], PROXY_URL=self.app.config["PROXY_URL"],
+            CORRECTION_PROXY_SECRET=self.app.config["CORRECTION_PROXY_SECRET"],
+        )
         try:
             client = legacy_app.test_client()
             factory = legacy_app.extensions["correction_session_factory"]

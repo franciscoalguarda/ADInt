@@ -1,0 +1,37 @@
+{% extends "layout.html" %}
+{% block title %}As minhas provas — Área do aluno{% endblock %}
+{% block header %}
+  <header><h1>Área do aluno</h1></header>
+{% endblock %}
+{% block navigation %}
+  <nav aria-label="Sessão">
+    <form method="post" action="{{ portal_prefix }}/logout">
+      <button type="submit">Terminar sessão</button>
+    </form>
+  </nav>
+{% endblock %}
+{% block content %}
+  <h2>As minhas provas</h2>
+  {% if exams %}
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Disciplina</th>
+            <th scope="col">Data e hora do exame</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for exam in exams %}
+          <tr>
+            <td>{{ exam.course }}</td>
+            <td><time datetime="{{ exam.date.isoformat() }}">{{ exam | exam_schedule }}</time></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p>Ainda não estás inscrito em nenhuma prova.</p>
+  {% endif %}
+{% endblock %}

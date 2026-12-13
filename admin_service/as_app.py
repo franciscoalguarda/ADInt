@@ -5,8 +5,10 @@ import os
 import re
 from base64 import b64encode
 from datetime import datetime
+from hashlib import sha256
 from http.client import HTTPException as HTTPClientError
 from pathlib import Path
+from tempfile import gettempdir
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -15,6 +17,7 @@ from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, Se
 from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, url_for
+from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
@@ -29,6 +32,8 @@ else:
 
 MAX_IDENTIFIER = 2**63 - 1
 EXAM_TIME_ZONE = ZoneInfo("Europe/Lisbon")
+STUDENT_EXAMS_TOKEN_SALT = "admin.student-exams"
+STUDENT_EXAMS_TOKEN_MAX_AGE = 60
 IDENTIFIER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 ENROLLMENT_ELIGIBILITY_ERRORS = {
     "unknown_user": "A conta não existe.",
@@ -77,11 +82,36 @@ def parse_wire_id(value):
     return None
 
 
+def serialize_exam(exam):
+    return {
+        "exam_id": str(exam.id),
+        "exam_date": exam.date.replace(tzinfo=EXAM_TIME_ZONE).isoformat(),
+        "course_id": str(exam.course_id),
+        "course_name": exam.course,
+    }
+
+
+def get_admin_proxy_secret():
+    configured_secret = current_app.config["ADMIN_PROXY_SECRET"]
+    if configured_secret:
+        return configured_secret
+    if urlsplit(current_app.config["PROXY_URL"]).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+
+    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
+    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
+    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "admin-proxy.key"
+    try:
+        return secret_file.read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 def request_proxy_json(path, error_code, *, payload=None, timeout=5):
-    secret = current_app.config["ADMIN_PROXY_SECRET"]
+    proxy_url = current_app.config["PROXY_URL"].rstrip("/")
+    secret = get_admin_proxy_secret()
     if not secret:
         raise ValueError(error_code)
-    proxy_url = current_app.config["PROXY_URL"].rstrip("/")
     headers = {"Accept": "application/json"}
     data = None
     if payload is not None:
@@ -315,15 +345,50 @@ def create_app(database_url=None, printing_rpc_url=None):
 
     @app.get("/internal/exams")
     def list_internal_exams():
-        return jsonify([
-            {
-                "exam_id": str(exam.id),
-                "exam_date": exam.date.replace(tzinfo=EXAM_TIME_ZONE).isoformat(),
-                "course_id": str(exam.course_id),
-                "course_name": exam.course,
-            }
-            for exam in load_exams()
-        ])
+        return jsonify([serialize_exam(exam) for exam in load_exams()])
+
+    def authenticated_student_id():
+        secret = get_admin_proxy_secret()
+        if not secret:
+            abort(503)
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            abort(403)
+        signer = URLSafeTimedSerializer(secret, salt=STUDENT_EXAMS_TOKEN_SALT)
+        try:
+            student_id = parse_wire_id(signer.loads(token, max_age=STUDENT_EXAMS_TOKEN_MAX_AGE))
+        except BadData:
+            abort(403)
+        if student_id is None:
+            abort(403)
+        return student_id
+
+    def load_student_exams(student_id):
+        query = (
+            select(Exam)
+            .join(Enrollment, Enrollment.exam_id == Exam.id)
+            .where(Enrollment.student_id == student_id)
+            .order_by(Exam.date, Exam.id)
+        )
+        session_factory = current_app.extensions["admin_session_factory"]
+        with session_factory() as session:
+            return session.scalars(query).all()
+
+    @app.get("/internal/student-exams")
+    def student_exams():
+        student_id = authenticated_student_id()
+        portal_prefix = request.script_root.removesuffix("/admin")
+        return render_template(
+            "studentExams.html", exams=load_student_exams(student_id), portal_prefix=portal_prefix,
+        )
+
+    @app.get("/internal/students/<int(signed=True):student_id>/enrollments")
+    def list_internal_student_enrollments(student_id):
+        if not 0 < student_id <= MAX_IDENTIFIER:
+            return jsonify(error="invalid_student_id"), 400
+        if authenticated_student_id() != student_id:
+            abort(403)
+        return jsonify([serialize_exam(exam) for exam in load_student_exams(student_id)])
 
     @app.get("/internal/exams/<int(signed=True):exam_id>/enrollments/<int(signed=True):student_id>")
     def get_internal_enrollment(exam_id, student_id):

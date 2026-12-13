@@ -34,7 +34,7 @@ gerada localmente, por exemplo com este comando PowerShell:
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo e de ação, respostas pendentes e progresso da correção. |
-| `/assignments` | GET, POST | AD_4: listar e atribuir professores a questões. |
+| `/assignments` | GET, POST | AD_4. Listar a carga de correção, distribuir respostas automaticamente ou atribuir manualmente uma questão. |
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
@@ -61,17 +61,37 @@ convite para carregar o primeiro PDF. O layout adapta-se a ecrãs pequenos.
 Na atribuição, o seletor de exame mostra a disciplina, a data e a hora obtidas
 por `GET /internal/exams` do Admin. Define `CORRECTION_ADMIN_URL` se o Admin
 estiver noutro endereço. Por omissão, usa `http://127.0.0.1:5002`.
-O identificador do professor é introduzido manualmente. Cada par exame/questão
-tem uma atribuição, e cada professor só pode ficar responsável
-por uma questão por exame. O mesmo professor pode participar noutros exames.
-É possível trocar o professor enquanto não existir nenhuma resposta corrigida
-para esse exame/questão. Depois da primeira correção, incluindo uma nota zero,
-a troca é recusada para preservar a associação das notas ao professor original.
-Repetir a mesma atribuição não altera os dados.
-Só é possível guardar ou editar uma correção depois de atribuir um professor
-ao respetivo par exame/questão. Sem atribuição, a listagem apresenta a opção
-de atribuir professor. O acesso direto à rota de correção, por GET ou POST,
-devolve uma mensagem com estado HTTP 409 e não permite guardar alterações.
+Ao escolher um exame, o formulário mostra os professores associados à sua
+disciplina. O Correction pede a lista ao Proxy, que a obtém do User Service.
+`CORRECTION_PROXY_URL` usa `http://127.0.0.1:5000` por omissão. Com os serviços
+locais na mesma cópia do projeto, o Proxy cria a credencial automaticamente.
+Em cada submissão, o Correction volta a consultar os professores elegíveis
+para a disciplina que o Admin associa ao exame. Um professor inelegível ou
+uma tentativa de distribuir com a lista vazia dá `422`. Uma falha da consulta
+dá `503`. Em ambos os casos, as atribuições existentes são preservadas.
+
+Depois de carregar as digitalizações, seleciona o exame e clica em
+**Atribuir Professores**. Cada professor fica afeto a uma única questão do
+exame. O serviço forma um grupo por questão e distribui as respostas livres
+pelos professores desse grupo, começando por quem tem menos respostas
+atribuídas. Com 100 alunos e 14 professores, duas questões ficam com quatro
+professores, com 25 respostas cada. As outras duas ficam com três professores,
+com 33 ou 34 respostas cada. Se faltarem professores para formar um grupo,
+as respostas das questões sem grupo ficam livres.
+
+A tabela mostra a carga por professor e por questão. A contagem inclui respostas
+pendentes e corrigidas. Uma nova submissão distribui apenas respostas livres,
+respeitando as questões a que os professores já estão afetos.
+
+A atribuição manual reserva as respostas sem atribuição automática de uma
+questão para um professor. O limite de uma questão por professor no exame
+aplica-se em conjunto às atribuições manuais e automáticas. Uma atribuição
+idêntica conserva os dados. A troca do professor fica bloqueada a partir
+da primeira resposta avaliada da questão, incluindo uma nota zero.
+
+Cada resposta tem um único corretor. A fila do professor, o acesso
+aos ficheiros e a gravação da nota usam essa atribuição. Sem professor,
+a rota de correção devolve `409` e a listagem apresenta a opção de atribuir.
 Os PDFs e imagens das respostas continuam disponíveis para consulta.
 
 As mensagens seguem o padrão do User Service: `get_error_message()` traduz os

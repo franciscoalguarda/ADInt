@@ -179,8 +179,9 @@ Parar os serviços que serão limpos e executar, na raiz do projeto:
 | Apenas a base de dados de um serviço | `python clean.py --databases-only --service NOME_DO_SERVICO` |
 | Apenas a pasta `printing_service/output` | `python clean.py --output-only` |
 
-Substituir `NOME_DO_SERVICO` pelo *nome do serviço*: `user_service`,
-`admin_service`, `printing_service`, `correction_service` ou `proxy_service`.
+Substituir `NOME_DO_SERVICO` pelo nome do serviço a limpar. Os valores aceites
+são `user_service`, `admin_service`, `printing_service`, `correction_service`,
+`exam_presence_service`, `grades_service` e `proxy_service`.
 A opção `--service` pode ser repetida para selecionar vários serviços.
 Acrescentar `--dry-run` a qualquer comando para simular sem apagar ficheiros.
 

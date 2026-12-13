@@ -10,7 +10,13 @@ from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-with patch.dict(os.environ, {"PROXY_DATABASE_URL": "sqlite:///:memory:", "PROXY_SESSION_TTL_SECONDS": "1800"}):
+with patch.dict(os.environ, {
+    "PROXY_DATABASE_URL": "sqlite:///:memory:",
+    "PROXY_SESSION_TTL_SECONDS": "1800",
+    "ADMIN_PROXY_SECRET": "test-admin-secret",
+    "USER_PROXY_SECRET": "test-user-secret",
+    "CORRECTION_PROXY_SECRET": "test-correction-secret",
+}):
     if __package__:
         from . import proxy_app
     else:
@@ -69,7 +75,6 @@ class ProxySessionTests(unittest.TestCase):
 
     def test_login_activates_the_only_assigned_role(self):
         menus = {
-            "Student": b"Consultar os meus exames",
             "Administrator": b"Agendar exames",
             "Professor": b"Respostas por corrigir",
         }
@@ -90,6 +95,112 @@ class ProxySessionTests(unittest.TestCase):
                 for other_operation in menus.values():
                     if other_operation != expected_operation:
                         self.assertNotIn(other_operation, home.data)
+
+    def test_professor_lookup_forwards_only_correction_requests_to_the_user(self):
+        settings = {"USER_SERVICE_URL": "http://user.test", "USER_PROXY_SECRET": "user-credential",
+                    "CORRECTION_PROXY_SECRET": "correction-credential"}
+        professors = [{"professor_id": "55", "name": "Ana"}]
+        upstream = io.BytesIO(json.dumps(professors).encode())
+        upstream.status = 200
+        route = "/internal/user/professors"
+        headers = {"Authorization": "Bearer correction-credential"}
+        with (
+            patch.dict(proxy_app.app.config, settings),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as fetch,
+        ):
+            self.assertEqual(self.client.get(f"{route}?course_id=7", headers={
+                "Authorization": "Bearer test-admin-secret",
+            }).status_code, 403)
+            self.assertEqual(self.client.get(f"{route}?course_id=7&course_id=8", headers=headers).status_code, 400)
+            response = self.client.get(f"{route}?course_id=007", headers=headers)
+        fetch.assert_called_once()
+        outgoing = fetch.call_args.args[0]
+        self.assertEqual(outgoing.full_url, "http://user.test/internal/professors?course_id=7")
+        self.assertEqual(outgoing.get_header("Authorization"), "Bearer user-credential")
+        self.assertEqual((response.status_code, response.get_json()), (200, professors))
+
+    def test_student_exams_signs_the_session_id_and_forwards_the_admin_page(self):
+        login = self.login(self.client, roles=("Student",))
+        self.assertEqual((login.status_code, login.location), (303, "/my-exams"))
+        html = b'<h1>As minhas provas</h1>'
+        upstream = io.BytesIO(html)
+        upstream.status = 200
+        upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+        secret = "test-admin-secret"
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "ADMIN_SERVICE_URL": "http://admin.example/", "ADMIN_PROXY_SECRET": secret,
+            }),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as fetch,
+        ):
+            home = self.client.get("/")
+            response = self.client.get(
+                "/my-exams?student_id=2002",
+                headers={"X-Student-Id": "2003", "Authorization": "Bearer browser-value"},
+            )
+
+        self.assertEqual((home.status_code, home.location), (302, "/my-exams"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.data, html)
+        fetch.assert_called_once()
+        sent = fetch.call_args.args[0]
+        self.assertEqual(sent.get_method(), "GET")
+        self.assertEqual(sent.full_url, "http://admin.example/internal/student-exams")
+        self.assertEqual(sent.get_header("Accept"), "text/html")
+        self.assertIsNone(sent.get_header("X-student-id"))
+        scheme, token = sent.get_header("Authorization").split()
+        self.assertEqual(scheme, "Bearer")
+        signer = URLSafeTimedSerializer(secret, salt="admin.student-exams")
+        self.assertEqual(signer.loads(token, max_age=60), "2001")
+
+    def test_student_exams_requires_an_active_student_session(self):
+        with patch.object(proxy_app.service_http, "open") as fetch:
+            anonymous = self.client.get("/my-exams")
+            self.assertEqual((anonymous.status_code, anonymous.location), (302, "/login"))
+
+            for role in ("Administrator", "Professor", "Exam invigilator"):
+                with self.subTest(role=role):
+                    self.assertEqual(self.login(self.client, roles=(role,)).status_code, 303)
+                    with patch.object(proxy_app, "time", return_value=10_001):
+                        self.assertEqual(self.client.get("/my-exams").status_code, 403)
+
+            self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+            with patch.object(proxy_app, "time", return_value=10_030):
+                expired = self.client.get("/my-exams")
+            self.assertEqual((expired.status_code, expired.location), (302, "/login"))
+            fetch.assert_not_called()
+
+    def test_student_exams_hides_admin_error_page_when_the_service_fails(self):
+        self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {"ADMIN_PROXY_SECRET": None, "ADMIN_SERVICE_URL": "http://admin.example"}),
+            patch.object(proxy_app.service_http, "open") as fetch,
+        ):
+            missing = self.client.get("/my-exams")
+        self.assertEqual(missing.status_code, 503)
+        self.assertIn("Não foi possível estabelecer a ligação autenticada ao serviço de administração.", missing.text)
+        fetch.assert_not_called()
+
+        forbidden = HTTPError(
+            "http://admin.example/internal/student-exams", 403, "Forbidden", {},
+            io.BytesIO(b"<a>Agendar exame</a>"),
+        )
+        for reply in (
+            forbidden, URLError("Connection refused"),
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.object(proxy_app, "time", return_value=10_001),
+                patch.dict(proxy_app.app.config, {"ADMIN_PROXY_SECRET": "test-admin-secret"}),
+                patch.object(proxy_app.service_http, "open", side_effect=[reply]),
+            ):
+                response = self.client.get("/my-exams")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("O serviço de administração está indisponível.", response.text)
+            self.assertNotIn("Agendar exame", response.text)
 
     def test_role_selection_accepts_only_assigned_roles_and_keeps_the_session(self):
         self.assertEqual(self.login(self.client).status_code, 303)

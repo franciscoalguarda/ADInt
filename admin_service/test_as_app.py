@@ -15,6 +15,7 @@ from time import monotonic
 from unittest.mock import ANY, MagicMock, patch
 from xmlrpc.client import Fault, ProtocolError, ServerProxy, dumps
 
+from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -84,6 +85,12 @@ class AdminServiceTests(unittest.TestCase):
         contents = b64decode(download[1], validate=True).decode("utf-8-sig")
         return list(csv.reader(io.StringIO(contents, newline="")))
 
+    def student_exams_headers(self, student_id):
+        secret = "test-admin-secret"
+        self.app.config["ADMIN_PROXY_SECRET"] = secret
+        token = URLSafeTimedSerializer(secret, salt="admin.student-exams").dumps(str(student_id))
+        return {"Authorization": f"Bearer {token}"}
+
     '''
         Verify that scheduling an exam makes its course and date appear in the exam list.
     '''
@@ -147,6 +154,84 @@ class AdminServiceTests(unittest.TestCase):
                 (exam_id, "2030-07-15T15:00:00+01:00", "8", "Matemática A"),
             )
         ])
+
+    def test_internal_student_enrollments_include_only_the_students_exams(self):
+        student_id = 2**63 - 1
+        earlier_exam = datetime(2026, 1, 15, 10)
+        later_exam = datetime(2030, 7, 15, 9)
+        session_factory = self.app.extensions["admin_session_factory"]
+        with session_factory.begin() as session:
+            for exam_id, course_id, starts_at in (
+                (1, 8, later_exam),
+                (2, 9, earlier_exam),
+                (3, 10, later_exam),
+                (4, 9, later_exam),
+            ):
+                session.add(Exam(
+                    id=exam_id, course_id=course_id, course=TEST_COURSES[course_id],
+                    date=starts_at, enrollment_deadline=starts_at - timedelta(hours=1),
+                ))
+            session.flush()
+            session.add_all([
+                Enrollment(exam_id=1, student_id=student_id),
+                Enrollment(exam_id=2, student_id=student_id),
+                Enrollment(exam_id=3, student_id=student_id),
+                Enrollment(exam_id=1, student_id=12),
+                Enrollment(exam_id=4, student_id=12),
+            ])
+
+        headers = self.student_exams_headers(student_id)
+        response = self.client.get(f"/internal/students/{student_id}/enrollments", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [
+            {"exam_id": exam_id, "exam_date": starts_at, "course_id": course_id, "course_name": course}
+            for exam_id, starts_at, course_id, course in (
+                ("2", "2026-01-15T10:00:00+00:00", "9", "Português"),
+                ("1", "2030-07-15T09:00:00+01:00", "8", "Matemática A"),
+                ("3", "2030-07-15T09:00:00+01:00", "10", "Databases"),
+            )
+        ])
+
+        page = self.client.get("/internal/student-exams?student_id=12", headers={
+            **headers, "X-Forwarded-Prefix": "/portal/admin",
+        })
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Matemática A", page.text)
+        self.assertIn("Databases", page.text)
+        self.assertEqual(page.text.count("Português"), 1)
+        self.assertIn("<h1>Área do aluno</h1>", page.text)
+        self.assertIn("2030-07-15 09:00", page.text)
+        self.assertIn('action="/portal/logout"', page.text)
+        self.assertNotIn("Inscrições de alunos", page.text)
+        self.assertNotIn("fomantic-ui", page.text)
+        self.assertEqual(
+            self.client.get("/internal/students/12/enrollments", headers=headers).status_code, 403,
+        )
+
+    def test_internal_student_enrollments_distinguish_empty_list_from_invalid_id(self):
+        headers = self.student_exams_headers(12)
+        response = self.client.get("/internal/students/12/enrollments", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), [])
+        page = self.client.get("/internal/student-exams", headers=headers)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Ainda não estás inscrito em nenhuma prova.", page.text)
+
+        for student_id in (0, -1, 2**63):
+            with self.subTest(student_id=student_id):
+                response = self.client.get(f"/internal/students/{student_id}/enrollments")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": "invalid_student_id"})
+
+    def test_student_exams_reject_missing_invalid_or_expired_identity(self):
+        self.app.config["ADMIN_PROXY_SECRET"] = "test-admin-secret"
+        with patch("itsdangerous.timed.time.time", return_value=1):
+            expired = self.student_exams_headers(12)
+        for headers in ({}, {"Authorization": "Bearer invalid"}, expired, self.student_exams_headers(0)):
+            with self.subTest(headers=headers):
+                for path in ("/internal/student-exams", "/internal/students/12/enrollments"):
+                    response = self.client.get(path, headers=headers)
+                    self.assertEqual(response.status_code, 403)
 
     def test_internal_enrollment_checks_the_requested_exam_and_student(self):
         exam_id = self.schedule_exam()

@@ -40,6 +40,7 @@ O serviço é iniciado em modo de desenvolvimento, com `debug=True`.
 | `/list_users/sucess` | GET | Listar utilizadores com a confirmação de adição ou importação. |
 | `/users/add` | GET, POST | SU_2: apresentar o formulário e adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: apresentar o formulário e importar um CSV. |
+| `/internal/professors?course_id={course_id}` | GET | D05: listar os professores associados à disciplina. |
 | `/internal/users/eligibility` | POST | Consultar em lote a existência, o papel e a associação à disciplina. |
 
 ## Autenticação REST (A02)
@@ -196,6 +197,18 @@ positivos. A chamada usa `USER_PROXY_SECRET` no cabeçalho `Authorization: Beare
 Uma resposta `200` contém uma lista de objetos com `user_id` e `status`, pela
 ordem pedida. Os estados são `eligible`, `unknown_user`, `missing_role` e
 `missing_course`. Um pedido malformado devolve `400 invalid_request`.
+
+## Lista de professores por disciplina (D05)
+
+`GET /internal/professors?course_id=7` exige a credencial `USER_PROXY_SECRET`
+no cabeçalho `Authorization: Bearer`. O pedido aceita um único parâmetro
+`course_id`, em texto decimal positivo de 64 bits.
+
+A resposta `200` contém apenas `professor_id` em texto decimal e `name`, por
+ordem de nome e ID. Inclui quem acumula as funções de Professor e Vigilante.
+Uma disciplina sem professores devolve `[]`. Um pedido inválido devolve
+`400 invalid_request`. Uma credencial recusada devolve `403 forbidden` e a
+falta de configuração devolve `503 lookup_unavailable`.
 
 ## Base de dados
 

@@ -3,10 +3,11 @@ import os
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
-from secrets import compare_digest, token_urlsafe
+from secrets import compare_digest, token_hex, token_urlsafe
+from tempfile import NamedTemporaryFile, gettempdir
 from time import time
 from urllib.error import HTTPError
-from urllib.parse import quote_from_bytes
+from urllib.parse import quote_from_bytes, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, url_for
@@ -21,6 +22,35 @@ else:
     from proxy_data import Base, ProxySession
 
 
+def load_proxy_secret(setting, service_url, key_name):
+    configured_secret = os.environ.get(setting)
+    if configured_secret:
+        return configured_secret
+    if urlsplit(service_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+
+    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
+    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
+    directory = Path(gettempdir()) / f"adint-{workspace_id}"
+    secret_file = directory / key_name
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if not secret_file.exists():
+            # Publish the full key atomically when multiple Proxy processes start.
+            with NamedTemporaryFile(mode="w", encoding="ascii", dir=directory, delete=False) as temporary:
+                temporary.write(token_hex(32))
+            temporary_path = Path(temporary.name)
+            try:
+                os.link(temporary_path, secret_file)
+            except FileExistsError:
+                pass
+            finally:
+                temporary_path.unlink()
+        return secret_file.read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 app = Flask(__name__)
 
 DATABASE_FILE = Path(__file__).resolve().with_name("proxy.sqlite")
@@ -31,21 +61,24 @@ app.config.from_mapping(
     PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
     CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
     EXAM_PRESENCE_SERVICE_URL=os.environ.get("PROXY_EXAM_PRESENCE_SERVICE_URL", "http://127.0.0.1:5005"),
-    CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
-    USER_PROXY_SECRET=os.environ.get("USER_PROXY_SECRET"),
-    ADMIN_PROXY_SECRET=os.environ.get("ADMIN_PROXY_SECRET"),
     SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
     SESSION_COOKIE_NAME="proxy_session",
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_TTL_SECONDS=int(os.environ.get("PROXY_SESSION_TTL_SECONDS", "1800")),
 )
+for service in ("ADMIN", "CORRECTION", "USER"):
+    setting = f"{service}_PROXY_SECRET"
+    app.config[setting] = load_proxy_secret(
+        setting, app.config[f"{service}_SERVICE_URL"], f"{service.lower()}-proxy.key",
+    )
 if app.config["SESSION_TTL_SECONDS"] <= 0:
     raise ValueError("PROXY_SESSION_TTL_SECONDS must be a positive integer.")
 if app.config["SCAN_UPLOAD_TIMEOUT_SECONDS"] <= 0:
     raise ValueError("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS must be a positive integer.")
 
 SCAN_UPLOAD_LIMIT_MB = 50
+STUDENT_EXAMS_TOKEN_SALT = "admin.student-exams"
 PROFESSOR_TOKEN_SALTS = {
     "list_pending_answers": "correction.pending-answers",
     "list_corrected_answers": "correction.corrected-answers",
@@ -111,8 +144,12 @@ PORTAL_ROLES = {
     },
     "Student": {
         "label": "Aluno",
-        "operations": ("Consultar os meus exames", "Consultar notas finais", "Consultar provas e correções"),
     },
+}
+
+ROLE_HOME_ENDPOINTS = {
+    "Exam invigilator": "exam_presence",
+    "Student": "student_exams",
 }
 
 PORTAL_OPERATIONS = {
@@ -144,6 +181,7 @@ PORTAL_OPERATIONS = {
     "correct_answer": ("/correction/answers/<int:answer_id>/correct", ("GET", "POST"), ("Professor",)),
     "answer_correction_success": ("/correction/answers/<int:answer_id>/correct/success", ("GET",), ("Professor",)),
     "view_answer_page": ("/correction/answers/<int:answer_id>/page.<any(pdf,png):extension>", ("GET",), ("Professor",)),
+    "student_exams": ("/my-exams", ("GET",), ("Student",)),
     "list_results": ("/grades/results", ("GET",), ("Student",)),
     "view_resolution": ("/grades/results/<int:exam_id>/resolution.pdf", ("GET",), ("Student",)),
 }
@@ -155,6 +193,7 @@ FORWARDED_ROUTES = {
     "exams_success": ("admin", "/exams/success"),
     "enroll_students": ("admin", "/exams/{exam_id}/enroll"),
     "list_enrollments": ("admin", "/enrollments"),
+    "student_exams": ("admin", "/internal/student-exams"),
     "enrollments_success": ("admin", "/enrollments/success"),
     "order_printing": ("admin", "/exams/{exam_id}/order-printing"),
     "printing_order_success": ("admin", "/exams/printing/success"),
@@ -262,7 +301,7 @@ def redirect_to_login(code=302):
 
 
 def role_home_url(role):
-    return url_for("exam_presence" if role == "Exam invigilator" else "index")
+    return url_for(ROLE_HOME_ENDPOINTS.get(role, "index"))
 
 
 @app.get("/")
@@ -277,7 +316,7 @@ def index():
         active_menu = available_roles.get(user_session.active_role)
         can_switch_role = len(available_roles) > 1
         choosing_role = can_switch_role and (active_menu is None or request.args.get("choose_role") == "1")
-        if user_session.active_role == "Exam invigilator" and not choosing_role:
+        if user_session.active_role in ROLE_HOME_ENDPOINTS and not choosing_role:
             response = redirect(role_home_url(user_session.active_role))
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -485,6 +524,53 @@ def canonical_wire_id(value):
     return str(identifier) if 0 < identifier <= 2**63 - 1 else None
 
 
+@app.get("/internal/user/professors")
+def list_user_professors():
+    correction_secret = app.config["CORRECTION_PROXY_SECRET"]
+    user_secret = app.config["USER_PROXY_SECRET"]
+    if not correction_secret or not user_secret:
+        return jsonify(error="lookup_unavailable"), 503
+    authorization = request.headers.get("Authorization", "")
+    if not compare_digest(authorization.encode(), f"Bearer {correction_secret}".encode()):
+        return jsonify(error="forbidden"), 403
+
+    course_ids = request.args.getlist("course_id")
+    if len(course_ids) != 1 or len(request.args) != 1:
+        return jsonify(error="invalid_request"), 400
+    course_id = canonical_wire_id(course_ids[0])
+    if course_id is None:
+        return jsonify(error="invalid_request"), 400
+
+    user_url = app.config["USER_SERVICE_URL"].rstrip("/")
+    try:
+        lookup = Request(f"{user_url}/internal/professors?course_id={course_id}", headers={
+            "Authorization": f"Bearer {user_secret}", "Accept": "application/json",
+        })
+        with service_http.open(lookup, timeout=5) as response:
+            if response.status != 200:
+                return jsonify(error="lookup_unavailable"), 503
+            professors = json.load(response)
+    except HTTPError as error:
+        error.close()
+        return jsonify(error="lookup_unavailable"), 503
+    except (OSError, ValueError, HTTPException):
+        return jsonify(error="lookup_unavailable"), 503
+
+    if not isinstance(professors, list) or any(
+        not isinstance(row, dict)
+        or row.keys() != {"professor_id", "name"}
+        or not isinstance(row["professor_id"], str)
+        or canonical_wire_id(row["professor_id"]) != row["professor_id"]
+        or not isinstance(row["name"], str)
+        or not row["name"].strip()
+        for row in professors
+    ):
+        return jsonify(error="lookup_unavailable"), 503
+    if len({row["professor_id"] for row in professors}) != len(professors):
+        return jsonify(error="lookup_unavailable"), 503
+    return jsonify(professors)
+
+
 @app.post("/internal/user/eligibility")
 def lookup_student_eligibility():
     if error := admin_user_lookup_error():
@@ -590,10 +676,10 @@ def build_service_response(upstream):
     return response
 
 
-def forward_service_request(service, path, *, professor_id=None, can_switch_role=False):
+def forward_service_request(service, path, *, signed_user_id=None, can_switch_role=False):
     service_key = service.upper().replace("-", "_")
     service_url = app.config[f"{service_key}_SERVICE_URL"].rstrip("/")
-    if request.query_string and professor_id is None and request.endpoint != "register_presence":
+    if request.query_string and signed_user_id is None and request.endpoint != "register_presence":
         query = quote_from_bytes(request.query_string, safe="!$&'()*+,/:;=?@%")
         path = f"{path}?{query}"
     headers = {"Accept": "text/html", "X-Forwarded-Prefix": f"{request.script_root}/{service}"}
@@ -606,21 +692,29 @@ def forward_service_request(service, path, *, professor_id=None, can_switch_role
             headers["Accept"] = "application/json"
         elif can_switch_role:
             headers["X-Portal-Can-Switch-Role"] = "1"
-    if professor_id is not None:
-        secret = app.config["CORRECTION_PROXY_SECRET"]
+    if signed_user_id is not None:
+        if request.endpoint == "student_exams":
+            secret = app.config["ADMIN_PROXY_SECRET"]
+            salt = STUDENT_EXAMS_TOKEN_SALT
+            missing_secret_message = "Não foi possível estabelecer a ligação autenticada ao serviço de administração."
+        else:
+            secret = app.config["CORRECTION_PROXY_SECRET"]
+            salt = PROFESSOR_TOKEN_SALTS[request.endpoint]
+            missing_secret_message = "Falta configurar a ligação autenticada ao serviço de correção."
         if not secret:
             return render_template(
-                "error.html", status=503, message="Falta configurar a ligação autenticada ao serviço de correção.",
+                "error.html", status=503, message=missing_secret_message,
             ), 503
-        signer = URLSafeTimedSerializer(secret, salt=PROFESSOR_TOKEN_SALTS[request.endpoint])
-        headers["Authorization"] = f"Bearer {signer.dumps(str(professor_id))}"
+        signer = URLSafeTimedSerializer(secret, salt=salt)
+        headers["Authorization"] = f"Bearer {signer.dumps(str(signed_user_id))}"
     if request.endpoint in FILE_ENDPOINTS:
         headers["Accept"] = "image/png" if request.view_args.get("extension") == "png" else "application/pdf"
         for header in ("Range", "If-Range"):
             if header in request.headers:
                 headers[header] = request.headers[header]
     body = None
-    timeout = 5
+    # The assignment page can consult Admin and then User through the Proxy.
+    timeout = 12 if request.endpoint == "assign_corrections" else 5
     if request.method == "POST":
         if request.endpoint == "upload_scan":
             # Match the Correction Service request limit before reading the PDF.
@@ -651,6 +745,9 @@ def forward_service_request(service, path, *, professor_id=None, can_switch_role
         except HTTPError as error:
             upstream = error
 
+        if request.endpoint == "student_exams" and upstream.status >= 400:
+            with upstream:
+                abort(503)
         response = build_service_response(upstream)
     except (OSError, ValueError, HTTPException):
         abort(503)
@@ -670,13 +767,16 @@ def portal_operation(allowed_roles, **route_values):
             return redirect_to_login(code=303 if request.method == "POST" else 302)
         if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
             abort(403)
-        professor_id = user_session.user_id if request.endpoint in PROFESSOR_TOKEN_SALTS else None
+        user_id = user_session.user_id
         can_switch_role = request.endpoint == "exam_presence" and len(user_session.roles) > 1
     destination = FORWARDED_ROUTES.get(request.endpoint)
     if destination is not None:
         service, path = destination
+        needs_signed_user = request.endpoint in PROFESSOR_TOKEN_SALTS or request.endpoint == "student_exams"
         return forward_service_request(
-            service, path.format(**route_values), professor_id=professor_id, can_switch_role=can_switch_role,
+            service, path.format(**route_values),
+            signed_user_id=user_id if needs_signed_user else None,
+            can_switch_role=can_switch_role,
         )
     abort(501)
 

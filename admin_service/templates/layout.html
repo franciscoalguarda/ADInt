@@ -27,13 +27,17 @@
     {% block page_styles %}{% endblock %}
   </head>
   <body class="{% block body_class %}{% endblock %}">
+    {% block header %}
     <header><h1>Serviço de administração</h1></header>
+    {% endblock %}
+    {% block navigation %}
     <nav aria-label="Navegação principal">
       <a href="{{ url_for('index') }}">Início</a>
       <a href="{{ url_for('schedule_exam') }}">Agendar exame</a>
       <a href="{{ url_for('list_exams') }}">Exames agendados</a>
       <a href="{{ url_for('list_enrollments') }}">Inscrições de alunos</a>
     </nav>
+    {% endblock %}
     <main>
       {% if error %}
         <p class="message error" role="alert">{{ error }}</p>

@@ -41,6 +41,7 @@ class QuestionCorrection(Base):
         UniqueConstraint("exam_correction_pdf_id", "sheet_id", "question_number"),
         CheckConstraint("question_number BETWEEN 1 AND 4"),
         CheckConstraint("sheet_id > 0"),
+        CheckConstraint("professor_id > 0"),
         CheckConstraint(
             "(evaluated = 0 AND grade IS NULL) OR (evaluated = 1 AND grade >= 0 AND grade IS NOT NULL)"
         ),
@@ -52,6 +53,7 @@ class QuestionCorrection(Base):
     )
     sheet_id = Column(Integer, nullable=False)
     question_number = Column(Integer, nullable=False)
+    professor_id = Column(Integer, nullable=True)
     page_pdf_file = deferred(Column(LargeBinary, nullable=False))
     page_png_file = deferred(Column(LargeBinary, nullable=False))
     evaluated = Column(Boolean, nullable=False, default=False)
