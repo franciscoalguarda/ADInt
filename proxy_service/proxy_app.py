@@ -79,6 +79,7 @@ if app.config["SCAN_UPLOAD_TIMEOUT_SECONDS"] <= 0:
 
 SCAN_UPLOAD_LIMIT_MB = 50
 STUDENT_EXAMS_TOKEN_SALT = "admin.student-exams"
+CORRECTION_ADMIN_TOKEN_SALT = "correction.administrator"
 PROFESSOR_TOKEN_SALTS = {
     "list_pending_answers": "correction.pending-answers",
     "list_corrected_answers": "correction.corrected-answers",
@@ -210,11 +211,11 @@ FORWARDED_ROUTES = {
     "list_scans": ("correction", "/scans"),
     "scans_success": ("correction", "/scans/success"),
     "view_original_scan": ("correction", "/scans/{scan_id}/original.pdf"),
-    "list_pending_answers": ("correction", "/internal/professors/answers"),
-    "list_corrected_answers": ("correction", "/internal/professors/answers/corrected"),
-    "view_answer_page": ("correction", "/internal/professors/answers/{answer_id}/page.{extension}"),
-    "correct_answer": ("correction", "/internal/professors/answers/{answer_id}/correct"),
-    "answer_correction_success": ("correction", "/internal/professors/answers/{answer_id}/correct/success"),
+    "list_pending_answers": ("correction", "/answers"),
+    "list_corrected_answers": ("correction", "/answers/corrected"),
+    "view_answer_page": ("correction", "/answers/{answer_id}/page.{extension}"),
+    "correct_answer": ("correction", "/answers/{answer_id}/correct"),
+    "answer_correction_success": ("correction", "/answers/{answer_id}/correct/success"),
 }
 
 SERVICE_CONFIRMATIONS = {
@@ -679,7 +680,10 @@ def build_service_response(upstream):
 def forward_service_request(service, path, *, signed_user_id=None, can_switch_role=False):
     service_key = service.upper().replace("-", "_")
     service_url = app.config[f"{service_key}_SERVICE_URL"].rstrip("/")
-    if request.query_string and signed_user_id is None and request.endpoint != "register_presence":
+    if (
+        request.query_string and request.endpoint not in PROFESSOR_TOKEN_SALTS
+        and request.endpoint not in ("student_exams", "register_presence")
+    ):
         query = quote_from_bytes(request.query_string, safe="!$&'()*+,/:;=?@%")
         path = f"{path}?{query}"
     headers = {"Accept": "text/html", "X-Forwarded-Prefix": f"{request.script_root}/{service}"}
@@ -699,7 +703,7 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
             missing_secret_message = "Não foi possível estabelecer a ligação autenticada ao serviço de administração."
         else:
             secret = app.config["CORRECTION_PROXY_SECRET"]
-            salt = PROFESSOR_TOKEN_SALTS[request.endpoint]
+            salt = PROFESSOR_TOKEN_SALTS.get(request.endpoint, CORRECTION_ADMIN_TOKEN_SALT)
             missing_secret_message = "Falta configurar a ligação autenticada ao serviço de correção."
         if not secret:
             return render_template(
@@ -772,7 +776,7 @@ def portal_operation(allowed_roles, **route_values):
     destination = FORWARDED_ROUTES.get(request.endpoint)
     if destination is not None:
         service, path = destination
-        needs_signed_user = request.endpoint in PROFESSOR_TOKEN_SALTS or request.endpoint == "student_exams"
+        needs_signed_user = service == "correction" or request.endpoint == "student_exams"
         return forward_service_request(
             service, path.format(**route_values),
             signed_user_id=user_id if needs_signed_user else None,

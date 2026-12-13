@@ -8,8 +8,9 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Event, current_thread
+from threading import Barrier, Event, current_thread
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import cv2
 import numpy as np
@@ -39,14 +40,14 @@ class CorrectionServiceTests(unittest.TestCase):
             f"sqlite:///{database_path.as_posix()}"
         )
         self.app.testing = True
-        self.client = self.app.test_client()
         self.session_factory = self.app.extensions["correction_session_factory"]
         self.app.config["ADMIN_URL"] = "http://admin.test/"
         self.app.config["PROXY_URL"] = "http://proxy.test/"
         self.app.config["CORRECTION_PROXY_SECRET"] = "test-correction-secret"
+        self.client = self.signed_client()
         self.admin_exams = [
             {
-                "exam_id": str(exam_id), "course_id": "10", "course_name": "Aplicações Distribuídas",
+                "exam_id": str(exam_id), "course_id": "7", "course_name": "Aplicações Distribuídas",
                 "exam_date": f"2026-12-{day}T10:00:00+00:00",
             }
             for exam_id, day in ((81001, 16), (81002, 17))
@@ -57,11 +58,23 @@ class CorrectionServiceTests(unittest.TestCase):
             {"professor_id": str(identifier), "name": f"Professor {identifier}"}
             for identifier in professor_ids
         ]
+        self.sheet_lookups = {
+            f"http://admin.test/internal/exams/81001/sheets/{sheet_id}": (
+                200, {"exam_id": "81001", "sheet_id": str(sheet_id), "course_id": "7"},
+            )
+            for sheet_id in (1, 2, 3, 10, 41, 42, 82)
+        }
 
         def admin_response(outgoing, **kwargs):
-            payload = self.professors if outgoing.full_url.startswith("http://proxy.test/") else self.admin_exams
+            if "/sheets/" in outgoing.full_url:
+                status, payload = self.sheet_lookups.get(outgoing.full_url, (404, {"error": "sheet_not_found"}))
+            else:
+                status = 200
+                payload = self.professors if outgoing.full_url.startswith("http://proxy.test/") else self.admin_exams
             response = io.BytesIO(json.dumps(payload).encode())
-            response.status = 200
+            if status != 200:
+                raise HTTPError(outgoing.full_url, status, "", {}, response)
+            response.status = status
             response.geturl = lambda: outgoing.full_url
             return response
 
@@ -72,6 +85,16 @@ class CorrectionServiceTests(unittest.TestCase):
     def tearDown(self):
         self.app.extensions["correction_engine"].dispose()
         self.temp_dir.cleanup()
+
+    def signed_client(self, salt=correction_service.ADMIN_TOKEN_SALT, user_id=1000, *, app=None):
+        app = app or self.app
+        token = URLSafeTimedSerializer(app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(user_id))
+        client = app.test_client()
+        client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        return client
+
+    def professor_client(self, user_id=82001, salt=correction_service.GRADE_ANSWER_TOKEN_SALT, *, app=None):
+        return self.signed_client(salt, user_id, app=app)
 
     @staticmethod
     def qr_image(payload):
@@ -114,9 +137,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
 
     def store_answers_for_distribution(self, exam_id, sheet_ids):
+        sheet_ids = tuple(sheet_ids)
         with self.session_factory.begin() as session:
             session.add(ExamCorrectionPdf(
-                exam_id=exam_id, filename="scan.pdf", pdf_file=b"scan",
+                exam_id=exam_id, filename="scan.pdf", pdf_file=f"scan:{sheet_ids}".encode(),
                 corrections=[
                     QuestionCorrection(
                         sheet_id=sheet_id, question_number=number, page_pdf_file=b"pdf", page_png_file=b"png",
@@ -162,7 +186,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 with self.subTest(professor_id=professor_id, purpose=purpose):
                     token = signer.dumps(str(professor_id))
                     response = self.client.get(
-                        f"/internal/professors/answers{suffix}", headers={"Authorization": f"Bearer {token}"},
+                        f"/answers{suffix}", headers={"Authorization": f"Bearer {token}"},
                     )
                     self.assertEqual(response.status_code, 200)
                     for index, cell in enumerate(cells):
@@ -175,7 +199,7 @@ class CorrectionServiceTests(unittest.TestCase):
                         self.assertEqual(f"Comentário da questão {question}" in response.text, index in visible)
 
     def test_internal_pending_answers_requires_an_unexpired_signature(self):
-        path = "/internal/professors/answers"
+        path = "/answers"
         self.app.config["CORRECTION_PROXY_SECRET"] = None
         self.assertEqual(self.client.get(path).status_code, 503)
         secret = "test-correction-secret"
@@ -189,6 +213,29 @@ class CorrectionServiceTests(unittest.TestCase):
             response = self.client.get(path, headers={"Authorization": f"Bearer {token}"})
             self.assertEqual(response.status_code, 403)
 
+    def test_direct_routes_require_the_proxy_token_for_the_correct_role(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor()
+        anonymous = self.app.test_client()
+        prefix = {"X-Forwarded-Prefix": "/correction"}
+        administration = (
+            ("GET", "/scans/1/original.pdf"), ("GET", "/scans"),
+            ("POST", "/scans/upload"), ("POST", "/assignments"),
+        )
+        professor = self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT)
+        for method, path in administration:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(anonymous.open(path, method=method, headers=prefix).status_code, 403)
+                self.assertEqual(professor.open(path, method=method).status_code, 403)
+        for method, path in (
+            ("GET", "/answers"), ("GET", "/answers/corrected"), ("GET", "/answers/1/page.pdf"),
+            ("GET", "/answers/1/page.png"), ("POST", "/answers/1/correct"),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(anonymous.open(path, method=method, headers=prefix).status_code, 403)
+                self.assertEqual(self.client.open(path, method=method).status_code, 403)
+        self.assertEqual(self.client.get("/scans/1/original.pdf").status_code, 200)
+
     def test_internal_answer_page_only_serves_the_signed_professors_assigned_files(self):
         secret = "test-correction-secret"
         self.app.config["CORRECTION_PROXY_SECRET"] = secret
@@ -201,7 +248,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 for answer in session.scalars(select(QuestionCorrection))
             }
         signer = URLSafeTimedSerializer(secret, salt="correction.answer-page")
-        base = "/internal/professors/answers"
+        base = "/answers"
 
         for professor, own_question, other_question in ((2001, 1, 2), (2002, 2, 1)):
             headers = {"Authorization": f"Bearer {signer.dumps(str(professor))}"}
@@ -231,7 +278,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assign_professor(question_number=1, professor_id=2001)
         with self.session_factory() as session:
             answer_id = session.scalar(select(QuestionCorrection.id).where(QuestionCorrection.question_number == 1))
-        path = f"/internal/professors/answers/{answer_id}/correct"
+        path = f"/answers/{answer_id}/correct"
         success = f"{path}/success"
         fields = {"grade": "0", "comment": "Resposta incompleta"}
 
@@ -270,16 +317,16 @@ class CorrectionServiceTests(unittest.TestCase):
     '''
     def test_required_pages_load(self):
         self.assertIsNone(self.app.secret_key)
-        for path in (
-            "/",
-            "/assignments",
-            "/scans/upload",
-            "/answers",
-            "/answers/corrected",
-            "/scans",
+        for path, client in (
+            ("/", self.client),
+            ("/assignments", self.client),
+            ("/scans/upload", self.client),
+            ("/answers", self.professor_client(salt=correction_service.PENDING_ANSWERS_TOKEN_SALT)),
+            ("/answers/corrected", self.professor_client(salt=correction_service.CORRECTED_ANSWERS_TOKEN_SALT)),
+            ("/scans", self.client),
         ):
             with self.subTest(path=path):
-                response = self.client.get(path)
+                response = client.get(path)
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('<html lang="pt-PT">', response.text)
                 self.assertNotIn("Set-Cookie", response.headers)
@@ -298,7 +345,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b'id="completion-percent">0%</span>', response.data)
         self.assertIn(b'<progress value="0" max="1"', response.data)
         self.assertIn(b'id="empty-state"', response.data)
-        for path in ("/assignments", "/scans/upload", "/answers", "/answers/corrected", "/scans"):
+        for path in ("/assignments", "/scans/upload", "/scans"):
             self.assertIn(f'href="{path}"'.encode(), response.data)
 
     def test_home_in_portal_links_to_administrative_actions(self):
@@ -322,9 +369,9 @@ class CorrectionServiceTests(unittest.TestCase):
             answer_ids = session.scalars(
                 select(QuestionCorrection.id).order_by(QuestionCorrection.id)
             ).all()
-        self.assertEqual(self.client.post(
+        self.assertEqual(self.professor_client().post(
             f"/answers/{answer_ids[0]}/correct", data={"grade": "0"}
-        ).status_code, 302)
+        ).status_code, 303)
 
         response = self.client.get("/")
         self.assertIn(b'id="pdf-count">1</dd>', response.data)
@@ -335,10 +382,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b'<progress value="1" max="4"', response.data)
         self.assertNotIn(b'id="empty-state"', response.data)
 
-        for answer_id in answer_ids[1:]:
-            self.assertEqual(self.client.post(
+        for professor_id, answer_id in enumerate(answer_ids[1:], start=82002):
+            self.assertEqual(self.professor_client(professor_id).post(
                 f"/answers/{answer_id}/correct", data={"grade": "10"}
-            ).status_code, 302)
+            ).status_code, 303)
         response = self.client.get("/")
         self.assertIn(b'id="corrected-count">4</dd>', response.data)
         self.assertIn(b'id="pending-count">0</dd>', response.data)
@@ -378,7 +425,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn("Ainda não há professores associados a esta disciplina.", empty.text)
         self.assertIn('<button type="submit" disabled>Guardar atribuição</button>', empty.text)
 
-        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        self.professors = None
         unavailable = self.client.get("/assignments?exam_id=81001")
         self.assertEqual(unavailable.status_code, 503)
         self.assertIn("Não foi possível carregar os professores da disciplina.", unavailable.text)
@@ -424,7 +471,7 @@ class CorrectionServiceTests(unittest.TestCase):
 
     def test_assignment_leaves_current_professor_when_lookup_is_unavailable(self):
         self.assign_professor(professor_id=82001)
-        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        self.professors = None
 
         response = self.client.post("/assignments", data={
             "exam_id": "81001", "professor_id": "82002", "question_number": "1",
@@ -487,7 +534,7 @@ class CorrectionServiceTests(unittest.TestCase):
             token = URLSafeTimedSerializer(self.app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(professor_id))
             return {"Authorization": f"Bearer {token}"}
 
-        answer_url = f"/internal/professors/answers/{answer_id}"
+        answer_url = f"/answers/{answer_id}"
         for suffix, salt in (("correct", correction_service.GRADE_ANSWER_TOKEN_SALT),
                              ("page.pdf", correction_service.ANSWER_PAGE_TOKEN_SALT)):
             self.assertEqual(self.client.get(f"{answer_url}/{suffix}", headers=professor_headers(salt, 82002)).status_code, 200)
@@ -498,9 +545,9 @@ class CorrectionServiceTests(unittest.TestCase):
         repeat = self.client.post("/assignments", data=form, follow_redirects=True)
         self.assertIn("Todas as respostas já têm professor.", repeat.text)
         self.store_answers_for_distribution(81001, (5,))
-        self.app.config["CORRECTION_PROXY_SECRET"] = None
+        professors, self.professors = self.professors, None
         self.assertEqual(self.client.post("/assignments", data=form).status_code, 503)
-        self.app.config["CORRECTION_PROXY_SECRET"] = "test-correction-secret"
+        self.professors = professors
         later = self.client.post("/assignments", data=form, follow_redirects=True)
         self.assertIn("Respostas atribuídas: 3.", later.text)
         with self.session_factory() as session:
@@ -628,9 +675,9 @@ class CorrectionServiceTests(unittest.TestCase):
             with self.subTest(grade=grade):
                 comment = "" if grade is None else f"Correction with grade {grade}"
                 if grade is not None:
-                    self.assertEqual(self.client.post("/answers/1/correct", data={
+                    self.assertEqual(self.professor_client().post("/answers/1/correct", data={
                         "grade": grade, "comment": comment,
-                    }).status_code, 302)
+                    }).status_code, 303)
                 response = self.client.post("/assignments", data={
                     "exam_id": "81001", "professor_id": "82001", "question_number": "1",
                 })
@@ -667,8 +714,9 @@ class CorrectionServiceTests(unittest.TestCase):
                 ProfessorAssignment.question_number == 1,
             ))
             self.assertEqual(assignment.professor_id, 82005)
-        self.assertIn(b"Professor: 82005.", self.client.get("/answers/1/correct").data)
-        self.assertIn(b"Professor: 82005.", self.client.get("/answers/5/correct").data)
+        professor = self.professor_client(82005)
+        self.assertIn(b"Professor: 82005.", professor.get("/answers/1/correct").data)
+        self.assertIn(b"Professor: 82005.", professor.get("/answers/5/correct").data)
 
     '''
         Verify that any corrected answer, including a zero grade in another
@@ -677,14 +725,14 @@ class CorrectionServiceTests(unittest.TestCase):
     '''
     def test_corrected_answer_locks_professor_for_the_entire_exam_question(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(8)).status_code, 302)
-        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assertEqual(self.upload_pdf(self.make_scan(f"3:7:{question}" for question in range(1, 5))).status_code, 302)
         for question_number, grade in ((1, "0"), (2, "10")):
             with self.subTest(question_number=question_number, grade=grade):
                 self.assign_professor(question_number=question_number)
                 answer_id = question_number + 8
-                self.assertEqual(self.client.post(f"/answers/{answer_id}/correct", data={
+                self.assertEqual(self.professor_client(82000 + question_number).post(f"/answers/{answer_id}/correct", data={
                     "grade": grade, "comment": "Original professor correction",
-                }).status_code, 302)
+                }).status_code, 303)
                 response = self.client.post("/assignments", data={
                     "exam_id": "81001", "question_number": str(question_number),
                     "professor_id": str(82010 + question_number),
@@ -742,11 +790,11 @@ class CorrectionServiceTests(unittest.TestCase):
                 reassignment_started.set()
 
         def save_grade():
-            with self.app.test_client() as client:
+            with self.professor_client() as client:
                 return client.post("/answers/1/correct", data={"grade": "10"})
 
         def reassign_professor():
-            with self.app.test_client() as client:
+            with self.signed_client() as client:
                 return client.post("/assignments", data={
                     "exam_id": "81001", "question_number": "1", "professor_id": "82002",
                 })
@@ -766,7 +814,7 @@ class CorrectionServiceTests(unittest.TestCase):
                         self.assertFalse(reassignment.done())
                     finally:
                         finish_grading.set()
-                    self.assertEqual(grading.result(timeout=5).status_code, 302)
+                    self.assertEqual(grading.result(timeout=5).status_code, 303)
                     response = reassignment.result(timeout=5)
                     self.assertEqual(response.status_code, 200)
                     self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
@@ -802,7 +850,7 @@ class CorrectionServiceTests(unittest.TestCase):
             CORRECTION_PROXY_SECRET=self.app.config["CORRECTION_PROXY_SECRET"],
         )
         try:
-            client = legacy_app.test_client()
+            client = self.signed_client(app=legacy_app)
             factory = legacy_app.extensions["correction_session_factory"]
             self.assertEqual(client.get("/assignments").status_code, 200)
             with factory() as session:
@@ -819,7 +867,8 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(client.post("/scans/upload", data={
                 "exam_id": "81001", "file": (io.BytesIO(self.make_pdf(4)), "scan.pdf"),
             }).status_code, 302)
-            self.assertEqual(client.post("/answers/1/correct", data={"grade": "0"}).status_code, 302)
+            professor = self.professor_client(app=legacy_app)
+            self.assertEqual(professor.post("/answers/1/correct", data={"grade": "0"}).status_code, 303)
             response = client.post("/assignments", data={
                 "exam_id": "81001", "professor_id": "82003", "question_number": "1",
             })
@@ -835,7 +884,7 @@ class CorrectionServiceTests(unittest.TestCase):
     def test_four_page_scan_is_saved_and_pages_are_available(self):
         response = self.upload_pdf(self.make_pdf(4))
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "/scans/success?count=4")
+        self.assertEqual(response.headers["Location"], "/scans/success?scan_id=1")
         self.assertNotIn("Set-Cookie", response.headers)
         confirmation = self.client.get(response.headers["Location"])
         self.assertEqual(confirmation.status_code, 200)
@@ -858,11 +907,13 @@ class CorrectionServiceTests(unittest.TestCase):
             )
             answer_id = answers[0].id
 
+        self.assign_professor()
+        professor = self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT)
         for suffix, mime_type in (
             ("pdf", "application/pdf"),
             ("png", "image/png"),
         ):
-            page_response = self.client.get(
+            page_response = professor.get(
                 f"/answers/{answer_id}/page.{suffix}"
             )
             self.assertEqual(page_response.status_code, 200)
@@ -876,7 +927,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         headers = {"X-Forwarded-Prefix": "/correction"}
 
-        for path in ("/scans", "/scans/success?count=4"):
+        for path in ("/scans", "/scans/success?scan_id=1"):
             with self.subTest(path=path):
                 response = self.client.get(path, headers=headers)
                 self.assertEqual(response.status_code, 200)
@@ -898,6 +949,12 @@ class CorrectionServiceTests(unittest.TestCase):
             "82:7:2", "41:7:4", "41:7:1", "82:7", "41:7:2", "82:7:4", "41:7", "82:7:3", "41:7:3", "82:7:1"
         ))
         self.assertEqual(self.upload_pdf(scan).status_code, 302)
+        lookups = [call.args[0] for call in self.admin_request.call_args_list]
+        self.assertEqual([lookup.full_url for lookup in lookups], [
+            "http://admin.test/internal/exams/81001/sheets/41",
+            "http://admin.test/internal/exams/81001/sheets/82",
+        ])
+        self.assertTrue(all(lookup.get_method() == "GET" for lookup in lookups))
         with self.session_factory() as session:
             answers = session.scalars(select(QuestionCorrection).order_by(
                 QuestionCorrection.sheet_id, QuestionCorrection.question_number
@@ -907,22 +964,51 @@ class CorrectionServiceTests(unittest.TestCase):
                 [(sheet_id, question) for sheet_id in (41, 82) for question in range(1, 5)],
             )
             answer_id = answers[5].id
-        for path in ("/answers", "/scans"):
-            listing = self.client.get(path).data
-            positions = [listing.index(
-                f"<td>1 / {answer.id}</td>".encode()
-            ) for answer in answers]
-            self.assertEqual(positions, sorted(positions))
+        listing = self.client.get("/scans").data
+        positions = [listing.index(f"<td>1 / {answer.id}</td>".encode()) for answer in answers]
+        self.assertEqual(positions, sorted(positions))
         self.assign_professor(question_number=2)
-        response = self.client.get(f"/answers/{answer_id}/correct")
+        response = self.professor_client(82002).get(f"/answers/{answer_id}/correct")
         self.assertEqual(response.status_code, 200)
         self.assertIn(f"digitalização 1, resposta {answer_id}.", response.text)
 
-    '''
-        Verify that a scan cannot contain the same sheet/question twice, while
-        the same question on other sheets or scans is valid.
-    '''
-    def test_answer_location_is_unique_per_scan_and_validated(self):
+    def test_scan_rejects_the_whole_batch_when_one_sheet_belongs_to_another_exam(self):
+        self.sheet_lookups["http://admin.test/internal/exams/81001/sheets/2"] = (
+            422, {"error": "sheet_exam_mismatch"},
+        )
+        response = self.upload_pdf(self.make_pdf(8))
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("O caderno 2 pertence a outro exame.", response.text)
+        self.assertEqual(self.admin_request.call_count, 2)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
+            self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
+
+    def test_scan_requires_a_matching_and_valid_admin_response(self):
+        url = "http://admin.test/internal/exams/81001/sheets/1"
+        scan = self.make_pdf(4)
+        cases = (
+            (404, {"error": "exam_not_found"}, 404, "O exame 81001 não está agendado."),
+            (404, {"error": "sheet_not_found"}, 404, "Não foi encontrado o caderno 1"),
+            (422, {"error": "sheet_course_mismatch"}, 422, "A disciplina do caderno 1 não coincide"),
+            (200, {"exam_id": "81001", "sheet_id": "1", "course_id": "8"}, 422, "A disciplina do caderno 1 não coincide"),
+            (200, {"exam_id": "81002", "sheet_id": "1", "course_id": "7"}, 503, "Não foi possível confirmar o caderno 1."),
+            (200, {"exam_id": "81001", "sheet_id": "1", "course_id": "07"}, 503, "Não foi possível confirmar o caderno 1."),
+            (503, {"error": "printing_unavailable"}, 503, "Não foi possível confirmar o caderno 1."),
+        )
+        for status, payload, expected_status, message in cases:
+            with self.subTest(payload=payload):
+                self.sheet_lookups[url] = status, payload
+                response = self.upload_pdf(scan)
+                self.assertEqual(response.status_code, expected_status)
+                self.assertIn(message, response.text)
+        self.admin_request.side_effect = TimeoutError
+        self.assertEqual(self.upload_pdf(scan).status_code, 503)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
+            self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
+
+    def test_answer_location_is_unique_per_exam_and_matches_its_source(self):
         def answer(sheet_id, question):
             return QuestionCorrection(
                 sheet_id=sheet_id, question_number=question,
@@ -935,22 +1021,96 @@ class CorrectionServiceTests(unittest.TestCase):
                 corrections=[answer(1, 2), answer(2, 2)],
             )
             other_source = ExamCorrectionPdf(
-                exam_id=81001, filename="other.pdf", pdf_file=b"pdf",
+                exam_id=81001, filename="other.pdf", pdf_file=b"other data",
+            )
+            other_exam_source = ExamCorrectionPdf(
+                exam_id=81002, filename="scan.pdf", pdf_file=b"pdf",
                 corrections=[answer(1, 2)],
             )
-            session.add_all([source, other_source])
+            session.add_all([source, other_source, other_exam_source])
             session.flush()
             source_id = source.id
+            other_source_id = other_source.id
 
-        for sheet_id, question in ((1, 2), (0, 1), (1, 0), (1, 5)):
-            with self.subTest(sheet_id=sheet_id, question=question):
+        cases = (
+            (source_id, 81001, 1, 2),
+            (other_source_id, 81001, 1, 2),
+            (source_id, 81002, 2, 2),
+            (source_id, 81001, 0, 1),
+            (source_id, 81001, 1, 0),
+            (source_id, 81001, 1, 5),
+        )
+        for scan_id, exam_id, sheet_id, question in cases:
+            with self.subTest(scan_id=scan_id, exam_id=exam_id, sheet_id=sheet_id, question=question):
                 with self.assertRaises(IntegrityError):
                     with self.session_factory.begin() as session:
                         duplicate_or_invalid = answer(sheet_id, question)
-                        duplicate_or_invalid.exam_correction_pdf_id = source_id
+                        duplicate_or_invalid.exam_correction_pdf_id = scan_id
+                        duplicate_or_invalid.exam_id = exam_id
                         session.add(duplicate_or_invalid)
         with self.session_factory() as session:
             self.assertEqual(len(session.scalars(select(QuestionCorrection.id)).all()), 3)
+
+    def test_scan_replays_preserve_the_original_answer_and_release_only_new_sheets(self):
+        original = self.make_pdf(4)
+        first = self.upload_pdf(original)
+        self.assertEqual(first.location, "/scans/success?scan_id=1")
+        distribution = self.client.post("/assignments", data={"exam_id": "81001", "action": "distribute"})
+        self.assertEqual(distribution.status_code, 302)
+        with self.session_factory() as session:
+            original_professor = session.get(QuestionCorrection, 1).professor_id
+        self.assertIsNotNone(original_professor)
+        grade = self.professor_client(original_professor).post(
+            "/answers/1/correct", data={"grade": "0", "comment": "Original grade"},
+        )
+        self.assertEqual(grade.status_code, 303)
+
+        self.admin_request.reset_mock()
+        repeated = self.upload_pdf(original, "renamed.pdf")
+        self.assertEqual(repeated.location, "/scans/success?scan_id=1&repeated=1")
+        self.assertIn("Este PDF já estava registado", self.client.get(repeated.location).text)
+        self.admin_request.assert_not_called()
+        with self.session_factory() as session:
+            self.assertEqual(session.scalars(select(ExamCorrectionPdf.id)).all(), [1])
+
+        new_batch = self.upload_pdf(self.make_scan(
+            ("1:7:2", "1:7:1", "1:7:3", "1:7:4", "2:7:1", "2:7:2", "2:7:3", "2:7:4")
+        ))
+        self.assertEqual(new_batch.location, "/scans/success?scan_id=2")
+        confirmation = self.client.get(new_batch.location)
+        self.assertIn("4 páginas prontas para correção.", confirmation.text)
+        self.assertIn("Respostas já registadas noutras digitalizações: 4.", confirmation.text)
+        with self.session_factory() as session:
+            answers = session.scalars(select(QuestionCorrection).order_by(QuestionCorrection.id)).all()
+            self.assertEqual([(answer.exam_correction_pdf_id, answer.sheet_id) for answer in answers],
+                             [(1, 1)] * 4 + [(2, 2)] * 4)
+            self.assertEqual((answers[0].grade, answers[0].comment, answers[0].professor_id),
+                             (0, "Original grade", original_professor))
+            self.assertTrue(answers[0].evaluated)
+
+    def test_concurrent_scan_replays_create_one_source_and_four_answers(self):
+        pdf = self.make_pdf(4)
+        barrier = Barrier(2)
+        process_pdf = correction_service.process_pdf
+
+        def finish_processing_together(*args):
+            result = process_pdf(*args)
+            barrier.wait(timeout=10)
+            return result
+
+        def upload():
+            return self.signed_client().post("/scans/upload", data={
+                "exam_id": "81001", "file": (io.BytesIO(pdf), "scan.pdf"),
+            })
+
+        with patch.object(correction_service, "process_pdf", side_effect=finish_processing_together):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first, second = executor.submit(upload), executor.submit(upload)
+                self.assertEqual({first.result(timeout=15).location, second.result(timeout=15).location},
+                                 {"/scans/success?scan_id=1", "/scans/success?scan_id=1&repeated=1"})
+        with self.session_factory() as session:
+            self.assertEqual(session.scalars(select(ExamCorrectionPdf.id)).all(), [1])
+            self.assertEqual(len(session.scalars(select(QuestionCorrection.id)).all()), 4)
 
     '''
         Verify that processing pages rotated by 0, 90, 180, and 270 degrees
@@ -1010,12 +1170,7 @@ class CorrectionServiceTests(unittest.TestCase):
                         original_image[height // 3:height * 2 // 3, width // 3:width * 2 // 3],
                     )
 
-    '''
-        Verify that a five-page scan yields four answers after its introductory
-        page is skipped, while a three-page upload reports an error without
-        adding any source or answer records.
-    '''
-    def test_scan_with_intro_page_is_supported_and_invalid_scan_is_atomic(self):
+    def test_scan_skips_the_cover_and_retains_an_incomplete_scan_for_review(self):
         self.assertEqual(self.upload_pdf(self.make_scan(("1:7", "1:7:1", "1:7:2", "1:7:3", "1:7:4"))).status_code, 302)
         with self.session_factory() as session:
             self.assertEqual(
@@ -1026,48 +1181,99 @@ class CorrectionServiceTests(unittest.TestCase):
                 4,
             )
 
-        response = self.upload_pdf(self.make_pdf(3), "incomplete.pdf")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("Páginas de resposta em falta no caderno 1 (4).".encode(), response.data)
-        self.assertNotIn("Location", response.headers)
+        incomplete = self.make_pdf(3)
+        response = self.upload_pdf(incomplete, "incomplete.pdf")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/scans/success?scan_id=2")
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b'value="81001"', response.data)
+        confirmation = self.client.get(response.location)
+        self.assertIn("Páginas de resposta em falta no caderno 1 (4).", confirmation.text)
+        self.assertIn("Digitalização a rever. O PDF original foi guardado.", confirmation.text)
+        self.assertEqual(self.client.get("/scans/2/original.pdf").data, incomplete)
         with self.session_factory() as session:
-            self.assertEqual(
-                session.scalar(select(ExamCorrectionPdf.id).order_by(
-                    ExamCorrectionPdf.id.desc()
-                )),
-                1,
-            )
-            self.assertEqual(
-                session.scalar(select(QuestionCorrection.id).order_by(
-                    QuestionCorrection.id.desc()
-                )),
-                4,
-            )
+            source = session.get(ExamCorrectionPdf, 2)
+            self.assertTrue(source.needs_review)
+            self.assertEqual(len(source.sheets), 1)
+            self.assertFalse(source.sheets[0].ready)
+            self.assertEqual(source.sheets[0].review_issues[0]["details"]["questions"], [4])
+            self.assertEqual(source.corrections, [])
 
-    def test_scan_rejects_wrong_page_qrs_and_duplicate_or_missing_pages(self):
+    def test_eight_answers_can_contain_an_incomplete_and_a_duplicate_sheet(self):
+        scan = self.make_scan((
+            "1:7:1", "1:7:2", "1:7:3",
+            "2:7:1", "2:7:2", "2:7:3", "2:7:4", "2:7:1",
+        ))
+        response = self.upload_pdf(scan)
+        self.assertEqual(response.status_code, 302)
+        confirmation = self.client.get(response.location)
+        self.assertIn("Páginas de resposta em falta no caderno 1 (4).", confirmation.text)
+        self.assertIn("Compara as páginas 4 e 8 do PDF", confirmation.text)
+        with self.session_factory() as session:
+            source = session.get(ExamCorrectionPdf, 1)
+            self.assertTrue(source.needs_review)
+            self.assertEqual([(sheet.sheet_id, sheet.ready) for sheet in source.sheets], [(1, False), (2, False)])
+            self.assertEqual(source.corrections, [])
+
+    def test_a_validated_sheet_can_enter_correction_alongside_an_incomplete_sheet(self):
+        response = self.upload_pdf(self.make_pdf(7))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("4 páginas prontas para correção.", self.client.get(response.location).text)
+        self.assertIn("Páginas de resposta em falta no caderno 2 (4).", self.client.get("/scans").text)
+        with self.session_factory() as session:
+            source = session.get(ExamCorrectionPdf, 1)
+            self.assertTrue(source.needs_review)
+            self.assertEqual([(sheet.sheet_id, sheet.ready) for sheet in source.sheets], [(1, True), (2, False)])
+            self.assertEqual(sorted((answer.sheet_id, answer.question_number) for answer in source.corrections),
+                             [(1, question) for question in range(1, 5)])
+
+    def test_an_unidentified_page_holds_all_answers_for_review(self):
+        scan = self.make_scan(("1:7:1", "1:7:2", "1:7:3", "1:7:4", ""))
+        response = self.upload_pdf(scan)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("Volta a digitalizar a página 5", self.client.get(response.location).text)
+        with self.session_factory() as session:
+            source = session.get(ExamCorrectionPdf, 1)
+            self.assertTrue(source.needs_review)
+            self.assertEqual([issue["details"]["pdf_page"] for issue in source.review_issues], [5])
+            self.assertFalse(source.sheets[0].ready)
+            self.assertEqual(source.corrections, [])
+
+    def test_scan_records_review_instructions_for_wrong_page_qrs_and_duplicates(self):
         invalid_qr = "O código QR da página 1 do PDF tem um identificador de caderno, disciplina ou questão inválido."
+        invalid_qr_instruction = "Confirma que a página 1 pertence a um caderno impresso pelo sistema"
         cases = (
-            (("", "1:7:2", "1:7:3", "1:7:4"), "A página 1 do PDF não tem um código QR legível."),
-            (("1",), invalid_qr),
-            (("1:7:5",), invalid_qr),
-            (("9223372036854775808:7:1",), invalid_qr),
-            (("1:9223372036854775808:1",), invalid_qr),
-            (("1:7:1|2:7:1",), "A página 1 do PDF tem códigos QR contraditórios."),
-            (("1:7:1", "1:7:2", "1:7:2", "1:7:4"), "O caderno 1 contém a página de resposta 2 mais do que uma vez."),
-            (("1:7", "1:7"), "O caderno 1 contém a capa mais do que uma vez."),
-            (("1:7",), "Páginas de resposta em falta no caderno 1 (1, 2, 3, 4)."),
-            (("1:7:1", "1:7:2", "1:7:3", "1:7:4", "2:7", "2:7:2", "2:7:3", "2:7:4"),
-             "Páginas de resposta em falta no caderno 2 (1)."),
-            (("1:7", "1:8:1"), "A página 2 do PDF tem uma disciplina diferente das restantes páginas."),
+            (("", "1:7:2", "1:7:3", "1:7:4"), "A página 1 do PDF não tem um código QR legível.",
+             "Volta a digitalizar a página 1 com os quatro cantos visíveis."),
+            (("1",), invalid_qr, invalid_qr_instruction),
+            (("1:7:5",), invalid_qr, invalid_qr_instruction),
+            (("9223372036854775808:7:1",), invalid_qr, invalid_qr_instruction),
+            (("1:9223372036854775808:1",), invalid_qr, invalid_qr_instruction),
+            (("1:7:1|2:7:1",), "A página 1 do PDF tem códigos QR contraditórios.",
+             "Compara a página 1 com a folha em papel"),
+            (("1:7:1", "1:7:2", "1:7:2", "1:7:4"), "O caderno 1 contém a página de resposta 2 mais do que uma vez.",
+             "Compara as páginas 2 e 3 do PDF"),
+            (("1:7", "1:7"), "O caderno 1 contém a capa mais do que uma vez.",
+             "Compara as páginas 1 e 2 do PDF"),
+            (("1:7",), "Páginas de resposta em falta no caderno 1 (1, 2, 3, 4).",
+             "Junta ao caderno 1 as páginas das questões em falta"),
         )
-        for payloads, message in cases:
+        for payloads, message, instruction in cases:
             with self.subTest(payloads=payloads):
                 response = self.upload_pdf(self.make_scan(payloads))
-                self.assertEqual(response.status_code, 200)
-                self.assertNotIn("Location", response.headers)
-                self.assertIn(message.encode(), response.data)
+                self.assertEqual(response.status_code, 302)
+                confirmation = self.client.get(response.location)
+                self.assertIn("Digitalização a rever", confirmation.text)
+                self.assertIn(message, confirmation.text)
+                self.assertIn(instruction, confirmation.text)
+        with self.session_factory() as session:
+            self.assertEqual(len(session.scalars(select(ExamCorrectionPdf)).all()), len(cases))
+            self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
+
+    def test_scan_with_mixed_courses_is_rejected_before_review_is_recorded(self):
+        response = self.upload_pdf(self.make_scan(("1:7", "1:8:1")))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Confirma a disciplina da página 2", response.text)
+        self.admin_request.assert_not_called()
         with self.session_factory() as session:
             self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
             self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
@@ -1124,12 +1330,13 @@ class CorrectionServiceTests(unittest.TestCase):
     def test_grade_validation_and_zero_grade_correction(self):
         self.upload_pdf(self.make_pdf(4))
         self.assign_professor()
+        professor = self.professor_client()
         with self.session_factory() as session:
             answer_id = session.scalar(
                 select(QuestionCorrection.id).order_by(QuestionCorrection.id)
             )
 
-        invalid_response = self.client.post(
+        invalid_response = professor.post(
             f"/answers/{answer_id}/correct",
             data={"grade": "nan", "comment": "Invalid"},
         )
@@ -1144,19 +1351,20 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertFalse(answer.evaluated)
             self.assertIsNone(answer.grade)
 
-        response = self.client.post(
+        response = professor.post(
             f"/answers/{answer_id}/correct",
             data={"grade": "0", "comment": "No points"},
             follow_redirects=True,
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.request.path, "/answers/corrected/success")
+        self.assertEqual(response.request.path, f"/answers/{answer_id}/correct/success")
         self.assertIn("Correção guardada com sucesso.".encode(), response.data)
         self.assertNotIn("Set-Cookie", response.history[0].headers)
         self.assertNotIn("Set-Cookie", response.headers)
         self.assertIn(b"No points", response.data)
         self.assertNotIn(
-            "Correção guardada com sucesso.".encode(), self.client.get("/answers/corrected").data
+            "Correção guardada com sucesso.".encode(),
+            self.professor_client(salt=correction_service.CORRECTED_ANSWERS_TOKEN_SALT).get("/answers/corrected").data,
         )
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, answer_id)
@@ -1165,21 +1373,21 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(answer.comment, "No points")
 
     '''
-        Verify that unassigned answers reject correction GET and POST requests
-        with 409 while their PDF and PNG stay accessible, and that assigning
-        a professor enables correction links, the form, and grade persistence.
+        Verify that unassigned answers and their files stay outside the professor's
+        access until an assignment is saved.
     '''
     def test_unassigned_answer_is_blocked_until_a_professor_is_assigned(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         path = "/answers/1/correct"
+        professor = self.professor_client()
+        pending = self.professor_client(salt=correction_service.PENDING_ANSWERS_TOKEN_SALT)
+        files = self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT)
         for method in ("GET", "POST"):
             with self.subTest(method=method):
-                response = self.client.open(path, method=method, data={
+                response = professor.open(path, method=method, data={
                     "grade": "10", "comment": "Must not be saved",
                 })
-                self.assertEqual(response.status_code, 409)
-                self.assertIn("Atribui um professor a esta questão".encode(), response.data)
-                self.assertIn(b'href="/assignments"', response.data)
+                self.assertEqual(response.status_code, 404)
                 self.assertNotIn(b'name="grade"', response.data)
                 self.assertNotIn("Location", response.headers)
                 self.assertNotIn("Set-Cookie", response.headers)
@@ -1188,21 +1396,19 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertFalse(answer.evaluated)
             self.assertIsNone(answer.grade)
             self.assertEqual(answer.comment, "")
-        for listing in ("/answers", "/scans"):
-            response = self.client.get(listing)
-            self.assertNotIn(f'href="{path}"'.encode(), response.data)
-            self.assertIn(b">Atribuir professor</a>", response.data)
+        self.assertNotIn(f'href="{path}"'.encode(), pending.get("/answers").data)
+        self.assertIn(b">Atribuir professor</a>", self.client.get("/scans").data)
         for extension in ("pdf", "png"):
-            self.assertEqual(self.client.get(f"/answers/1/page.{extension}").status_code, 200)
+            self.assertEqual(files.get(f"/answers/1/page.{extension}").status_code, 404)
 
         self.assign_professor()
-        response = self.client.get(path)
+        response = professor.get(path)
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'name="grade"', response.data)
         self.assertIn(b"Professor: 82001.", response.data)
-        for listing in ("/answers", "/scans"):
-            self.assertIn(f'href="{path}"'.encode(), self.client.get(listing).data)
-        self.assertEqual(self.client.post(path, data={"grade": "10"}).status_code, 302)
+        self.assertIn(f'href="{path}"'.encode(), pending.get("/answers").data)
+        self.assertEqual(files.get("/answers/1/page.pdf").status_code, 200)
+        self.assertEqual(professor.post(path, data={"grade": "10"}).status_code, 303)
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, 1)
             self.assertTrue(answer.evaluated)
@@ -1216,39 +1422,40 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         self.assign_professor(question_number=2)
         self.assign_professor(question_number=1, exam_id=81002)
+        professor = self.professor_client(82002)
         for method in ("GET", "POST"):
-            response = self.client.open("/answers/1/correct", method=method, data={"grade": "10"})
-            self.assertEqual(response.status_code, 409)
+            response = professor.open("/answers/1/correct", method=method, data={"grade": "10"})
+            self.assertEqual(response.status_code, 404)
         with self.session_factory() as session:
             self.assertFalse(session.get(QuestionCorrection, 1).evaluated)
-        for listing in ("/answers", "/scans"):
-            response = self.client.get(listing)
-            self.assertNotIn(b'href="/answers/1/correct"', response.data)
-            self.assertIn(b'href="/answers/2/correct"', response.data)
-        self.assertEqual(self.client.get("/answers/2/correct").status_code, 200)
-        self.assertEqual(self.client.post("/answers/2/correct", data={"grade": "10"}).status_code, 302)
+        response = self.professor_client(82002, correction_service.PENDING_ANSWERS_TOKEN_SALT).get("/answers")
+        self.assertNotIn(b'href="/answers/1/correct"', response.data)
+        self.assertIn(b'href="/answers/2/correct"', response.data)
+        self.assertEqual(professor.get("/answers/2/correct").status_code, 200)
+        self.assertEqual(professor.post("/answers/2/correct", data={"grade": "10"}).status_code, 303)
 
     '''
         Verify that removing an assignment blocks viewing the grading form and
-        submitting edits with 409 while preserving the existing grade and comment.
+        submitting edits with 404 while preserving the existing grade and comment.
     '''
     def test_removed_assignment_prevents_editing_an_existing_correction(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         self.assign_professor()
+        professor = self.professor_client()
         path = "/answers/1/correct"
-        self.assertEqual(self.client.post(path, data={
+        self.assertEqual(professor.post(path, data={
             "grade": "10", "comment": "Original correction",
-        }).status_code, 302)
-        self.assertEqual(self.client.get(path).status_code, 200)
+        }).status_code, 303)
+        self.assertEqual(professor.get(path).status_code, 200)
         with self.session_factory.begin() as session:
             session.delete(session.scalar(select(ProfessorAssignment)))
         for method in ("GET", "POST"):
-            response = self.client.open(path, method=method, data={
+            response = professor.open(path, method=method, data={
                 "grade": "20", "comment": "Must not replace the correction",
             })
-            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.status_code, 404)
             self.assertNotIn(b'name="grade"', response.data)
-            self.assertIn(b"Original correction", response.data)
+            self.assertNotIn(b"Original correction", response.data)
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, 1)
             self.assertTrue(answer.evaluated)
@@ -1312,6 +1519,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 self.assertNotIn("Set-Cookie", response.headers)
                 self.assertIn(message, response.data)
                 self.assertIn(b'value="81001"', response.data)
+                self.assertNotIn("Digitalização a rever", response.text)
 
         response = self.client.post("/scans/upload", data={"exam_id": "81001"})
         self.assertIn(b"Seleciona um ficheiro PDF.", response.data)
@@ -1325,14 +1533,13 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertIsNone(session.scalar(select(ExamCorrectionPdf.id)))
 
     '''
-        Verify that confirmation URLs repeatedly display success and
-        invalid upload counts fall back to a generic confirmation.
+        Verify that confirmation URLs repeatedly display success for a saved scan.
     '''
     def test_success_routes_are_repeatable_and_normal_lists_have_no_message(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         cases = (
             ("/assignments/success", "Atribuição do professor guardada com sucesso.".encode()),
-            ("/scans/success?count=4", "PDF carregado com sucesso. 4 páginas prontas para correção.".encode()),
-            ("/answers/corrected/success", "Correção guardada com sucesso.".encode()),
+            ("/scans/success?scan_id=1", "PDF carregado com sucesso. 4 páginas prontas para correção.".encode()),
         )
         for path, message in cases:
             with self.subTest(path=path):
@@ -1341,20 +1548,20 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     self.assertIn(message, response.data)
                     self.assertNotIn("Set-Cookie", response.headers)
-        for count in ("", "invalid", "0", "-1"):
-            response = self.client.get("/scans/success", query_string={"count": count})
-            self.assertEqual(response.status_code, 200)
-            self.assertIn(b"PDF carregado com sucesso.", response.data)
-            self.assertNotIn("prontas para correção.".encode(), response.data)
+        for scan_id in ("", "invalid", "0", "-1", "99"):
+            response = self.client.get("/scans/success", query_string={"scan_id": scan_id})
+            self.assertEqual(response.status_code, 404)
 
     '''
         Verify that missing answers, processed PDFs, and original scans return 404.
     '''
     def test_missing_records_return_not_found(self):
-        missing = self.client.get("/answers/999/correct")
+        missing = self.professor_client().get("/answers/999/correct")
         self.assertEqual(missing.status_code, 404)
         self.assertIn("A página ou o registo pedido não foi encontrado.", missing.text)
-        self.assertEqual(self.client.get("/answers/999/page.pdf").status_code, 404)
+        self.assertEqual(self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT).get(
+            "/answers/999/page.pdf",
+        ).status_code, 404)
         self.assertEqual(self.client.get("/scans/999/original.pdf").status_code, 404)
 
     '''
@@ -1362,17 +1569,19 @@ class CorrectionServiceTests(unittest.TestCase):
         correction GET and POST requests, answer files, and original scans.
     '''
     def test_out_of_range_record_ids_return_not_found(self):
+        professor = self.professor_client()
+        files = self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT)
         for identifier in (0, 2**63, 10**30):
-            for path in (
-                f"/answers/{identifier}/correct",
-                f"/answers/{identifier}/page.pdf",
-                f"/answers/{identifier}/page.png",
-                f"/scans/{identifier}/original.pdf",
+            for client, path in (
+                (professor, f"/answers/{identifier}/correct"),
+                (files, f"/answers/{identifier}/page.pdf"),
+                (files, f"/answers/{identifier}/page.png"),
+                (self.client, f"/scans/{identifier}/original.pdf"),
             ):
                 with self.subTest(path=path):
-                    self.assertEqual(self.client.get(path).status_code, 404)
+                    self.assertEqual(client.get(path).status_code, 404)
             with self.subTest(identifier=identifier, method="POST"):
-                response = self.client.post(f"/answers/{identifier}/correct", data={"grade": "10"})
+                response = professor.post(f"/answers/{identifier}/correct", data={"grade": "10"})
                 self.assertEqual(response.status_code, 404)
 
     '''
@@ -1392,17 +1601,19 @@ class CorrectionServiceTests(unittest.TestCase):
             )]
             session.add(source)
         self.assign_professor()
-        for path in (
-            f"/answers/{identifier}/correct",
-            f"/answers/{identifier}/page.pdf",
-            f"/answers/{identifier}/page.png",
-            f"/scans/{identifier}/original.pdf",
+        professor = self.professor_client()
+        files = self.professor_client(salt=correction_service.ANSWER_PAGE_TOKEN_SALT)
+        for client, path in (
+            (professor, f"/answers/{identifier}/correct"),
+            (files, f"/answers/{identifier}/page.pdf"),
+            (files, f"/answers/{identifier}/page.png"),
+            (self.client, f"/scans/{identifier}/original.pdf"),
         ):
             with self.subTest(path=path):
-                self.assertEqual(self.client.get(path).status_code, 200)
-        self.assertEqual(self.client.post(
+                self.assertEqual(client.get(path).status_code, 200)
+        self.assertEqual(professor.post(
             f"/answers/{identifier}/correct", data={"grade": "10"}
-        ).status_code, 302)
+        ).status_code, 303)
 
 
 if __name__ == "__main__":

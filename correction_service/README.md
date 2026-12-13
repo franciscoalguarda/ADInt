@@ -4,8 +4,8 @@ Serviço Flask da Parte 1 para carregar digitalizações de exames, atribuir
 professores às questões e guardar notas e comentários. Usa SQLAlchemy e uma
 base de dados SQLite própria, criada automaticamente em `corrections.sqlite`.
 
-As páginas da Parte 1 servem para execução local. Na Parte 2, o Proxy valida a
-sessão do professor e dá acesso à lista das respostas que lhe foram atribuídas.
+O Proxy valida a sessão e envia uma autorização assinada ao Correction.
+O professor acede à lista das respostas que lhe foram atribuídas.
 A consulta de correções não identifica alunos.
 
 ## Executar
@@ -17,17 +17,11 @@ Na raiz do projeto, em PowerShell, com o ambiente virtual `venv`:
 .\venv\Scripts\python.exe correction_service\cs_app.py
 ```
 
-Abrir <http://127.0.0.1:5004>. O servidor inicia em modo de desenvolvimento.
-
-Para usar **Respostas por corrigir** no portal, define `CORRECTION_PROXY_SECRET`
-com a mesma chave aleatória nos ambientes do Proxy e do Correction antes de
-os iniciar. O Proxy usa essa chave para assinar o identificador da sessão e o
-Correction aceita a assinatura durante 60 segundos. Usa uma única chave
-gerada localmente, por exemplo com este comando PowerShell:
-
-```powershell
-.\venv\Scripts\python.exe -c "from secrets import token_urlsafe; print(token_urlsafe(32))"
-```
+Depois de iniciar o serviço, abre o portal no Proxy em <http://127.0.0.1:5000>.
+Em execução local, o Proxy cria a credencial partilhada automaticamente quando
+os serviços correm na mesma cópia do projeto. Numa instalação distribuída,
+usa o mesmo valor de `CORRECTION_PROXY_SECRET` nos dois serviços. O Correction
+aceita as assinaturas durante 60 segundos.
 
 ## Páginas e endpoints
 
@@ -38,16 +32,11 @@ gerada localmente, por exemplo com este comando PowerShell:
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
-| `/internal/professors/answers` | GET | Listar as respostas pendentes do professor identificado no pedido assinado pelo Proxy. |
-| `/internal/professors/answers/corrected` | GET | Listar as respostas já corrigidas das questões atribuídas ao professor identificado pelo Proxy. |
-| `/internal/professors/answers/<id>/page.pdf` ou `.png` | GET | Entregar a página anonimizada quando a questão pertence ao professor identificado pelo Proxy. |
-| `/internal/professors/answers/<id>/correct` | GET, POST | Apresentar o formulário e guardar a nota e o comentário para o professor atribuído. |
-| `/internal/professors/answers/<id>/correct/success` | GET | Apresentar a confirmação da correção ao professor atribuído. |
 | `/answers/<id>/correct` | GET, POST | PR_2: visualizar a resposta e guardar ou editar a correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
-| `/answers/corrected/success` | GET | Confirmar a correção e apresentar as respostas corrigidas. |
+| `/answers/<id>/correct/success` | GET | Confirmar a gravação ao professor atribuído. |
 | `/scans` | GET | ST_3 parcial: consultar digitalizações e correções. |
-| `/scans/success` | GET | Confirmar o upload e apresentar as digitalizações e correções. |
+| `/scans/success?scan_id={id}` | GET | Confirmar o resultado da digitalização guardada. |
 | `/answers/<id>/page.pdf` | GET | Consultar a página processada em PDF. |
 | `/answers/<id>/page.png` | GET | Consultar a imagem processada. |
 | `/scans/<id>/original.pdf` | GET | Descarregar o PDF original. |
@@ -89,10 +78,11 @@ aplica-se em conjunto às atribuições manuais e automáticas. Uma atribuição
 idêntica conserva os dados. A troca do professor fica bloqueada a partir
 da primeira resposta avaliada da questão, incluindo uma nota zero.
 
-Cada resposta tem um único corretor. A fila do professor, o acesso
-aos ficheiros e a gravação da nota usam essa atribuição. Sem professor,
-a rota de correção devolve `409` e a listagem apresenta a opção de atribuir.
-Os PDFs e imagens das respostas continuam disponíveis para consulta.
+O Correction exige uma assinatura de Administração para as páginas de gestão
+e para descarregar o PDF original. As filas, a consulta dos ficheiros e a
+gravação de notas exigem a assinatura do professor para a operação em causa.
+Um pedido sem assinatura válida recebe `403`. Uma resposta que ainda esteja
+por atribuir ou pertença a outro professor recebe `404`.
 
 As mensagens seguem o padrão do User Service: `get_error_message()` traduz os
 códigos de erro num dicionário e o template recebe as variáveis `error` ou
@@ -100,20 +90,37 @@ códigos de erro num dicionário e o template recebe as variáveis `error` ou
 Os erros mantêm o utilizador no formulário e preservam os campos preenchidos;
 no upload, é necessário selecionar novamente o ficheiro.
 Após sucesso, há um redirecionamento para a rota de confirmação correspondente.
-No upload, `count` indica o número de páginas, por exemplo `/scans/success?count=4`.
+A confirmação do upload usa o ID da digitalização, por exemplo
+`/scans/success?scan_id=1`. O número de respostas é lido da base de dados.
 A confirmação permanece após atualizar e pode ser aberta diretamente pelo URL.
 As rotas normais das listagens não apresentam mensagens de sucesso.
 
 ## Processamento e correção
 
 - O serviço agrupa as páginas pelo `sheet_id` lido no QR e ordena as respostas
-  de cada caderno pelos números 1 a 4. A capa tem só o `sheet_id`, é opcional na
-  digitalização e fica excluída das páginas de correção, mesmo se chegar fora de ordem.
-- Uma página sem QR legível, um QR inválido ou QR diferentes na mesma página
-  impedem o upload. O serviço verifica cada caderno e indica o seu ID e o número
-  das páginas em falta ou repetidas. Estas verificações abrangem os cadernos
-  identificados no ficheiro. A confirmação de que pertencem ao exame requer
-  a integração REST do plano de trabalho (C02/D06).
+  de cada caderno pelos números 1 a 4. A capa usa `sheet_id:course_id`, é opcional
+  na digitalização e fica excluída das páginas de correção, mesmo fora de ordem.
+- Em **Digitalizações e correções**, o administrador pode abrir o PDF original e
+  consultar o estado de cada caderno. O relatório indica as questões em falta e
+  as duas posições de cada página repetida. Se um caderno tiver um problema,
+  as suas respostas ficam em revisão e os restantes cadernos validados entram
+  na fila de correção. Uma página sem identificação inequívoca deixa todas as
+  respostas dessa digitalização em revisão.
+- Antes de guardar, o Correction consulta `GET /internal/exams/{exam_id}/sheets/{sheet_id}`
+  no Admin uma vez por caderno. O Admin confirma a pertença ao exame no Printing
+  via XML-RPC. O Correction compara a disciplina devolvida com a dos QR. Um exame
+  ou caderno desconhecido dá `404`. Um caderno de outro exame ou disciplina dá
+  `422`. Indisponibilidade ou resposta inválida dá `503`. Uma falha nesta
+  confirmação impede o registo do lote. Quando nenhuma página permite identificar
+  um caderno, o Correction confirma a existência do exame antes de registar o PDF
+  para revisão.
+- O PDF original, o estado de cada caderno e as respostas validadas são guardados
+  na mesma transação. As respostas em revisão são consultadas no PDF original.
+- Reenviar o mesmo ficheiro para o mesmo exame abre o registo existente. A
+  comparação usa o SHA-256 do PDF e funciona quando o ficheiro tem outro nome.
+  Se um novo PDF contiver respostas já registadas, o serviço identifica-as pelo
+  exame, caderno e questão. Guarda o novo original e disponibiliza apenas as
+  respostas novas, preservando as imagens, atribuições e correções existentes.
 - O PDF original é preservado. As páginas usadas para correção são guardadas
   como PDF e PNG, com os QR codes detetados cobertos a cinzento.
   Antes de ocultar os códigos, normaliza-se a rotação das páginas sem alterar
@@ -133,8 +140,8 @@ intervalo e registos inexistentes devolvem 404.
 
 | Ficheiro | Conteúdo |
 | --- | --- |
-| `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` valida cada caderno e associa as páginas às respetivas questões. |
-| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf` e `QuestionCorrection`: atribuições, PDFs originais, páginas e correções. |
+| `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` agrupa as páginas pelas questões e recolhe problemas de identificação. |
+| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet` e `QuestionCorrection`: atribuições, PDFs originais, estado por caderno, respostas e correções. |
 | `templates/` | Formulários, listagens e visualização das respostas. |
 
 `CORRECTION_DATABASE_URL` permite alterar a ligação à base de dados.

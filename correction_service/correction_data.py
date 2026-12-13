@@ -1,10 +1,16 @@
+from hashlib import sha256
+
 from sqlalchemy import (
-    Boolean, CheckConstraint, Column, Float, ForeignKey, Integer, LargeBinary,
+    Boolean, CheckConstraint, Column, Float, ForeignKey, ForeignKeyConstraint, Integer, JSON, LargeBinary,
     String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base, deferred, relationship
 
 Base = declarative_base()
+
+
+def get_pdf_sha256(context):
+    return sha256(context.get_current_parameters()["pdf_file"]).hexdigest()
 
 
 class ProfessorAssignment(Base):
@@ -24,21 +30,47 @@ class ProfessorAssignment(Base):
 
 class ExamCorrectionPdf(Base):
     __tablename__ = "exam_correction_pdfs"
-    __table_args__ = (CheckConstraint("exam_id > 0"),)
+    __table_args__ = (
+        CheckConstraint("exam_id > 0"),
+        UniqueConstraint("id", "exam_id"),
+        UniqueConstraint("exam_id", "pdf_sha256"),
+    )
 
     id = Column(Integer, primary_key=True)
     exam_id = Column(Integer, nullable=False)
     filename = Column(String(255), nullable=False)
     pdf_file = deferred(Column(LargeBinary, nullable=False))
+    pdf_sha256 = Column(String(64), nullable=False, default=get_pdf_sha256)
+    needs_review = Column(Boolean, nullable=False, default=False)
+    review_issues = Column(JSON, nullable=False, default=list)
+    sheets = relationship(
+        "ScannedSheet", order_by="ScannedSheet.sheet_id", cascade="all, delete-orphan",
+    )
     corrections = relationship(
         "QuestionCorrection", back_populates="source", cascade="all, delete-orphan"
     )
 
 
+class ScannedSheet(Base):
+    __tablename__ = "scanned_sheets"
+    __table_args__ = (CheckConstraint("sheet_id > 0"),)
+
+    exam_correction_pdf_id = Column(
+        Integer, ForeignKey("exam_correction_pdfs.id", ondelete="CASCADE"), primary_key=True,
+    )
+    sheet_id = Column(Integer, primary_key=True)
+    ready = Column(Boolean, nullable=False)
+    review_issues = Column(JSON, nullable=False, default=list)
+
+
 class QuestionCorrection(Base):
     __tablename__ = "question_corrections"
     __table_args__ = (
-        UniqueConstraint("exam_correction_pdf_id", "sheet_id", "question_number"),
+        ForeignKeyConstraint(
+            ("exam_correction_pdf_id", "exam_id"),
+            ("exam_correction_pdfs.id", "exam_correction_pdfs.exam_id"),
+        ),
+        UniqueConstraint("exam_id", "sheet_id", "question_number"),
         CheckConstraint("question_number BETWEEN 1 AND 4"),
         CheckConstraint("sheet_id > 0"),
         CheckConstraint("professor_id > 0"),
@@ -48,9 +80,8 @@ class QuestionCorrection(Base):
     )
 
     id = Column(Integer, primary_key=True)
-    exam_correction_pdf_id = Column(
-        Integer, ForeignKey("exam_correction_pdfs.id"), nullable=False
-    )
+    exam_correction_pdf_id = Column(Integer, nullable=False)
+    exam_id = Column(Integer, nullable=False)
     sheet_id = Column(Integer, nullable=False)
     question_number = Column(Integer, nullable=False)
     professor_id = Column(Integer, nullable=True)

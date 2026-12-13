@@ -512,7 +512,7 @@ class ProxySessionTests(unittest.TestCase):
             ("GET", "/correction/assignments/success"),
             ("GET", "/correction/scans/upload"),
             ("POST", "/correction/scans/upload"),
-            ("GET", "/correction/scans/success?count=4"),
+            ("GET", "/correction/scans/success?scan_id=1"),
             ("GET", "/correction/scans"),
             ("GET", "/correction/scans/9/original.pdf"),
         )
@@ -822,7 +822,7 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         correction_url = "http://correction.example:5004"
         path = "/correction/scans/upload"
-        success_path = "/correction/scans/success?count=4"
+        success_path = "/correction/scans/success?scan_id=1"
         form_page = io.BytesIO(b'<form method="post" enctype="multipart/form-data"></form>')
         confirmation = io.BytesIO("PDF carregado com sucesso. 4 páginas prontas para correção.".encode("utf-8"))
         for page in (form_page, confirmation):
@@ -859,7 +859,7 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(upload_call.args[0].full_url, f"{correction_url}/scans/upload")
         self.assertEqual(upload_call.args[0].data, body)
         self.assertEqual(upload_call.args[0].get_header("Content-type"), content_type)
-        self.assertEqual(confirmation_call.args[0].full_url, f"{correction_url}/scans/success?count=4")
+        self.assertEqual(confirmation_call.args[0].full_url, f"{correction_url}/scans/success?scan_id=1")
 
     def test_proxy_rejects_scan_upload_over_correction_limit(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
@@ -911,6 +911,10 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual([upstream.full_url for upstream in requests], [
             f"{correction_url}/scans", f"{correction_url}/scans/9/original.pdf",
         ])
+        signer = URLSafeTimedSerializer(proxy_app.app.config["CORRECTION_PROXY_SECRET"], salt="correction.administrator")
+        for upstream in requests:
+            token = upstream.get_header("Authorization").split()[1]
+            self.assertEqual(signer.loads(token, max_age=60), "2001")
         self.assertEqual(requests[1].get_header("Accept"), "application/pdf")
         self.assertTrue(pdf.closed)
 
@@ -944,7 +948,7 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         forward.assert_called_once()
         upstream = forward.call_args.args[0]
-        self.assertEqual(upstream.full_url, "http://correction.example/internal/professors/answers")
+        self.assertEqual(upstream.full_url, "http://correction.example/answers")
         scheme, _, token = upstream.get_header("Authorization").partition(" ")
         self.assertEqual(scheme, "Bearer")
         signer = URLSafeTimedSerializer(secret, salt="correction.pending-answers")
@@ -974,7 +978,7 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         forward.assert_called_once()
         upstream = forward.call_args.args[0]
-        self.assertEqual(upstream.full_url, "http://correction.example/internal/professors/answers/corrected")
+        self.assertEqual(upstream.full_url, "http://correction.example/answers/corrected")
         signer = URLSafeTimedSerializer(secret, salt="correction.corrected-answers")
         self.assertEqual(signer.loads(upstream.get_header("Authorization").split()[1], max_age=60), "2001")
 
@@ -1019,7 +1023,7 @@ class ProxySessionTests(unittest.TestCase):
                 forward.assert_called_once()
                 upstream = forward.call_args.args[0]
                 self.assertEqual(
-                    upstream.full_url, f"http://correction.example/internal/professors/answers/317/page.{extension}",
+                    upstream.full_url, f"http://correction.example/answers/317/page.{extension}",
                 )
                 self.assertEqual(upstream.get_header("Accept"), mimetype)
                 self.assertEqual(signer.loads(upstream.get_header("Authorization").split()[1], max_age=60), "2001")
@@ -1029,7 +1033,7 @@ class ProxySessionTests(unittest.TestCase):
         secret = "test-correction-secret"
         correction_url = "http://correction.example"
         path = "/correction/answers/317/correct"
-        internal_path = "/internal/professors/answers/317/correct"
+        internal_path = "/answers/317/correct"
         form_page = io.BytesIO(f'<form method="post" action="{path}"></form>'.encode())
         confirmation = io.BytesIO("Correção guardada com sucesso.".encode("utf-8"))
         for page in (form_page, confirmation):

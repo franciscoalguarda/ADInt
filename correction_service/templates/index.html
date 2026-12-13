@@ -42,13 +42,10 @@
     .correction-empty { display: flex; justify-content: space-between; align-items: center; gap: 1.5rem; padding: 1.4rem 1.5rem; background: #eaf2fc; border: 1px solid #d0e0f4; border-radius: 1rem; }
     .correction-empty h3 { font-size: 1.1rem; margin-bottom: .35rem; }
     .correction-empty p { color: #455c76; font-size: .9rem; max-width: 38rem; }
-    .correction-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; padding-bottom: 0; border-bottom: 0; }
-    .correction-link { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.1rem 1.3rem; border: 1px solid #dce4ee; border-radius: .8rem; background: white; color: #0759a5; font-size: .95rem; font-weight: 600; text-decoration: none; }
-    .correction-link:hover { border-color: #7ba6d2; }
     @media (max-width: 700px) {
       .correction-intro, .correction-empty { flex-direction: column; align-items: stretch; }
       .correction-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .correction-actions, .correction-links { grid-template-columns: 1fr; }
+      .correction-actions { grid-template-columns: 1fr; }
     }
     @media (max-width: 360px) {
       .correction-stat { padding: 1rem; }
@@ -117,21 +114,15 @@
         <p>Separa as páginas de resposta de um PDF digitalizado.</p>
         <span class="correction-card-action">Carregar PDF <span aria-hidden="true">→</span></span>
       </a>
-      <a class="correction-card" href="{{ url_for('scans' if correction_in_portal else 'pending_answers') }}">
+      <a class="correction-card" href="{{ url_for('scans') }}">
         <span class="correction-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">
             <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M10 14l-1 4 4-1L22 7l-4-4z"/>
           </svg>
         </span>
-        {% if correction_in_portal %}
-          <h3>Digitalizações e correções</h3>
-          <p>Consulta os PDFs carregados e o estado das respostas.</p>
-          <span class="correction-card-action">Consultar digitalizações <span aria-hidden="true">→</span></span>
-        {% else %}
-          <h3>Corrigir respostas</h3>
-          <p>Consulta as respostas e regista as notas e os comentários.</p>
-          <span class="correction-card-action">Começar a corrigir <span aria-hidden="true">→</span></span>
-        {% endif %}
+        <h3>Digitalizações e correções</h3>
+        <p>Consulta os PDFs carregados e o estado das respostas.</p>
+        <span class="correction-card-action">Consultar digitalizações <span aria-hidden="true">→</span></span>
       </a>
     </section>
 
@@ -144,11 +135,5 @@
       <p id="progress-description">Respostas corrigidas {{ corrected_count }} de {{ page_count }}.{% if page_count and not pending_count %} Todas as respostas disponíveis foram corrigidas.{% endif %}</p>
     </section>
 
-    {% if not correction_in_portal %}
-    <nav class="correction-links" aria-label="Consulta de correções">
-      <a class="correction-link" href="{{ url_for('corrected_answers') }}">Respostas corrigidas <span aria-hidden="true">→</span></a>
-      <a class="correction-link" href="{{ url_for('scans') }}">Digitalizações e correções <span aria-hidden="true">→</span></a>
-    </nav>
-    {% endif %}
   </div>
 {% endblock %}

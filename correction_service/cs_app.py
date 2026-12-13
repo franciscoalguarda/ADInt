@@ -16,20 +16,20 @@ from urllib.request import Request, urlopen
 import cv2
 import numpy as np
 import pymupdf
-from flask import Flask, abort, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import sessionmaker, undefer
+from sqlalchemy.orm import selectinload, sessionmaker, undefer
 from werkzeug.utils import secure_filename
 
 if __package__:
-    from .correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection
+    from .correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet
     from .distribution import distribute_answers
 else:
-    from correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection
+    from correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet
     from distribution import distribute_answers
 
 
@@ -39,13 +39,33 @@ PENDING_ANSWERS_TOKEN_SALT = "correction.pending-answers"
 CORRECTED_ANSWERS_TOKEN_SALT = "correction.corrected-answers"
 ANSWER_PAGE_TOKEN_SALT = "correction.answer-page"
 GRADE_ANSWER_TOKEN_SALT = "correction.grade-answer"
-PROFESSOR_TOKEN_MAX_AGE = 60
+ADMIN_TOKEN_SALT = "correction.administrator"
+PROXY_TOKEN_MAX_AGE = 60
+PROFESSOR_TOKEN_SALTS = {
+    "pending_answers": PENDING_ANSWERS_TOKEN_SALT,
+    "corrected_answers": CORRECTED_ANSWERS_TOKEN_SALT,
+    "answer_page": ANSWER_PAGE_TOKEN_SALT,
+    "correct_answer": GRADE_ANSWER_TOKEN_SALT,
+    "answer_correction_success": GRADE_ANSWER_TOKEN_SALT,
+}
+SCAN_REVIEW_INSTRUCTIONS = {
+    "missing_page_qr": "Volta a digitalizar a página {pdf_page} com os quatro cantos visíveis.",
+    "conflicting_page_qr": "Compara a página {pdf_page} com a folha em papel e digitaliza essa folha isoladamente.",
+    "invalid_page_qr": "Confirma que a página {pdf_page} pertence a um caderno impresso pelo sistema e volta a digitalizá-la.",
+    "scan_course_mismatch": "Confirma a disciplina da página {pdf_page} e separa as páginas de exames diferentes.",
+    "duplicate_scan_page": "Compara as páginas {first_pdf_page} e {pdf_page} do PDF e mantém apenas a página correta.",
+    "missing_answer_pages": "Junta ao caderno {sheet_id} as páginas das questões em falta e volta a carregar esse caderno.",
+}
 
 
 class ScanPageError(ValueError):
-    def __init__(self, reason, **details):
+    def __init__(self, reason, *, status=200, **details):
         super().__init__(reason)
+        self.status = status
         self.details = details
+
+    def as_issue(self):
+        return {"reason": str(self), "details": self.details}
 
 
 def read_page_qr_codes(page, detector):
@@ -110,27 +130,73 @@ def identify_page(payloads, pdf_page):
 def group_scan_pages(document):
     detector = cv2.QRCodeDetector()
     sheets = {}
+    page_issues = []
     scan_course_id = None
     for page in document:
         if page.rotation:
             page.remove_rotation()
         payloads, masks = read_page_qr_codes(page, detector)
-        sheet_id, course_id, question = identify_page(payloads, page.number + 1)
+        try:
+            sheet_id, course_id, question = identify_page(payloads, page.number + 1)
+        except ScanPageError as error:
+            page_issues.append(error.as_issue())
+            continue
         if scan_course_id is None:
             scan_course_id = course_id
         elif course_id != scan_course_id:
             raise ScanPageError("scan_course_mismatch", pdf_page=page.number + 1)
-        sheet_pages = sheets.setdefault(sheet_id, {})
+        if sheet_id not in sheets:
+            sheets[sheet_id] = (ScannedSheet(sheet_id=sheet_id, review_issues=[]), {})
+        sheet, sheet_pages = sheets[sheet_id]
         if question in sheet_pages:
-            label = "a capa" if question is None else f"a página de resposta {question}"
-            raise ScanPageError("duplicate_scan_page", sheet_id=sheet_id, label=label)
-        sheet_pages[question] = (page.number, masks)
+            sheet.review_issues.append({
+                "reason": "duplicate_scan_page",
+                "details": {
+                    "sheet_id": sheet_id, "question_number": question,
+                    "first_pdf_page": sheet_pages[question][0] + 1, "pdf_page": page.number + 1,
+                },
+            })
+        else:
+            sheet_pages[question] = (page.number, masks)
+    return sheets, scan_course_id, page_issues
 
-    for sheet_id, sheet_pages in sorted(sheets.items()):
-        missing = [str(question) for question in QUESTION_NUMBERS if question not in sheet_pages]
-        if missing:
-            raise ScanPageError("missing_answer_pages", sheet_id=sheet_id, questions=", ".join(missing))
-    return sheets
+
+def validate_scan_sheet(admin_url, exam_id, sheet_id, qr_course_id):
+    lookup = Request(
+        f"{admin_url.rstrip('/')}/internal/exams/{exam_id}/sheets/{sheet_id}",
+        headers={"Accept": "application/json"},
+    )
+    try:
+        try:
+            response = urlopen(lookup, timeout=6)
+        except HTTPError as error:
+            response = error
+        with response:
+            status = response.status
+            payload = json.load(response) if (
+                status in (200, 404, 422) and response.geturl() == lookup.full_url
+            ) else None
+    except (OSError, ValueError, HTTPClientError):
+        status, payload = 503, None
+
+    expected_errors = {
+        "exam_not_found": 404,
+        "sheet_not_found": 404,
+        "sheet_exam_mismatch": 422,
+        "sheet_course_mismatch": 422,
+    }
+    if isinstance(payload, dict):
+        if status == 200 and payload.get("exam_id") == str(exam_id) and payload.get("sheet_id") == str(sheet_id):
+            course_id = payload.get("course_id")
+            if isinstance(course_id, str) and re.fullmatch(r"[1-9][0-9]{0,18}", course_id) and int(course_id) <= 2**63 - 1:
+                if course_id != str(qr_course_id):
+                    raise ScanPageError("sheet_course_mismatch", status=422, sheet_id=sheet_id)
+                return
+        else:
+            code = payload.get("error")
+            if isinstance(code, str) and expected_errors.get(code) == status:
+                raise ScanPageError(code, status=status, exam_id=exam_id, sheet_id=sheet_id)
+    raise ScanPageError("scan_validation_unavailable", status=503, sheet_id=sheet_id)
 
 
 def anonymize_page(page, masks):
@@ -145,21 +211,41 @@ def anonymize_page(page, masks):
         return masked.tobytes(garbage=4, deflate=True), png
 
 
-def process_pdf(contents):
-    """Validate the page QR codes and return the anonymized answers in question order."""
+def process_pdf(contents, admin_url, exam_id):
+    """Return scan findings and anonymized answers for the sheets ready for correction."""
     try:
         document = pymupdf.open(stream=contents, filetype="pdf")
     except (RuntimeError, ValueError) as error:
         raise ValueError("unreadable_pdf") from error
 
     answers = []
+    sheet_results = []
     with document:
         if document.needs_pass:
             raise ValueError("protected_pdf")
         if not document.page_count:
             raise ValueError("empty_pdf")
-        sheets = group_scan_pages(document)
-        for sheet_id, sheet_pages in sorted(sheets.items()):
+        sheets, course_id, page_issues = group_scan_pages(document)
+        if not sheets:
+            exams = load_exam_options(admin_url)
+            if exams is None:
+                raise ScanPageError("exam_list_unavailable", status=503)
+            if str(exam_id) not in exams:
+                raise ScanPageError("exam_not_found", status=404, exam_id=exam_id)
+        for sheet_id in sorted(sheets):
+            validate_scan_sheet(admin_url, exam_id, sheet_id, course_id)
+
+        for sheet_id, (sheet, sheet_pages) in sorted(sheets.items()):
+            missing = [question for question in QUESTION_NUMBERS if question not in sheet_pages]
+            if missing and not page_issues:
+                sheet.review_issues.append({
+                    "reason": "missing_answer_pages", "details": {"sheet_id": sheet_id, "questions": missing},
+                })
+            # An unidentified page may belong to any sheet in this scan.
+            sheet.ready = not (page_issues or sheet.review_issues)
+            sheet_results.append(sheet)
+            if not sheet.ready:
+                continue
             for question in QUESTION_NUMBERS:
                 page_index, masks = sheet_pages[question]
                 pdf, png = anonymize_page(document[page_index], masks)
@@ -167,7 +253,7 @@ def process_pdf(contents):
                     sheet_id=sheet_id, question_number=question,
                     page_pdf_file=pdf, page_png_file=png,
                 ))
-    return answers
+    return answers, sheet_results, page_issues
 
 
 def positive_identifier(value, reason):
@@ -268,7 +354,7 @@ def get_record_or_404(session, model, identifier):
 
 
 def begin_sqlite_write(session):
-    # Serialize assignment changes and grading so their checks remain valid until commit.
+    # Keep read-before-write checks valid until commit.
     if session.bind.dialect.name == "sqlite":
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
 
@@ -287,7 +373,6 @@ def get_error_message(reason, **details):
         "same_assignment": "Este professor já está atribuído à questão.",
         "professor_already_assigned": "Este professor já está atribuído a outra questão deste exame.",
         "assignment_locked": "Esta questão já tem respostas corrigidas. A atribuição está bloqueada.",
-        "missing_assignment": "Atribui um professor a esta questão antes de corrigir a resposta.",
         "no_eligible_professors": "Ainda não há professores associados a esta disciplina.",
         "no_exam_answers": "Carrega a digitalização deste exame antes de atribuir professores.",
         "missing_pdf": "Seleciona um ficheiro PDF.",
@@ -300,12 +385,31 @@ def get_error_message(reason, **details):
         "conflicting_page_qr": "A página {pdf_page} do PDF tem códigos QR contraditórios.",
         "invalid_page_qr": "O código QR da página {pdf_page} do PDF tem um identificador de caderno, disciplina ou questão inválido.",
         "scan_course_mismatch": "A página {pdf_page} do PDF tem uma disciplina diferente das restantes páginas.",
+        "exam_not_found": "O exame {exam_id} não está agendado.",
+        "sheet_not_found": "Não foi encontrado o caderno {sheet_id} no serviço de impressão.",
+        "sheet_exam_mismatch": "O caderno {sheet_id} pertence a outro exame.",
+        "sheet_course_mismatch": "A disciplina do caderno {sheet_id} não coincide com a do exame selecionado.",
+        "scan_validation_unavailable": "Não foi possível confirmar o caderno {sheet_id}. Tenta novamente.",
         "duplicate_scan_page": "O caderno {sheet_id} contém {label} mais do que uma vez.",
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
         "invalid_grade": "A nota deve ser um número finito maior ou igual a zero.",
     }
     return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
+
+
+def describe_scan_issue(issue):
+    reason = issue["reason"]
+    details = dict(issue["details"])
+    if "questions" in details:
+        details["questions"] = ", ".join(map(str, details["questions"]))
+    if reason == "duplicate_scan_page":
+        question = details["question_number"]
+        details["label"] = "a capa" if question is None else f"a página de resposta {question}"
+    return {
+        "message": get_error_message(reason, **details),
+        "instruction": SCAN_REVIEW_INSTRUCTIONS[reason].format(**details),
+    }
 
 
 def create_app(database_url=None):
@@ -335,6 +439,16 @@ def create_app(database_url=None):
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     app.extensions["correction_engine"] = engine
     app.extensions["correction_session_factory"] = Session
+
+    @app.before_request
+    def authorize_proxy_request():
+        if request.endpoint is None:
+            return
+        salt = PROFESSOR_TOKEN_SALTS.get(request.endpoint)
+        if salt is None:
+            authenticated_proxy_id(ADMIN_TOKEN_SALT)
+        else:
+            g.professor_id = authenticated_proxy_id(salt)
 
     def get_correction_summary():
         with Session() as session:
@@ -514,9 +628,50 @@ def create_app(database_url=None):
             return render_assignments(exams, selected_exam=selected_exam, professors=professors, distributed=count)
         return render_assignments(exams, success="Atribuição do professor guardada com sucesso.")
 
+    def save_scan(exam_id, filename, contents):
+        digest = sha256(contents).hexdigest()
+        existing_scan_query = select(ExamCorrectionPdf.id).where(
+            ExamCorrectionPdf.exam_id == exam_id, ExamCorrectionPdf.pdf_sha256 == digest,
+        )
+        with Session() as session:
+            existing_scan_id = session.scalar(existing_scan_query)
+        if existing_scan_id is not None:
+            return existing_scan_id, True
+
+        answers, sheets, page_issues = process_pdf(contents, app.config["ADMIN_URL"], exam_id)
+        with Session.begin() as session:
+            begin_sqlite_write(session)
+            existing_scan_id = session.scalar(existing_scan_query)
+            if existing_scan_id is not None:
+                return existing_scan_id, True
+
+            sheet_ids = {answer.sheet_id for answer in answers}
+            existing_answers = {
+                (sheet_id, question_number)
+                for sheet_id, question_number in session.execute(
+                    select(QuestionCorrection.sheet_id, QuestionCorrection.question_number).where(
+                        QuestionCorrection.exam_id == exam_id, QuestionCorrection.sheet_id.in_(sheet_ids),
+                    )
+                )
+            }
+            new_answers = [
+                answer for answer in answers
+                if (answer.sheet_id, answer.question_number) not in existing_answers
+            ]
+            source = ExamCorrectionPdf(
+                exam_id=exam_id, filename=secure_filename(filename) or "scan.pdf",
+                pdf_file=contents, pdf_sha256=digest, corrections=new_answers,
+                sheets=sheets, review_issues=page_issues,
+                needs_review=bool(page_issues or any(not sheet.ready for sheet in sheets)),
+            )
+            session.add(source)
+        return source.id, False
+
     @app.route("/scans/upload", methods=["GET", "POST"])
     def upload_scan():
         error_message = None
+        review = None
+        status = 200
         if request.method == "POST":
             try:
                 exam_id = positive_identifier(request.form.get("exam_id"), "invalid_exam_id")
@@ -528,23 +683,21 @@ def create_app(database_url=None):
                 contents = upload.read()
                 if not contents:
                     raise ValueError("empty_upload")
-                answers = process_pdf(contents)
-                # Store the complete batch only after every page has been processed.
-                with Session.begin() as session:
-                    source = ExamCorrectionPdf(
-                        exam_id=exam_id, filename=secure_filename(upload.filename) or "scan.pdf",
-                        pdf_file=contents, corrections=answers,
-                    )
-                    session.add(source)
+                scan_id, repeated = save_scan(exam_id, upload.filename, contents)
             except ScanPageError as error:
-                error_message = get_error_message(str(error), **error.details)
+                reason = str(error)
+                if reason in SCAN_REVIEW_INSTRUCTIONS:
+                    review = describe_scan_issue(error.as_issue())
+                else:
+                    error_message = get_error_message(reason, **error.details)
+                status = error.status
             except ValueError as error:
                 error_message = get_error_message(str(error))
             except RuntimeError:
                 error_message = get_error_message("pdf_processing_failed")
             else:
-                return redirect(url_for("scans_success", count=len(answers)))
-        return render_template("uploadScan.html", error=error_message)
+                return redirect(url_for("scans_success", scan_id=scan_id, repeated=1 if repeated else None))
+        return render_template("uploadScan.html", error=error_message, review=review), status
 
     assigned_professor = func.coalesce(QuestionCorrection.professor_id, ProfessorAssignment.professor_id)
 
@@ -569,11 +722,7 @@ def create_app(database_url=None):
         with Session() as session:
             return session.execute(query).all()
 
-    @app.get("/answers")
-    def pending_answers():
-        return render_template("answers.html", rows=correction_rows(False), corrected=False)
-
-    def authenticated_professor_id(salt):
+    def authenticated_proxy_id(salt):
         secret = correction_proxy_secret(app)
         if not secret:
             abort(503)
@@ -583,71 +732,64 @@ def create_app(database_url=None):
 
         signer = URLSafeTimedSerializer(secret, salt=salt)
         try:
-            signed_id = signer.loads(token, max_age=PROFESSOR_TOKEN_MAX_AGE)
-            return positive_identifier(signed_id, "invalid_professor_id")
+            signed_id = signer.loads(token, max_age=PROXY_TOKEN_MAX_AGE)
+            return positive_identifier(signed_id, "invalid_proxy_user_id")
         except (BadData, ValueError):
             abort(403)
 
-    @app.get("/internal/professors/answers")
-    def professor_pending_answers():
-        return render_professor_answers(False, PENDING_ANSWERS_TOKEN_SALT)
-
-    @app.get("/internal/professors/answers/corrected")
-    def professor_corrected_answers():
-        return render_professor_answers(True, CORRECTED_ANSWERS_TOKEN_SALT)
-
-    def render_professor_answers(corrected, salt):
-        professor_id = authenticated_professor_id(salt)
-        return render_template(
-            "answers.html", rows=correction_rows(corrected, professor_id=professor_id), corrected=corrected,
-            professor_portal=True,
-        )
+    @app.get("/answers")
+    def pending_answers():
+        return render_professor_answers(False)
 
     @app.get("/answers/corrected")
     def corrected_answers():
-        return render_template("answers.html", rows=correction_rows(True), corrected=True)
+        return render_professor_answers(True)
 
-    @app.get("/answers/corrected/success")
-    def corrected_answers_success():
+    def render_professor_answers(corrected):
         return render_template(
-            "answers.html", rows=correction_rows(True), corrected=True,
-            success="Correção guardada com sucesso.",
+            "answers.html", rows=correction_rows(corrected, professor_id=g.professor_id), corrected=corrected,
+            professor_portal=True,
         )
 
     @app.get("/scans")
     def scans():
         return render_scans()
 
-    def render_scans(success=None):
+    def render_scans(scan_id=None, repeated=False):
         with Session() as session:
-            sources = session.scalars(select(ExamCorrectionPdf).order_by(ExamCorrectionPdf.id)).all()
-        return render_template("scans.html", sources=sources, rows=correction_rows(), success=success)
+            sources = session.scalars(
+                select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets)).order_by(ExamCorrectionPdf.id)
+            ).all()
+            confirmed_scan = None
+            ready_count = 0
+            reused_count = 0
+            if scan_id is not None:
+                confirmed_scan = get_record_or_404(session, ExamCorrectionPdf, scan_id)
+                ready_count = session.scalar(select(func.count()).select_from(QuestionCorrection).where(
+                    QuestionCorrection.exam_correction_pdf_id == confirmed_scan.id
+                ))
+                reused_count = len(QUESTION_NUMBERS) * sum(sheet.ready for sheet in confirmed_scan.sheets) - ready_count
+        return render_template(
+            "scans.html", sources=sources, rows=correction_rows(), confirmed_scan=confirmed_scan,
+            ready_count=ready_count, reused_count=reused_count, repeated=repeated, describe_scan_issue=describe_scan_issue,
+        )
 
     @app.get("/scans/success")
     def scans_success():
-        count = request.args.get("count", type=int)
-        success = "PDF carregado com sucesso."
-        if count == 1:
-            success = "PDF carregado com sucesso. 1 página pronta para correção."
-        elif count is not None and count > 1:
-            success = f"PDF carregado com sucesso. {count} páginas prontas para correção."
-        return render_scans(success=success)
+        scan_id = request.args.get("scan_id", type=int)
+        if scan_id is None:
+            abort(404)
+        return render_scans(scan_id, repeated=request.args.get("repeated") == "1")
 
     @app.route("/answers/<int:answer_id>/correct", methods=["GET", "POST"])
     def correct_answer(answer_id):
         return handle_answer_correction(answer_id)
 
-    @app.route("/internal/professors/answers/<int:answer_id>/correct", methods=["GET", "POST"])
-    def professor_correct_answer(answer_id):
-        professor_id = authenticated_professor_id(GRADE_ANSWER_TOKEN_SALT)
-        return handle_answer_correction(answer_id, professor_id=professor_id)
+    @app.get("/answers/<int:answer_id>/correct/success")
+    def answer_correction_success(answer_id):
+        return handle_answer_correction(answer_id, saved=True)
 
-    @app.get("/internal/professors/answers/<int:answer_id>/correct/success")
-    def professor_correction_success(answer_id):
-        professor_id = authenticated_professor_id(GRADE_ANSWER_TOKEN_SALT)
-        return handle_answer_correction(answer_id, professor_id=professor_id, saved=True)
-
-    def handle_answer_correction(answer_id, *, professor_id=None, saved=False):
+    def handle_answer_correction(answer_id, *, saved=False):
         if not 0 < answer_id <= 2**63 - 1:
             abort(404)
 
@@ -656,19 +798,15 @@ def create_app(database_url=None):
             if request.method == "POST":
                 begin_sqlite_write(session)
             query = correction_query(QuestionCorrection, ExamCorrectionPdf, assigned_professor).where(
-                QuestionCorrection.id == answer_id
+                QuestionCorrection.id == answer_id, assigned_professor == g.professor_id,
             )
-            if professor_id is not None:
-                query = query.where(assigned_professor == professor_id)
             row = session.execute(query).one_or_none()
             if row is None:
                 abort(404)
             answer, source, owner_id = row
             if saved and not answer.evaluated:
                 abort(404)
-            if owner_id is None:
-                error_message = get_error_message("missing_assignment")
-            elif request.method == "POST":
+            if request.method == "POST":
                 try:
                     grade = float(request.form.get("grade", ""))
                     if not math.isfinite(grade) or grade < 0:
@@ -679,39 +817,25 @@ def create_app(database_url=None):
                     answer.grade = grade
                     answer.comment = request.form.get("comment", "").strip()
                     answer.evaluated = True
-                    if professor_id is not None:
-                        confirmation = url_for("professor_correction_success", answer_id=answer.id)
-                        return redirect(confirmation.removeprefix(request.script_root), code=303)
-                    return redirect(url_for("corrected_answers_success"))
+                    return redirect(url_for("answer_correction_success", answer_id=answer.id), code=303)
         return render_template(
             "correctAnswer.html", answer=answer, source=source,
-            owner_id=owner_id, error=error_message, professor_portal=professor_id is not None,
+            owner_id=owner_id, error=error_message, professor_portal=True,
             success="Correção guardada com sucesso." if saved else None,
-        ), 409 if owner_id is None else 200
+        )
 
-    @app.get("/answers/<int:answer_id>/page.<extension>")
+    @app.get("/answers/<int:answer_id>/page.<any(pdf,png):extension>")
     def answer_page(answer_id, extension):
-        return send_answer_page(answer_id, extension)
-
-    @app.get("/internal/professors/answers/<int:answer_id>/page.<any(pdf,png):extension>")
-    def professor_answer_page(answer_id, extension):
-        professor_id = authenticated_professor_id(ANSWER_PAGE_TOKEN_SALT)
-        return send_answer_page(answer_id, extension, professor_id=professor_id)
-
-    def send_answer_page(answer_id, extension, *, professor_id=None):
-        if extension not in ("pdf", "png") or not 0 < answer_id <= 2**63 - 1:
+        if not 0 < answer_id <= 2**63 - 1:
             abort(404)
         page_file = QuestionCorrection.page_pdf_file if extension == "pdf" else QuestionCorrection.page_png_file
         with Session() as session:
-            if professor_id is None:
-                answer = get_record_or_404(session, QuestionCorrection, answer_id)
-            else:
-                query = correction_query(QuestionCorrection).options(undefer(page_file)).where(
-                    QuestionCorrection.id == answer_id, assigned_professor == professor_id,
-                )
-                answer = session.scalar(query)
-                if answer is None:
-                    abort(404)
+            query = correction_query(QuestionCorrection).options(undefer(page_file)).where(
+                QuestionCorrection.id == answer_id, assigned_professor == g.professor_id,
+            )
+            answer = session.scalar(query)
+            if answer is None:
+                abort(404)
             contents = getattr(answer, page_file.key)
         return send_file(BytesIO(contents), mimetype="application/pdf" if extension == "pdf" else "image/png",
                          download_name=f"answer-{answer_id}.{extension}")

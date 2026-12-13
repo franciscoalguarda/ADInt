@@ -1,13 +1,52 @@
 {% extends 'layout.html' %}
+{% macro review_issues(issues) %}
+  {% if issues %}
+    <ul>
+      {% for issue in issues %}
+        {% set review = describe_scan_issue(issue) %}
+        <li>{{ review.message }} {{ review.instruction }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+{% endmacro %}
 {% block content %}
   <h2>Digitalizações e correções de exames</h2>
+  {% if confirmed_scan %}
+    {% if repeated %}
+      <p class="success" role="status">Este PDF já estava registado na digitalização {{ confirmed_scan.id }}.</p>
+    {% elif confirmed_scan.needs_review %}
+      <p class="error" role="status">Digitalização a rever. O PDF original foi guardado. {{ ready_count }} páginas prontas para correção.</p>
+    {% else %}
+      <p class="success" role="status">PDF carregado com sucesso. {{ ready_count }} páginas prontas para correção.</p>
+    {% endif %}
+    {% if not repeated and reused_count > 0 %}
+      <p>Respostas já registadas noutras digitalizações: {{ reused_count }}.</p>
+    {% endif %}
+  {% endif %}
   <h3>Digitalizações carregadas</h3>
   {% if sources %}
     <table>
-      <thead><tr><th>Digitalização</th><th>Exame</th><th>PDF original</th></tr></thead>
+      <thead><tr><th>Digitalização</th><th>Exame</th><th>PDF original</th><th>Estado</th></tr></thead>
       <tbody>{% for source in sources %}
         <tr><td>{{ source.id }}</td><td>{{ source.exam_id }}</td>
-          <td><a href="{{ url_for('original_pdf', scan_id=source.id) }}">{{ source.filename }}</a></td></tr>
+          <td><a href="{{ url_for('original_pdf', scan_id=source.id) }}">{{ source.filename }}</a></td>
+          <td>
+            {{ 'A rever' if source.needs_review else 'Validada' }}
+            {% if source.sheets or source.review_issues %}
+            <details{% if confirmed_scan and confirmed_scan.id == source.id and source.needs_review %} open{% endif %}>
+              <summary>Ver validação</summary>
+              {% if source.review_issues %}
+                <p>As respostas desta digitalização aguardam a identificação das páginas indicadas.</p>
+                {{ review_issues(source.review_issues) }}
+              {% endif %}
+              {% for sheet in source.sheets %}
+                <p>Caderno {{ sheet.sheet_id }} · {{ 'Validado' if sheet.ready else 'A rever' }}</p>
+                {{ review_issues(sheet.review_issues) }}
+              {% endfor %}
+            </details>
+            {% endif %}
+          </td>
+        </tr>
       {% endfor %}</tbody>
     </table>
   {% else %}<p>Ainda não há digitalizações carregadas.</p>{% endif %}
