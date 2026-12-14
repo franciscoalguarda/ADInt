@@ -135,5 +135,19 @@
       <p id="progress-description">Respostas corrigidas {{ corrected_count }} de {{ page_count }}.{% if page_count and not pending_count %} Todas as respostas disponíveis foram corrigidas.{% endif %}</p>
     </section>
 
+    {% if pending_grade_count or grade_retry_finished %}
+    <section class="correction-progress" aria-labelledby="grade-sync-title">
+      <h3 id="grade-sync-title">Envio de notas</h3>
+      {% if pending_grade_count %}
+        <p role="status">{{ pending_grade_count }} {{ 'nota pendente' if pending_grade_count == 1 else 'notas pendentes' }}.</p>
+        <form method="post" action="{{ url_for('retry_grades') }}">
+          <button type="submit">Reenviar notas pendentes</button>
+        </form>
+      {% else %}
+        <p role="status">Todas as notas guardadas foram confirmadas pelo serviço de notas.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
   </div>
 {% endblock %}

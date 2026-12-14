@@ -28,6 +28,7 @@ aceita as assinaturas durante 60 segundos.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo e de ação, respostas pendentes e progresso da correção. |
+| `/grades/retry` | POST | D11. Reenviar as notas pendentes a partir do painel de administração. |
 | `/assignments` | GET, POST | AD_4. Listar a carga de correção, distribuir respostas automaticamente ou atribuir manualmente uma questão. |
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
@@ -83,6 +84,25 @@ e para descarregar o PDF original. As filas, a consulta dos ficheiros e a
 gravação de notas exigem a assinatura do professor para a operação em causa.
 Um pedido sem assinatura válida recebe `403`. Uma resposta que ainda esteja
 por atribuir ou pertença a outro professor recebe `404`.
+
+Na D11, o Correction guarda a nota e a respetiva `grade_revision` na mesma
+transação. A primeira nota, incluindo zero, recebe a revisão 1. Alterar o
+valor aumenta a revisão. Uma alteração apenas ao comentário conserva a
+revisão. A nota está pendente de envio enquanto `grade_revision` for superior
+a `synced_grade_revision`, que representa a última revisão confirmada pelo Grades.
+Depois de guardar, o Correction envia a nota e a revisão por REST. Só uma
+resposta `204` confirma a revisão enviada. Se o pedido falhar, a nota fica
+pendente de envio e o professor vê esse estado na página da correção.
+
+No painel de administração do Correction, **Reenviar notas pendentes** usa as
+revisões já guardadas. Se o Grades estiver indisponível, o envio termina e o
+painel mostra quantas notas continuam pendentes. O administrador pode repetir a
+operação depois de recuperar a ligação, mesmo após reiniciar os serviços.
+
+`CORRECTION_GRADES_URL` usa `http://127.0.0.1:5006` por omissão. O Grades cria
+a credencial local automaticamente quando os dois serviços correm na mesma
+cópia do projeto. Numa instalação distribuída, configura o endereço do Grades
+e o mesmo `GRADES_CORRECTION_SECRET` nos dois serviços.
 
 As mensagens seguem o padrão do User Service: `get_error_message()` traduz os
 códigos de erro num dicionário e o template recebe as variáveis `error` ou

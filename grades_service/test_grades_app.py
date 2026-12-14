@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-with patch.dict(os.environ, {"GRADES_DATABASE_URL": "sqlite:///:memory:"}):
+with patch.dict(os.environ, {"GRADES_DATABASE_URL": "sqlite:///:memory:", "GRADES_CORRECTION_SECRET": "test-grades-secret"}):
     if __package__:
         from . import grades_app as grades_service
         from .grades_data import QuestionGrade
@@ -18,9 +18,8 @@ class GradesServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self.temp_dir.name) / "grades.sqlite"
-        self.app = grades_service.create_app(
-            f"sqlite:///{database_path.as_posix()}"
-        )
+        with patch.dict(os.environ, {"GRADES_CORRECTION_SECRET": "test-grades-secret"}):
+            self.app = grades_service.create_app(f"sqlite:///{database_path.as_posix()}")
         self.app.testing = True
         self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
         self.client = self.app.test_client()

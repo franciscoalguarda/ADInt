@@ -5,10 +5,12 @@ import re
 from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
+from http import HTTPStatus
 from http.client import HTTPException as HTTPClientError
 from io import BytesIO
 from pathlib import Path
 from tempfile import gettempdir
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -20,16 +22,20 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, event, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, event, func, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload, sessionmaker, undefer
 from werkzeug.utils import secure_filename
 
 if __package__:
-    from .correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet
+    from .correction_data import (
+        MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet,
+    )
     from .distribution import distribute_answers
 else:
-    from correction_data import Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet
+    from correction_data import (
+        MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection, ScannedSheet,
+    )
     from distribution import distribute_answers
 
 
@@ -41,6 +47,7 @@ ANSWER_PAGE_TOKEN_SALT = "correction.answer-page"
 GRADE_ANSWER_TOKEN_SALT = "correction.grade-answer"
 ADMIN_TOKEN_SALT = "correction.administrator"
 PROXY_TOKEN_MAX_AGE = 60
+GRADE_RETRY_SECONDS = 15
 PROFESSOR_TOKEN_SALTS = {
     "pending_answers": PENDING_ANSWERS_TOKEN_SALT,
     "corrected_answers": CORRECTED_ANSWERS_TOKEN_SALT,
@@ -304,18 +311,46 @@ def load_exam_options(admin_url):
         return None
 
 
-def correction_proxy_secret(app):
-    secret = app.config["CORRECTION_PROXY_SECRET"]
-    if secret or urlsplit(app.config["PROXY_URL"]).hostname not in {"127.0.0.1", "localhost", "::1"}:
+def service_secret(secret, url, key_name):
+    if secret or urlsplit(url).hostname not in {"127.0.0.1", "localhost", "::1"}:
         return secret
 
     workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
     workspace_id = sha256(workspace.encode()).hexdigest()[:24]
-    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "correction-proxy.key"
+    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / key_name
     try:
         return secret_file.read_text(encoding="ascii").strip() or None
     except (OSError, UnicodeError):
         return None
+
+
+def correction_proxy_secret(app):
+    return service_secret(app.config["CORRECTION_PROXY_SECRET"], app.config["PROXY_URL"], "correction-proxy.key")
+
+
+def send_grade(app, answer):
+    grades_url = app.config["GRADES_URL"]
+    try:
+        secret = service_secret(app.config["GRADES_CORRECTION_SECRET"], grades_url, "grades-correction.key")
+        if not secret:
+            return HTTPStatus.SERVICE_UNAVAILABLE
+        path = f"/internal/exams/{answer.exam_id}/sheets/{answer.sheet_id}/questions/{answer.question_number}/grade"
+        delivery = Request(
+            f"{grades_url.rstrip('/')}{path}",
+            data=json.dumps({"grade": answer.grade, "revision": str(answer.grade_revision)}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
+        delivery.add_unredirected_header("Authorization", f"Bearer {secret}")
+        with urlopen(delivery, timeout=3) as response:
+            if response.geturl() != delivery.full_url:
+                return HTTPStatus.BAD_GATEWAY
+            return response.status
+    except HTTPError as error:
+        error.close()
+        return error.code
+    except (OSError, ValueError, HTTPClientError):
+        return HTTPStatus.SERVICE_UNAVAILABLE
 
 
 def load_professor_options(app, course_id):
@@ -394,6 +429,7 @@ def get_error_message(reason, **details):
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
         "invalid_grade": "A nota deve ser um número finito maior ou igual a zero.",
+        "grade_revision_exhausted": "A nota atingiu o limite de revisões.",
     }
     return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
 
@@ -423,6 +459,8 @@ def create_app(database_url=None):
         ADMIN_URL=os.environ.get("CORRECTION_ADMIN_URL", "http://127.0.0.1:5002"),
         PROXY_URL=os.environ.get("CORRECTION_PROXY_URL", "http://127.0.0.1:5000"),
         CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
+        GRADES_URL=os.environ.get("CORRECTION_GRADES_URL", "http://127.0.0.1:5006"),
+        GRADES_CORRECTION_SECRET=os.environ.get("GRADES_CORRECTION_SECRET"),
         MAX_CONTENT_LENGTH=50 * 1024 * 1024,
     )
     engine = create_engine(
@@ -439,6 +477,7 @@ def create_app(database_url=None):
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     app.extensions["correction_engine"] = engine
     app.extensions["correction_session_factory"] = Session
+    pending_grade_revision = QuestionCorrection.grade_revision > QuestionCorrection.synced_grade_revision
 
     @app.before_request
     def authorize_proxy_request():
@@ -458,17 +497,55 @@ def create_app(database_url=None):
                 select(func.count()).select_from(QuestionCorrection)
                 .where(QuestionCorrection.evaluated.is_(True))
             )
+            pending_grade_count = session.scalar(
+                select(func.count()).select_from(QuestionCorrection).where(pending_grade_revision)
+            )
         return {
             "pdf_count": pdf_count,
             "page_count": page_count,
             "corrected_count": corrected_count,
             "pending_count": page_count - corrected_count,
+            "pending_grade_count": pending_grade_count,
             "completion_percent": round(corrected_count * 100 / page_count) if page_count else 0,
         }
 
     @app.get("/")
     def index():
-        return render_template("index.html", **get_correction_summary())
+        return render_template(
+            "index.html", grade_retry_finished=request.args.get("grades_retried") == "1", **get_correction_summary(),
+        )
+
+    def sync_grade(answer):
+        status = send_grade(app, answer)
+        if status != HTTPStatus.NO_CONTENT:
+            return status
+        try:
+            with Session.begin() as session:
+                session.execute(update(QuestionCorrection).where(
+                    QuestionCorrection.id == answer.id,
+                    QuestionCorrection.synced_grade_revision < answer.grade_revision,
+                ).values(synced_grade_revision=answer.grade_revision))
+        except OperationalError:
+            app.logger.warning("Could not record grade delivery for answer %d", answer.id)
+            return HTTPStatus.SERVICE_UNAVAILABLE
+        return status
+
+    @app.post("/grades/retry")
+    def retry_grades():
+        with Session() as session:
+            pending = session.execute(select(
+                QuestionCorrection.id, QuestionCorrection.exam_id, QuestionCorrection.sheet_id,
+                QuestionCorrection.question_number, QuestionCorrection.grade, QuestionCorrection.grade_revision,
+            ).where(pending_grade_revision).order_by(QuestionCorrection.id)).all()
+
+        deadline = monotonic() + GRADE_RETRY_SECONDS
+        for answer in pending:
+            if monotonic() >= deadline:
+                break
+            status = sync_grade(answer)
+            if status >= 500 or status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+                break
+        return redirect(url_for("index", grades_retried=1), code=303)
 
     @app.route("/assignments", methods=["GET", "POST"])
     def assignments():
@@ -814,10 +891,21 @@ def create_app(database_url=None):
                 except (TypeError, ValueError):
                     error_message = get_error_message("invalid_grade")
                 else:
-                    answer.grade = grade
-                    answer.comment = request.form.get("comment", "").strip()
-                    answer.evaluated = True
-                    return redirect(url_for("answer_correction_success", answer_id=answer.id), code=303)
+                    revision = answer.grade_revision
+                    if grade != answer.grade:
+                        revision += 1
+                    if revision > MAX_GRADE_REVISION:
+                        error_message = get_error_message("grade_revision_exhausted")
+                    else:
+                        answer.grade = grade
+                        answer.grade_revision = revision
+                        answer.comment = request.form.get("comment", "").strip()
+                        answer.evaluated = True
+
+        if request.method == "POST" and error_message is None:
+            if answer.grade_revision > answer.synced_grade_revision:
+                sync_grade(answer)
+            return redirect(url_for("answer_correction_success", answer_id=answer_id), code=303)
         return render_template(
             "correctAnswer.html", answer=answer, source=source,
             owner_id=owner_id, error=error_message, professor_portal=True,

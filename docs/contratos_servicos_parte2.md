@@ -104,14 +104,18 @@ O botão «Registar presença» envia o Cartão de Cidadão, o identificador da 
 | --- | --- | --- | --- |
 | Exam Presence · `GET /internal/exams/{exam_id}/students/{student_id}/presence` (previsto para D13) | Grades, que consulta o aluno autenticado no portal | IDs na rota | `sheet_id` efetivamente entregue. `404` quando ainda não há presença confirmada. |
 | Exam Presence · `GET /internal/exams/{exam_id}/presence-stats` (E01) | Admin | `exam_id` na rota | `present_count`, número de alunos com presença confirmada. |
-| Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade` (disponível, D10) | Correction, com integração prevista na D11 e credencial `GRADES_CORRECTION_SECRET` | Referência na rota, `grade` como número e `revision` positiva como texto decimal | `204` após gravação, repetição idêntica ou receção de uma revisão mais antiga. A mesma revisão com valor diferente dá `409 revision_conflict`. |
+| Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade` (D10 e D11) | Correction com credencial `GRADES_CORRECTION_SECRET` | Referência na rota, `grade` como número e `revision` positiva como texto decimal | `204` após gravação, repetição idêntica ou receção de uma revisão mais antiga. A mesma revisão com valor diferente dá `409 revision_conflict`. |
 | Correction · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/correction.pdf` (D13) | Grades, após confirmar a inscrição e resolver o caderno do aluno no Exam Presence | `exam_id`, `sheet_id` na rota | `application/pdf` com as quatro páginas do caderno e as notas e comentários dessa correção. |
 | Correction · `GET /internal/exams/{exam_id}/scan-stats` (E01) | Admin | `exam_id` na rota | `complete_pdf_count` e `missing_pages_pdf_count`, por ficheiro distinto. Um ficheiro com falta confirmada conta uma vez. |
 | Grades · `GET /internal/exams/{exam_id}/grade-stats` (E01) | Admin | `exam_id` na rota | `corrected_sheet_count`, número de cadernos com as quatro notas confirmadas. Zero é uma nota válida. |
 
 O grupo usa o `student_id` como referência do aluno nas APIs e na chave da presença. A C03 guarda também o número civil na tabela de presenças, conforme o §2.6.1.
 
-No fluxo de notas, o Correction conserva os comentários e as páginas. O Grades recebe a referência à questão, o valor e a revisão. No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do aluno ao `sheet_id`. O Admin combina as quatro contagens recebidas com o número de inscritos obtido localmente em `Enrollment` para construir AD_6.
+Na D11, o Correction guarda a nota, o comentário e a revisão na mesma transação. A primeira nota tem revisão 1 e uma alteração ao valor incrementa a revisão. Alterar apenas o comentário mantém a revisão. Após a gravação local, o Correction envia diretamente ao Grades a nota e a revisão pendente. Um `204` confirma a revisão enviada, e uma revisão mais recente pode continuar pendente. Numa execução local, o Grades cria a credencial no diretório temporário e o Correction lê-a.
+
+O administrador pode reenviar as notas pendentes a partir de `POST /correction/grades/retry`. O Proxy encaminha o pedido autenticado para `POST /grades/retry` no Correction. O pedido tem o corpo vazio. O Correction envia as revisões guardadas pelo mesmo contrato com o Grades e devolve `303` para o painel, que apresenta a contagem atualizada.
+
+No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do aluno ao `sheet_id`. O Admin combina as quatro contagens recebidas com o número de inscritos obtido localmente em `Enrollment` para construir AD_6.
 
 ### Log
 

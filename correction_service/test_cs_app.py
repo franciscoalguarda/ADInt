@@ -44,6 +44,8 @@ class CorrectionServiceTests(unittest.TestCase):
         self.app.config["ADMIN_URL"] = "http://admin.test/"
         self.app.config["PROXY_URL"] = "http://proxy.test/"
         self.app.config["CORRECTION_PROXY_SECRET"] = "test-correction-secret"
+        self.app.config["GRADES_URL"] = "http://grades.test"
+        self.app.config["GRADES_CORRECTION_SECRET"] = None
         self.client = self.signed_client()
         self.admin_exams = [
             {
@@ -166,6 +168,7 @@ class CorrectionServiceTests(unittest.TestCase):
             answers = [QuestionCorrection(
                 source=source, sheet_id=sheet, question_number=question, page_pdf_file=b"pdf", page_png_file=b"png",
                 evaluated=evaluated, grade=question - 1 if evaluated else None,
+                grade_revision=1 if evaluated else 0,
                 comment=f"Comentário da questão {question}" if evaluated else "",
             ) for source, sheet, question, evaluated in records]
             session.add_all(answers)
@@ -1350,6 +1353,7 @@ class CorrectionServiceTests(unittest.TestCase):
             answer = session.get(QuestionCorrection, answer_id)
             self.assertFalse(answer.evaluated)
             self.assertIsNone(answer.grade)
+            self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (0, 0))
 
         response = professor.post(
             f"/answers/{answer_id}/correct",
@@ -1371,6 +1375,146 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertTrue(answer.evaluated)
             self.assertEqual(answer.grade, 0)
             self.assertEqual(answer.comment, "No points")
+            self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (1, 0))
+
+    def test_grade_changes_create_pending_revisions_and_comment_edits_keep_the_revision(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor()
+        professor = self.professor_client()
+        path = "/answers/1/correct"
+        self.assertEqual(professor.post(path, data={"grade": "12", "comment": "Primeira correção"}).status_code, 303)
+        with self.session_factory.begin() as session:
+            answer = session.get(QuestionCorrection, 1)
+            self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (12, 1, 0))
+            answer.synced_grade_revision = 1  # Simulate confirmation of the first revision.
+
+        updates = (
+            ("12.0", "Comentário revisto", 1, []),
+            ("14", "Nota revista", 2, [1]),
+            ("14.0", "Comentário final", 2, [1]),
+        )
+        for grade, comment, revision, pending_ids in updates:
+            with self.subTest(grade=grade, comment=comment):
+                result = professor.post(path, data={"grade": grade, "comment": comment})
+                self.assertEqual(result.status_code, 303)
+                with self.session_factory() as session:
+                    answer = session.get(QuestionCorrection, 1)
+                    self.assertEqual((answer.grade, answer.comment), (float(grade), comment))
+                    self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (revision, 1))
+                    pending = session.scalars(select(QuestionCorrection.id).where(
+                        QuestionCorrection.grade_revision > QuestionCorrection.synced_grade_revision,
+                    )).all()
+                    self.assertEqual(pending, pending_ids)
+
+    def test_sends_grade_after_local_commit_and_marks_only_the_confirmed_revision(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        professor = self.professor_client()
+        path = "/answers/1/correct"
+        grades_endpoint = "http://grades.test/internal/exams/81001/sheets/1/questions/1/grade"
+
+        def confirm(outgoing, **kwargs):
+            self.assertEqual(outgoing.full_url, grades_endpoint)
+            self.assertEqual(outgoing.get_method(), "PUT")
+            self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-grades-secret")
+            self.assertEqual(json.loads(outgoing.data), {"grade": 0.0, "revision": "1"})
+            with self.session_factory.begin() as session:
+                answer = session.get(QuestionCorrection, 1)
+                self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (0, 1, 0))
+                self.assertEqual(answer.comment, "Comentário local")
+                # Another edit committed while the first request was in flight.
+                answer.grade = 14
+                answer.grade_revision = 2
+            response = io.BytesIO()
+            response.status = 204
+            response.geturl = lambda: grades_endpoint
+            return response
+
+        with patch.object(correction_service, "urlopen", side_effect=confirm) as outgoing:
+            result = professor.post(path, data={"grade": "0", "comment": "Comentário local"}, follow_redirects=True)
+        outgoing.assert_called_once()
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("Nota pendente de envio", result.text)
+        with self.session_factory() as session:
+            answer = session.get(QuestionCorrection, 1)
+            self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (14, 2, 1))
+
+    def test_unavailable_grades_leaves_local_grade_pending(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        self.assign_professor()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        with patch.object(correction_service, "urlopen", side_effect=TimeoutError) as outgoing:
+            result = self.professor_client().post("/answers/1/correct", data={
+                "grade": "12", "comment": "Guardado no Correction",
+            }, follow_redirects=True)
+        outgoing.assert_called_once()
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("Correção guardada com sucesso.", result.text)
+        self.assertIn("Nota pendente de envio", result.text)
+        with self.session_factory() as session:
+            answer = session.get(QuestionCorrection, 1)
+            self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (12, 1, 0))
+
+    def test_administrator_retries_pending_grades_and_keeps_unconfirmed_revisions(self):
+        self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        for question, grade in ((1, "0"), (2, "14")):
+            self.assign_professor(question_number=question)
+            saved = self.professor_client(82000 + question).post(f"/answers/{question}/correct", data={
+                "grade": grade, "comment": f"Comentário {question}",
+            })
+            self.assertEqual(saved.status_code, 303)
+
+        path = "/grades/retry"
+        self.assertEqual(self.professor_client().post(path).status_code, 403)
+        self.assertEqual(self.app.test_client().post(path).status_code, 403)
+        dashboard = self.client.get("/").text
+        self.assertIn("2 notas pendentes.", dashboard)
+        self.assertIn("Reenviar notas pendentes", dashboard)
+
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        with patch.object(correction_service, "urlopen", side_effect=TimeoutError) as outgoing:
+            result = self.client.post(path, follow_redirects=True)
+        outgoing.assert_called_once()
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("2 notas pendentes.", result.text)
+
+        def confirm(outgoing, **kwargs):
+            response = io.BytesIO()
+            response.status = 204
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        def confirm_second(outgoing, **kwargs):
+            if outgoing.full_url.endswith("/questions/1/grade"):
+                raise HTTPError(outgoing.full_url, 409, "Conflict", {}, None)
+            return confirm(outgoing, **kwargs)
+
+        with patch.object(correction_service, "urlopen", side_effect=confirm_second) as outgoing:
+            result = self.client.post(path, follow_redirects=True)
+        deliveries = [call.args[0] for call in outgoing.call_args_list]
+        self.assertEqual([delivery.full_url for delivery in deliveries], [
+            f"http://grades.test/internal/exams/81001/sheets/1/questions/{question}/grade" for question in (1, 2)
+        ])
+        self.assertEqual([json.loads(delivery.data) for delivery in deliveries], [
+            {"grade": 0.0, "revision": "1"}, {"grade": 14.0, "revision": "1"},
+        ])
+        self.assertIn("1 nota pendente.", result.text)
+        with self.session_factory() as session:
+            answers = [session.get(QuestionCorrection, question) for question in (1, 2)]
+            self.assertEqual([
+                (answer.grade, answer.comment, answer.grade_revision, answer.synced_grade_revision)
+                for answer in answers
+            ], [(0, "Comentário 1", 1, 0), (14, "Comentário 2", 1, 1)])
+
+        with patch.object(correction_service, "urlopen", side_effect=confirm) as outgoing:
+            result = self.client.post(path, follow_redirects=True)
+            self.client.post(path)
+        outgoing.assert_called_once()
+        self.assertEqual(outgoing.call_args.args[0].full_url, deliveries[0].full_url)
+        self.assertEqual(result.history[0].status_code, 303)
+        self.assertIn("Todas as notas guardadas foram confirmadas", result.text)
+        self.assertNotIn("Reenviar notas pendentes", result.text)
 
     '''
         Verify that unassigned answers and their files stay outside the professor's

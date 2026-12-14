@@ -1,8 +1,10 @@
 import math
 import os
 import re
+from hashlib import sha256
 from pathlib import Path
-from secrets import compare_digest
+from secrets import compare_digest, token_hex
+from tempfile import NamedTemporaryFile, gettempdir
 
 from flask import Flask, jsonify, request
 from sqlalchemy import create_engine, select
@@ -17,6 +19,31 @@ else:
 REVISION_PATTERN = re.compile(r"[0-9]+")
 
 
+def load_grades_secret():
+    if configured_secret := os.environ.get("GRADES_CORRECTION_SECRET"):
+        return configured_secret
+
+    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
+    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
+    directory = Path(gettempdir()) / f"adint-{workspace_id}"
+    secret_file = directory / "grades-correction.key"
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if not secret_file.exists():
+            with NamedTemporaryFile(mode="w", encoding="ascii", dir=directory, delete=False) as temporary:
+                temporary.write(token_hex(32))
+                temporary_path = Path(temporary.name)
+            try:
+                os.link(temporary_path, secret_file)
+            except FileExistsError:
+                pass
+            finally:
+                temporary_path.unlink()
+        return secret_file.read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 def create_app(database_url=None):
     app = Flask(__name__)
     database_path = Path(__file__).resolve().with_name("grades.sqlite")
@@ -24,7 +51,7 @@ def create_app(database_url=None):
         DATABASE_URL=database_url or os.environ.get(
             "GRADES_DATABASE_URL", f"sqlite:///{database_path.as_posix()}"
         ),
-        GRADES_CORRECTION_SECRET=os.environ.get("GRADES_CORRECTION_SECRET"),
+        GRADES_CORRECTION_SECRET=load_grades_secret(),
     )
     engine = create_engine(
         app.config["DATABASE_URL"],

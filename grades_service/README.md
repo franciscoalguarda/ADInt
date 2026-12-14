@@ -19,10 +19,11 @@ define `GRADES_DATABASE_URL` antes de o iniciar.
 ## Autenticação
 
 A rota interna só aceita pedidos autenticados do Correction através de
-`Authorization: Bearer <segredo>`. Define `GRADES_CORRECTION_SECRET` no Grades
-e no serviço chamador com o mesmo segredo aleatório. Se o segredo não estiver
-configurado, o endpoint responde `503`; uma credencial ausente ou incorreta
-recebe `403`. Não guardes o segredo no código-fonte.
+`Authorization: Bearer <segredo>`. Numa execução local, o Grades cria uma chave
+aleatória no diretório temporário e o Correction lê-a a partir da mesma cópia
+do projeto. Para serviços em máquinas distintas, configura o mesmo
+`GRADES_CORRECTION_SECRET` nos dois serviços. Se a chave estiver indisponível,
+o endpoint responde `503`. Uma credencial ausente ou incorreta recebe `403`.
 
 ## API D10
 

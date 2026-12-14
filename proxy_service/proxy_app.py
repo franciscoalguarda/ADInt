@@ -171,6 +171,7 @@ PORTAL_OPERATIONS = {
     "exam_presence": ("/exam-presence/", ("GET",), ("Exam invigilator",)),
     "register_presence": ("/exam-presence/api/presences", ("POST",), ("Exam invigilator",)),
     "correction_home": ("/correction/", ("GET",), ("Administrator",)),
+    "retry_grades": ("/correction/grades/retry", ("POST",), ("Administrator",)),
     "assign_corrections": ("/correction/assignments", ("GET", "POST"), ("Administrator",)),
     "assignments_success": ("/correction/assignments/success", ("GET",), ("Administrator",)),
     "upload_scan": ("/correction/scans/upload", ("GET", "POST"), ("Administrator",)),
@@ -205,6 +206,7 @@ FORWARDED_ROUTES = {
     "exam_presence": ("exam-presence", "/"),
     "register_presence": ("exam-presence", "/api/presences"),
     "correction_home": ("correction", "/"),
+    "retry_grades": ("correction", "/grades/retry"),
     "assign_corrections": ("correction", "/assignments"),
     "assignments_success": ("correction", "/assignments/success"),
     "upload_scan": ("correction", "/scans/upload"),
@@ -226,6 +228,7 @@ SERVICE_CONFIRMATIONS = {
     "assign_corrections": "assignments_success",
     "upload_scan": "scans_success",
     "correct_answer": "answer_correction_success",
+    "retry_grades": "correction_home",
 }
 
 FILE_ENDPOINTS = {"view_printed_exam", "view_original_scan", "view_answer_page"}
@@ -769,6 +772,9 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         elif request.endpoint == "enroll_students":
             # Let the Admin complete its eligibility lookup and return the form on failure.
             timeout = 15
+        elif request.endpoint == "retry_grades":
+            # Allow the batch and the last grade delivery to finish.
+            timeout = 25
         body = request.get_data()
         if request.content_type:
             headers["Content-Type"] = request.content_type

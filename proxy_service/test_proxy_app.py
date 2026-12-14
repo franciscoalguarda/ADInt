@@ -489,6 +489,30 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(upstream_request.get_method(), "GET")
         self.assertEqual(upstream_request.get_header("X-forwarded-prefix"), "/correction")
 
+    def test_administrator_can_retry_pending_grades_through_portal(self):
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        correction_url = "http://correction.example:5004"
+        retried = HTTPError(
+            f"{correction_url}/grades/retry", 303, "See Other", {"Location": "/?grades_retried=1"}, None,
+        )
+
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {"CORRECTION_SERVICE_URL": correction_url}),
+            patch.object(proxy_app.service_http, "open", side_effect=retried) as forward,
+        ):
+            response = self.client.post("/correction/grades/retry")
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["Location"], "/correction/?grades_retried=1")
+        forward.assert_called_once()
+        upstream = forward.call_args.args[0]
+        self.assertEqual(upstream.full_url, f"{correction_url}/grades/retry")
+        self.assertEqual(upstream.get_method(), "POST")
+        signer = URLSafeTimedSerializer(proxy_app.app.config["CORRECTION_PROXY_SECRET"], salt="correction.administrator")
+        token = upstream.get_header("Authorization").split()[1]
+        self.assertEqual(signer.loads(token, max_age=60), "2001")
+
     def test_forwarded_pages_require_an_authorized_session(self):
         routes = (
             ("GET", "/admin/"),
@@ -507,6 +531,7 @@ class ProxySessionTests(unittest.TestCase):
             ("POST", "/printing/exams/42/pdf/save"),
             ("GET", "/printing/exams/pdf/saved"),
             ("GET", "/correction/"),
+            ("POST", "/correction/grades/retry"),
             ("GET", "/correction/assignments"),
             ("POST", "/correction/assignments"),
             ("GET", "/correction/assignments/success"),

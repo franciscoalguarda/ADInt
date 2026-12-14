@@ -7,6 +7,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, deferred, relationship
 
 Base = declarative_base()
+MAX_GRADE_REVISION = 2**63 - 1
 
 
 def get_pdf_sha256(context):
@@ -74,8 +75,11 @@ class QuestionCorrection(Base):
         CheckConstraint("question_number BETWEEN 1 AND 4"),
         CheckConstraint("sheet_id > 0"),
         CheckConstraint("professor_id > 0"),
+        CheckConstraint(f"grade_revision BETWEEN 0 AND {MAX_GRADE_REVISION}"),
+        CheckConstraint("synced_grade_revision BETWEEN 0 AND grade_revision"),
         CheckConstraint(
-            "(evaluated = 0 AND grade IS NULL) OR (evaluated = 1 AND grade >= 0 AND grade IS NOT NULL)"
+            "(evaluated = 0 AND grade IS NULL AND grade_revision = 0) OR "
+            "(evaluated = 1 AND grade IS NOT NULL AND grade >= 0 AND grade_revision > 0)"
         ),
     )
 
@@ -89,5 +93,7 @@ class QuestionCorrection(Base):
     page_png_file = deferred(Column(LargeBinary, nullable=False))
     evaluated = Column(Boolean, nullable=False, default=False)
     grade = Column(Float, nullable=True)
+    grade_revision = Column(Integer, nullable=False, default=0)
+    synced_grade_revision = Column(Integer, nullable=False, default=0)
     comment = Column(Text, nullable=False, default="")
     source = relationship("ExamCorrectionPdf", back_populates="corrections")
