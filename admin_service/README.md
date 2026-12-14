@@ -28,6 +28,11 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
   localmente a partir da mesma cópia do projeto, o Proxy cria a credencial no
   diretório temporário e o Admin lê-a. Em máquinas distintas, configura o
   mesmo valor nos dois serviços.
+- `LOG_SERVICE_URL`: endereço do Log Service, por omissão
+  `http://127.0.0.1:5007`.
+- `LOG_SERVICE_SECRET`: credencial partilhada com o Log Service. O Admin regista
+  as consultas XML-RPC `get_sheet_exam` e `print_exam`. Se a recolha falhar, o
+  Admin avisa no seu log local e continua a chamada ao Printing.
 
 Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 

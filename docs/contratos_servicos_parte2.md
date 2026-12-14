@@ -14,7 +14,7 @@ O [enunciado da Parte 2](../refs/26-27-projecto-p2.pdf) exige um identificador �
 | `assignment_id`, `scan_id`, `answer_id` | O Correction gera `ProfessorAssignment.id`, `ExamCorrectionPdf.id` e `QuestionCorrection.id`, respetivamente. | São IDs locais do Correction. A referência a usar entre serviços para uma questão é `(exam_id, sheet_id, question_number)`, com números de questão de 1 a 4. |
 | Presença | O Exam Presence confirma e mantém a associação `(exam_id, student_id, sheet_id)`. | Implementado na C03. `(exam_id, student_id)` identifica uma presença. Cada `sheet_id` pode ter um único titular. |
 | Nota por questão | O Grades identifica cada nota pela referência `(exam_id, sheet_id, question_number)`. | Implementado na D10. A chave identifica a nota mesmo quando o seu valor muda. |
-| `event_id` | O Log atribui um ID a cada evento persistido. | Proposto, de acordo com F01 do Excel. O ID do evento permite reconciliar os registos. A referência ao recurso do pedido é interpretada no âmbito do serviço e do tipo de recurso. |
+| `event_id` | O Log atribui um ID a cada evento persistido. | Implementado em F01. O ID decimal permite reconciliar o evento em SQLite com a linha JSONL. A referência ao recurso do pedido é interpretada no âmbito do serviço e do tipo de recurso. |
 
 O Proxy usa o `user_id` emitido no User e o papel ativo da sessão. A opção por inteiros positivos de 64 bits mantém as chaves e os QR existentes. A representação proposta para esses IDs em JSON é texto decimal, para preservar a precisão em JavaScript. O pedido de impressão XML-RPC já transporta os IDs dessa forma. As chaves estrangeiras SQL ligam tabelas da mesma base de dados. As referências entre serviços são confirmadas no serviço responsável.
 
@@ -30,7 +30,7 @@ Por exemplo, se a conta `1` estiver inscrita no exame `42` e o vigilante lhe ent
 
 Os §§2, 2.8 e 3 do [enunciado](../refs/26-27-projecto-p2.pdf) exigem consultas Pure REST entre serviços, a mediação do Proxy para os utilizadores comuns e a exceção da encomenda de impressão por XML-RPC. A figura do §1.4 liga o User Service ao Proxy e à consola do superutilizador. Nesta arquitetura, o Proxy é o único serviço que chama a API REST do User. O superutilizador acede diretamente à consola web do User.
 
-Os caminhos `/api/` e `/internal/`, os campos JSON e os estados HTTP abaixo são propostas do Grupo 10. As páginas indicadas como existentes vêm da Parte 1. As etapas A–F do [Excel](../refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) indicam quando implementar as operações propostas.
+Os caminhos `/api/` e `/internal/`, os campos JSON e os estados HTTP abaixo são contratos do Grupo 10; as operações assinaladas como implementadas correspondem ao código disponível. As páginas indicadas como existentes vêm da Parte 1. As etapas A–F do [Excel](../refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) indicam quando implementar as operações.
 
 - Os identificadores nas rotas e no JSON são textos decimais positivos, exceto o `civil_id_number`, que segue o formato do documento e preserva zeros à esquerda. `question_number` é um inteiro entre 1 e 4. Na API REST do Admin, `exam_date` é a data e hora de início em ISO 8601 com o desvio UTC de Lisboa. Na chamada XML-RPC `print_exam`, o argumento `exam_date` segue o formato `YYYY-MM-DD`. `registered_at` é um instante UTC gerado pelo servidor.
 - O Proxy obtém o utilizador e o papel ativo da sessão. Encaminha a identidade num contexto interno autenticado, juntamente com o método, os parâmetros e o corpo do pedido. Devolve o estado HTTP e o tipo de conteúdo e encaminha ficheiros e redirecionamentos pelo endereço do portal. Cada serviço verifica o chamador e a autorização sobre o recurso pedido. A proteção do canal interno e da sessão é definida nas tarefas de integração do Proxy.
@@ -125,11 +125,11 @@ No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do al
 
 ### Log
 
-| Operação proposta | Chamador autorizado | Pedido | Resposta |
+| Operação | Chamador autorizado | Pedido | Resposta |
 | --- | --- | --- | --- |
-| `POST /internal/events` (F01–F03) | Proxy e serviços autenticados que registam um acesso | `client`, `server`, `endpoint` com método e caminho, `user_id` responsável ou `null` quando não identificado, e `resource` com tipo e ID ou `null` quando não há recurso identificado. | `201` com `event_id`. O mesmo ID permite reconciliar o evento em SQLite com a linha do ficheiro de texto. |
+| `POST /internal/events` (F01–F03) | Exam Presence e Admin; Proxy na F02 | JSON com exatamente `client`, `server`, `endpoint: {method, path}`, `user_id` (ID decimal ou `null`) e `resource: {type, id}` (ID decimal) ou `null`. Requer `Authorization: Bearer <LOG_SERVICE_SECRET>`. | `201` com `event_id` decimal em texto; o mesmo ID liga a linha SQLite à linha JSONL. `400` para payload inválido, `403` para credencial inválida e `503` sem segredo configurado ou se o ficheiro não puder ser escrito. |
 
-O §2.7 exige os cinco campos, incluindo o identificador do utilizador responsável e o do recurso. O Excel prevê SQLite e ficheiro de texto em F01 e o registo da encomenda de impressão em F03. Os produtores registam a entrada do navegador no Proxy, as saídas HTTP do Proxy e os pedidos entre serviços. Para o log, o caminho é registado sem a cadeia de consulta e com parâmetros sensíveis omitidos. O corpo dos pedidos, os números civis, as palavras-passe, os hashes, os cookies e os PDFs ficam fora dos eventos. Os pedidos de entrega de eventos ao próprio Log terminam o fluxo de registo.
+O §2.7 exige os cinco campos, incluindo o identificador do utilizador responsável e o do recurso. F01 persiste-os em SQLite e em `log_service/events.log`, uma linha JSON por evento. F03 regista as consultas do Exam Presence ao Proxy e ao Admin e as chamadas `get_sheet_exam` e `print_exam` do Admin ao Printing; F02 acrescentará as entradas e saídas próprias do Proxy. O caminho não inclui query string nem fragmento. O corpo dos pedidos, os números civis, as palavras-passe, os hashes, os cookies e os PDFs ficam fora dos eventos. Quando o chamador não fornece a identidade do ator, `user_id` é `null`. Os POSTs ao próprio Log não são instrumentados, evitando recursão. Uma falha de recolha gera um aviso local e não interrompe a chamada original.
 
 ## Operações disponibilizadas no portal
 

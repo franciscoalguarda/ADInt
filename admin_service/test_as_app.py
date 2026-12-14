@@ -22,7 +22,13 @@ from sqlalchemy.exc import IntegrityError
 
 from admin_data import Enrollment, Exam
 with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
-    from as_app import TimeoutSafeTransport, TimeoutTransport, create_app, load_student_eligibility
+    from as_app import (
+        TimeoutSafeTransport,
+        TimeoutTransport,
+        create_app,
+        load_student_eligibility,
+        record_service_event,
+    )
 
 
 TEST_COURSES = {7: "Algorithms", 8: "Matemática A", 9: "Português", 10: "Databases"}
@@ -280,7 +286,14 @@ class AdminServiceTests(unittest.TestCase):
         rpc = self.default_proxy.__enter__.return_value
         rpc.get_sheet_exam.return_value = {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"}
         route = f"/internal/exams/{exam_id}/sheets/{sheet_id}"
-        response = self.client.get(route)
+        with patch("as_app.record_service_event") as record_event:
+            response = self.client.get(route)
+        record_event.assert_called_once_with(
+            "printing",
+            "POST",
+            "/RPC2",
+            resource={"type": "sheet", "id": str(sheet_id)},
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"})
         rpc.get_sheet_exam.assert_called_once_with(str(sheet_id))
@@ -808,7 +821,10 @@ class AdminServiceTests(unittest.TestCase):
         )
         proxy = MagicMock()
         proxy.__enter__.return_value.print_exam.return_value = "Queued"
-        with patch("as_app.ServerProxy", return_value=proxy) as server_proxy:
+        with (
+            patch("as_app.ServerProxy", return_value=proxy) as server_proxy,
+            patch("as_app.record_service_event") as record_event,
+        ):
             response = self.client.post(
                 f"/exams/{exam_id}/order-printing",
                 follow_redirects=True,
@@ -826,6 +842,46 @@ class AdminServiceTests(unittest.TestCase):
         proxy.__enter__.return_value.print_exam.assert_called_once_with(
             str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20"]
         )
+        record_event.assert_called_once_with(
+            "printing",
+            "POST",
+            "/RPC2",
+            resource={"type": "exam", "id": str(exam_id)},
+        )
+
+    def test_log_event_uses_the_log_service_and_only_the_five_fields(self):
+        response = io.BytesIO(b'{"event_id":"9"}')
+        response.status = 201
+        self.app.config.update(
+            LOG_SERVICE_URL="http://log.test/",
+            LOG_SERVICE_SECRET="test-log-secret",
+        )
+
+        with (
+            self.app.app_context(),
+            patch("as_app.urlopen", return_value=response) as post,
+        ):
+            record_service_event(
+                "printing",
+                "POST",
+                "/RPC2",
+                resource={"type": "exam", "id": "42"},
+            )
+
+        sent_request = post.call_args.args[0]
+        self.assertEqual(sent_request.full_url, "http://log.test/internal/events")
+        self.assertEqual(sent_request.get_method(), "POST")
+        self.assertEqual(
+            sent_request.unredirected_hdrs.get("Authorization"),
+            "Bearer test-log-secret",
+        )
+        self.assertEqual(json.loads(sent_request.data), {
+            "client": "admin",
+            "server": "printing",
+            "endpoint": {"method": "POST", "path": "/RPC2"},
+            "user_id": None,
+            "resource": {"type": "exam", "id": "42"},
+        })
 
     '''
         Verify with the real XML-RPC encoder that large exam and student IDs

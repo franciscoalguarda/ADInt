@@ -76,6 +76,51 @@ def printing_connection(timeout):
     return ServerProxy(rpc_url, transport=transport_type(timeout))
 
 
+def printing_rpc_path():
+    return urlsplit(current_app.config["PRINTING_RPC_URL"]).path or "/RPC2"
+
+
+def record_service_event(server, method, path, *, resource=None):
+    secret = current_app.config["LOG_SERVICE_SECRET"]
+    if not secret:
+        current_app.logger.warning("F03 event was not recorded: LOG_SERVICE_SECRET is not configured.")
+        return
+
+    payload = {
+        "client": "admin",
+        "server": server,
+        "endpoint": {"method": method, "path": urlsplit(path).path},
+        "user_id": None,
+        "resource": resource,
+    }
+    log_url = f"{current_app.config['LOG_SERVICE_URL'].rstrip('/')}/internal/events"
+    log_request = Request(
+        log_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    log_request.add_unredirected_header("Authorization", f"Bearer {secret}")
+    try:
+        with urlopen(log_request, timeout=5) as response:
+            if response.status != 201:
+                current_app.logger.warning(
+                    "F03 event was not recorded (Log returned %s).", response.status
+                )
+                return
+            result = json.load(response)
+            event_id = result.get("event_id") if isinstance(result, dict) else None
+            if not isinstance(event_id, str) or not event_id.isdecimal():
+                current_app.logger.warning("F03 event was not recorded (invalid Log response).")
+    except HTTPError as error:
+        error.close()
+        current_app.logger.warning("F03 event was not recorded (Log returned %s).", error.code)
+    except (OSError, ValueError, HTTPClientError):
+        current_app.logger.warning("F03 event could not reach the Log Service.")
+
+
 def parse_wire_id(value):
     if isinstance(value, str) and IDENTIFIER_PATTERN.fullmatch(value):
         identifier = int(value)
@@ -376,6 +421,10 @@ def create_app(database_url=None, printing_rpc_url=None):
     app.config["PRINTING_LOOKUP_TIMEOUT"] = 5
     app.config["PROXY_URL"] = os.environ.get("ADMIN_PROXY_URL", "http://127.0.0.1:5000")
     app.config["ADMIN_PROXY_SECRET"] = os.environ.get("ADMIN_PROXY_SECRET")
+    app.config["LOG_SERVICE_URL"] = os.environ.get(
+        "LOG_SERVICE_URL", "http://127.0.0.1:5007"
+    )
+    app.config["LOG_SERVICE_SECRET"] = os.environ.get("LOG_SERVICE_SECRET")
 
     # Create the service's own database and expose a session factory to each request.
     engine = create_engine(
@@ -572,6 +621,12 @@ def create_app(database_url=None, printing_rpc_url=None):
 
         sheet_identifier = str(sheet_id)
         try:
+            record_service_event(
+                "printing",
+                "POST",
+                printing_rpc_path(),
+                resource={"type": "sheet", "id": sheet_identifier},
+            )
             with printing_connection(current_app.config["PRINTING_LOOKUP_TIMEOUT"]) as printing:
                 sheet = printing.get_sheet_exam(sheet_identifier)
         except Fault as error:
@@ -729,6 +784,12 @@ def create_app(database_url=None, printing_rpc_url=None):
                 if not student_ids:
                     raise ValueError("no_students")
             try:
+                record_service_event(
+                    "printing",
+                    "POST",
+                    printing_rpc_path(),
+                    resource={"type": "exam", "id": str(exam_id)},
+                )
                 with printing_connection(current_app.config["PRINTING_RPC_TIMEOUT"]) as printing:
                     # Decimal strings preserve 64-bit IDs beyond XML-RPC's int32 limit.
                     result = printing.print_exam(

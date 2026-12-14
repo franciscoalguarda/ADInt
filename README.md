@@ -17,6 +17,7 @@ python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r grades_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r proxy_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r exam_presence_service\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r log_service\requirements.txt
 ```
 
 Antes de iniciar o Proxy e o Exam Presence, gerar uma chave local **uma só vez**
@@ -48,9 +49,10 @@ Usar as duas janelas configuradas acima para o Proxy e o Exam Presence.
 .\venv\Scripts\python.exe grades_service\grades_app.py
 .\venv\Scripts\python.exe correction_service\cs_app.py
 .\venv\Scripts\python.exe exam_presence_service\ep_app.py
+.\venv\Scripts\python.exe log_service\log_app.py
 ```
 
-| Serviço | URL | Base de dados |
+| Serviço | URL | Persistência |
 | --- | --- | --- |
 | Proxy | <http://127.0.0.1:5000> | `proxy_service\proxy.sqlite` |
 | User Service | <http://127.0.0.1:5001> | `user_service\users.sqlite` |
@@ -59,6 +61,7 @@ Usar as duas janelas configuradas acima para o Proxy e o Exam Presence.
 | Correction Service | <http://127.0.0.1:5004> | `correction_service\corrections.sqlite` |
 | Exam Presence Service | <http://127.0.0.1:5005> | `exam_presence_service\exam_presence.sqlite` |
 | Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
+| Log Service (F01/F03) | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
 
 Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
 na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
@@ -194,6 +197,18 @@ a nota fica pendente e o administrador pode repetir o envio no painel do
 Correction. Consultar o [guia do Grades](grades_service/README.md) para os
 detalhes da credencial `GRADES_CORRECTION_SECRET` e dos erros da API.
 
+### Log Service
+
+Implementa F01 e os emissores de F03: recebe eventos autenticados em
+`POST /internal/events`, grava os cinco campos do §2.7 em SQLite e acrescenta
+uma linha JSONL a `log_service\events.log`. O `event_id` identifica o registo
+em ambos os destinos. F03 regista as consultas do Exam Presence ao Proxy e ao
+Admin e as chamadas XML-RPC do Admin ao Printing. F02 ainda acrescentará a
+instrumentação própria do Proxy. Define `LOG_SERVICE_URL` e o mesmo
+`LOG_SERVICE_SECRET` no Log, no Exam Presence e no Admin. Se o Log estiver
+indisponível, os emissores avisam no log local e continuam a operação.
+Detalhes em [log_service/README.md](log_service/README.md).
+
 ## Testes
 
 Os testes usam bases de dados e diretórios temporários.
@@ -208,6 +223,7 @@ sem criar ou alterar os ficheiros SQLite normais dos serviços.
 .\venv\Scripts\python.exe -m unittest discover -s grades_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s proxy_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s exam_presence_service -p "test*.py" -v
+.\venv\Scripts\python.exe -m unittest discover -s log_service -p "test*.py" -v
 ```
 
 ## Limpar bases de dados, caches e PDFs gerados
@@ -216,7 +232,7 @@ Parar os serviços que serão limpos e executar, na raiz do projeto:
 
 | Limpeza | Comando |
 | --- | --- |
-| Bases de dados, caches e PDFs gerados | `python clean.py` |
+| Bases de dados, logs, caches e PDFs gerados | `python clean.py` |
 | Apenas bases de dados dos serviços | `python clean.py --databases-only` |
 | Bases de dados, caches e output de um serviço | `python clean.py --service NOME_DO_SERVICO` |
 | Apenas a base de dados de um serviço | `python clean.py --databases-only --service NOME_DO_SERVICO` |
@@ -224,11 +240,12 @@ Parar os serviços que serão limpos e executar, na raiz do projeto:
 
 Substituir `NOME_DO_SERVICO` pelo nome do serviço a limpar. Os valores aceites
 são `user_service`, `admin_service`, `printing_service`, `correction_service`,
-`exam_presence_service`, `grades_service` e `proxy_service`.
+`exam_presence_service`, `grades_service`, `proxy_service` e `log_service`.
 A opção `--service` pode ser repetida para selecionar vários serviços.
 Acrescentar `--dry-run` a qualquer comando para simular sem apagar ficheiros.
 
 A limpeza de bases de dados apaga os dados e os ficheiros auxiliares SQLite.
+O log de eventos F01 também é removido na limpeza normal do Log Service.
 As caches são as pastas `__pycache__`; o output aplica-se apenas ao Printing
 Service. `--output-only` preserva os PDFs guardados na base de dados e não pode
 ser combinado com `--databases-only` ou com outro serviço.
@@ -239,7 +256,8 @@ Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
 
 ## Estado da Parte 2
 
-A sincronização das notas por questão está implementada até à D11. O cálculo da
-classificação por caderno (D12), a página de resultados e o PDF do aluno (D13),
-o dashboard e o serviço de registos de acessos continuam previstos no
+A sincronização das notas por questão está implementada até à D11. Continuam por
+implementar o cálculo da classificação por caderno (D12), a página de resultados
+e o PDF do aluno (D13), o dashboard (E01/E02) e a instrumentação de entradas e
+saídas do Proxy (F02), conforme o
 [plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx).

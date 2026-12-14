@@ -6,6 +6,7 @@ from http.client import HTTPException
 from pathlib import Path
 from secrets import compare_digest
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, jsonify, render_template, request
@@ -33,6 +34,8 @@ app.config.from_mapping(
     DATABASE_URL=os.environ.get("EXAM_PRESENCE_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
     PROXY_URL=os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000"),
     ADMIN_URL=os.environ.get("EXAM_PRESENCE_ADMIN_URL", "http://127.0.0.1:5002"),
+    LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
+    LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
 )
 
@@ -90,6 +93,34 @@ def request_json(url, accepted_statuses, *, headers=None, data=None):
     return 503, None
 
 
+def record_service_event(server, method, path, *, resource=None):
+    secret = app.config["LOG_SERVICE_SECRET"]
+    if not secret:
+        app.logger.warning("F03 event was not recorded: LOG_SERVICE_SECRET is not configured.")
+        return
+
+    payload = {
+        "client": "exam_presence",
+        "server": server,
+        "endpoint": {"method": method, "path": urlsplit(path).path},
+        "user_id": None,
+        "resource": resource,
+    }
+    log_url = f"{app.config['LOG_SERVICE_URL'].rstrip('/')}/internal/events"
+    status, response = request_json(
+        log_url,
+        {201, 400, 403, 503},
+        headers={
+            "Authorization": f"Bearer {secret}",
+            "Content-Type": "application/json",
+        },
+        data=json.dumps(payload).encode("utf-8"),
+    )
+    event_id = response.get("event_id") if isinstance(response, dict) else None
+    if status != 201 or not isinstance(event_id, str) or not event_id.isdecimal():
+        app.logger.warning("F03 event was not recorded (Log returned %s).", status)
+
+
 def resolve_student_id(civil_id_number):
     """Return the lookup HTTP status and the internal student ID on success."""
     secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
@@ -97,6 +128,7 @@ def resolve_student_id(civil_id_number):
         return 503, None
 
     proxy_url = app.config["PROXY_URL"].rstrip("/")
+    record_service_event("proxy", "POST", "/internal/user/students/resolve")
     status, identity = request_json(
         f"{proxy_url}/internal/user/students/resolve",
         {200, 400, 404},
@@ -116,8 +148,9 @@ def resolve_student_id(civil_id_number):
     return 200, student_id
 
 
-def read_admin_data(path, expected_errors):
+def read_admin_data(path, expected_errors, *, resource=None):
     admin_url = app.config["ADMIN_URL"].rstrip("/")
+    record_service_event("admin", "GET", path, resource=resource)
     status, payload = request_json(f"{admin_url}{path}", {200, *expected_errors.values()})
     if isinstance(payload, dict):
         if status == 200:
@@ -146,7 +179,11 @@ def validate_delivery(exam_id, civil_id_number, qr):
         raise DeliveryValidationError("student_lookup_unavailable", 503)
 
     exam_path = f"/internal/exams/{selected_exam_id}"
-    enrollment = read_admin_data(f"{exam_path}/enrollments/{student_id}", {"exam_not_found": 404})
+    enrollment = read_admin_data(
+        f"{exam_path}/enrollments/{student_id}",
+        {"exam_not_found": 404},
+        resource={"type": "exam", "id": str(selected_exam_id)},
+    )
     enrolled = enrollment.get("enrolled")
     if not isinstance(enrolled, bool):
         raise DeliveryValidationError("admin_unavailable", 503)
@@ -159,7 +196,7 @@ def validate_delivery(exam_id, civil_id_number, qr):
         "sheet_exam_mismatch": 422,
         "sheet_course_mismatch": 422,
         "printing_unavailable": 503,
-    })
+    }, resource={"type": "sheet", "id": str(sheet_id)})
     course_id = parse_wire_id(sheet.get("course_id"))
     if sheet.get("exam_id") != exam_id or sheet.get("sheet_id") != str(sheet_id) or course_id is None:
         raise DeliveryValidationError("admin_unavailable", 503)
@@ -202,6 +239,7 @@ def proxy_access_error():
 
 def load_exam_options():
     admin_url = app.config["ADMIN_URL"].rstrip("/")
+    record_service_event("admin", "GET", "/internal/exams")
     status, rows = request_json(f"{admin_url}/internal/exams", {200})
     if status != 200 or not isinstance(rows, list):
         raise ValueError("exam_list_unavailable")

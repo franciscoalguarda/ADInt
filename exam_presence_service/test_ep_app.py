@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError, URLError
 
 from sqlalchemy import create_engine, inspect, select
@@ -48,9 +48,13 @@ class PresencePageTests(unittest.TestCase):
         headers = {
             **self.headers, "X-Forwarded-Prefix": "/portal/exam-presence", "X-Portal-Can-Switch-Role": "1",
         }
-        with patch.object(ep_app, "request_json", return_value=(200, exams)) as load:
+        with (
+            patch.object(ep_app, "request_json", return_value=(200, exams)) as load,
+            patch.object(ep_app, "record_service_event") as record_event,
+        ):
             response = self.client.get("/", headers=headers)
         load.assert_called_once_with("http://admin.test/internal/exams", {200})
+        record_event.assert_called_once_with("admin", "GET", "/internal/exams")
         self.assertEqual(response.status_code, 200)
         morning = '<option value="4" data-course-id="7">Matemática A · 15/07/2030 às 09:00</option>'
         afternoon = '<option value="3" data-course-id="7">Matemática A · 15/07/2030 às 15:00</option>'
@@ -103,22 +107,84 @@ class DeliveryValidationTests(unittest.TestCase):
             self.reply({"enrolled": True}),
             self.reply({"exam_id": "42", "sheet_id": "702", "course_id": "7"}),
         ]
-        with patch.object(ep_app.service_http, "open", side_effect=replies) as send:
+        with (
+            patch.object(ep_app.service_http, "open", side_effect=replies) as send,
+            patch.object(ep_app, "record_service_event") as record_event,
+        ):
             attendance = ep_app.validate_delivery("42", "01234567", "702:7")
 
-        calls = [call.args[0] for call in send.call_args_list]
-        self.assertEqual([(call.get_method(), call.full_url) for call in calls], [
+        record_event.assert_has_calls([
+            call("proxy", "POST", "/internal/user/students/resolve"),
+            call(
+                "admin",
+                "GET",
+                "/internal/exams/42/enrollments/17",
+                resource={"type": "exam", "id": "42"},
+            ),
+            call(
+                "admin",
+                "GET",
+                "/internal/exams/42/sheets/702",
+                resource={"type": "sheet", "id": "702"},
+            ),
+        ])
+        requests_sent = [request_call.args[0] for request_call in send.call_args_list]
+        self.assertEqual([(request.get_method(), request.full_url) for request in requests_sent], [
             ("POST", "http://proxy.test/internal/user/students/resolve"),
             ("GET", "http://admin.test/internal/exams/42/enrollments/17"),
             ("GET", "http://admin.test/internal/exams/42/sheets/702"),
         ])
-        self.assertEqual(json.loads(calls[0].data), {"civil_id_number": "01234567"})
-        self.assertTrue(all(call.data is None for call in calls[1:]))
+        self.assertEqual(json.loads(requests_sent[0].data), {"civil_id_number": "01234567"})
+        self.assertTrue(all(request.data is None for request in requests_sent[1:]))
         self.assertEqual((attendance.exam_id, attendance.student_id, attendance.sheet_id), (42, 17, 702))
         self.assertEqual(attendance.civil_id_number, "01234567")
         self.assertTrue(inspect(attendance).transient)
         with ep_app.Session() as session:
             self.assertIsNone(session.scalar(select(ep_app.StudentExamAttendance)))
+
+    def test_log_event_uses_the_log_api_without_logging_request_data(self):
+        with (
+            patch.dict(ep_app.app.config, {
+                "LOG_SERVICE_URL": "http://log.test/",
+                "LOG_SERVICE_SECRET": "test-log-secret",
+            }),
+            patch.object(
+                ep_app, "request_json", return_value=(201, {"event_id": "71"})
+            ) as send,
+        ):
+            ep_app.record_service_event(
+                "admin",
+                "GET",
+                "/internal/exams/42/sheets/702?unused=sensitive",
+                resource={"type": "sheet", "id": "702"},
+            )
+
+        args, kwargs = send.call_args
+        self.assertEqual(args, ("http://log.test/internal/events", {201, 400, 403, 503}))
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-log-secret")
+        payload = json.loads(kwargs["data"])
+        self.assertEqual(payload, {
+            "client": "exam_presence",
+            "server": "admin",
+            "endpoint": {"method": "GET", "path": "/internal/exams/42/sheets/702"},
+            "user_id": None,
+            "resource": {"type": "sheet", "id": "702"},
+        })
+
+    def test_log_unavailability_does_not_raise_or_block_the_caller(self):
+        with (
+            patch.dict(ep_app.app.config, {
+                "LOG_SERVICE_URL": "http://log.test",
+                "LOG_SERVICE_SECRET": "test-log-secret",
+            }),
+            patch.object(ep_app, "request_json", return_value=(503, None)),
+            patch.object(ep_app.app.logger, "warning") as warning,
+        ):
+            self.assertIsNone(
+                ep_app.record_service_event("proxy", "POST", "/internal/resolve")
+            )
+
+        warning.assert_called_once()
 
     def test_invalid_inputs_are_rejected_before_consulting_other_services(self):
         for exam, civil_id, qr, code in (

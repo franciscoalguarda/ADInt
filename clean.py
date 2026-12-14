@@ -1,4 +1,4 @@
-"""Remove service databases, Python caches and generated printing output.
+"""Remove service databases, event logs, Python caches and generated output.
 
 Stop the services before running.
 """
@@ -17,6 +17,7 @@ SERVICES = (
     "exam_presence_service",
     "grades_service",
     "proxy_service",
+    "log_service",
 )
 DATABASE_SUFFIXES = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")
 
@@ -73,9 +74,14 @@ def clean(project_root, dry_run=False, *, databases_only=False, output_only=Fals
             list(get_cleanup_targets(printing_output))
             service_targets = [printing_output]
         else:
-            service_targets = get_cleanup_targets(
+            service_targets = list(get_cleanup_targets(
                 service_root, printing_output, databases_only=databases_only
-            )
+            ))
+            if service == "log_service" and not databases_only:
+                event_log = service_root / "events.log"
+                if event_log.exists():
+                    reject_link(event_log)
+                    service_targets.append(event_log)
         for target in service_targets:
             target = target.resolve(strict=True)
             target.relative_to(service_root)

@@ -1,2 +1,8 @@
 # Ficheiros temporários do Excel
 ~$*.xlsx
+
+/log_service/log.sqlite
+/log_service/log.sqlite-journal
+/log_service/log.sqlite-shm
+/log_service/log.sqlite-wal
+/log_service/events.log
