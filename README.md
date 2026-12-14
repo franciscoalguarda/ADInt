@@ -1,6 +1,6 @@
-# ADInt — Projeto Parte 1
+# ADInt — Projeto Parte 2 · Grupo 10
 
-Implementação da primeira parte do projeto de gestão de exames nacionais.
+Sistema distribuído de gestão e correção de exames nacionais.
 Cada serviço é uma aplicação Python independente, usa a sua própria base de
 dados SQLite e pode ser iniciado separadamente.
 
@@ -15,37 +15,74 @@ python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r printing_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r correction_service\requirements.txt
 .\venv\Scripts\python.exe -m pip install -r grades_service\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r proxy_service\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r exam_presence_service\requirements.txt
 ```
 
-Iniciar cada aplicação numa janela PowerShell diferente, sempre a partir da
-raiz:
+Antes de iniciar o Proxy e o Exam Presence, gerar uma chave local **uma só vez**
+e copiar o valor apresentado para as duas janelas de PowerShell.
 
 ```powershell
+.\venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Em cada uma dessas duas janelas, substituir o texto entre aspas pelo mesmo valor.
+Esta variável é válida apenas para a sessão atual.
+
+```powershell
+$env:EXAM_PRESENCE_PROXY_SECRET = "colar aqui a chave gerada"
+```
+
+Na mesma cópia local do projeto, o Proxy cria as credenciais de ligação ao
+User, ao Admin e ao Correction. O Grades cria a que partilha com o Correction.
+Para outras instalações, consultar os [contratos entre serviços](docs/contratos_servicos_parte2.md).
+
+Executar cada comando numa janela diferente a partir da raiz do projeto.
+Usar as duas janelas configuradas acima para o Proxy e o Exam Presence.
+
+```powershell
+.\venv\Scripts\python.exe proxy_service\proxy_app.py
 .\venv\Scripts\python.exe user_service\us_app.py
 .\venv\Scripts\python.exe admin_service\as_app.py
 .\venv\Scripts\python.exe printing_service\ps_app.py
-.\venv\Scripts\python.exe correction_service\cs_app.py
 .\venv\Scripts\python.exe grades_service\grades_app.py
+.\venv\Scripts\python.exe correction_service\cs_app.py
+.\venv\Scripts\python.exe exam_presence_service\ep_app.py
 ```
 
 | Serviço | URL | Base de dados |
 | --- | --- | --- |
+| Proxy | <http://127.0.0.1:5000> | `proxy_service\proxy.sqlite` |
 | User Service | <http://127.0.0.1:5001> | `user_service\users.sqlite` |
 | Admin Service | <http://127.0.0.1:5002> | `admin_service\admin.sqlite` |
 | Printing Service | <http://127.0.0.1:5003> | `printing_service\printing.sqlite` |
 | Correction Service | <http://127.0.0.1:5004> | `correction_service\corrections.sqlite` |
+| Exam Presence Service | <http://127.0.0.1:5005> | `exam_presence_service\exam_presence.sqlite` |
 | Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
 
-As aplicações correm em modo de desenvolvimento. Na Parte 1 não há
-autenticação. Cada serviço persiste apenas os dados da sua responsabilidade.
+Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
+na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
+Administradores, professores, vigilantes e alunos entram pelo **[portal do Proxy](http://127.0.0.1:5000)**.
 
 ## Funcionalidades, páginas e endpoints
+
+### Proxy e Exam Presence
+
+O Proxy autentica o utilizador em `/login` através do User, guarda a sessão e
+verifica a função ativa em cada pedido. As tabelas seguintes usam os caminhos
+internos dos serviços. No portal, as páginas de gestão usam os prefixos
+`/admin`, `/printing` e `/correction`. O aluno consulta as suas inscrições em
+`/my-exams`.
+
+O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
+aluno e lê o QR da capa. O pedido `POST /exam-presence/api/presences` valida a
+inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
 ### User Service
 
 Implementa SU_1–SU_3: listar utilizadores, adicionar um utilizador e importar
 vários utilizadores de um CSV UTF-8. Os papéis permitidos são Administrator,
-Professor, Exam invigilator e Student; as passwords são guardadas como hashes.
+Professor, Exam invigilator e Student. As palavras-passe são guardadas como hashes.
 
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
@@ -61,11 +98,10 @@ mais do que um papel por utilizador.
 
 ### Admin Service
 
-Implementa AD_1–AD_3 e ST_1: agendar e listar exames, inscrever alunos por CSV,
+Permite agendar e listar exames, inscrever alunos por CSV ou por disciplina,
 listar inscrições e pedir a impressão das folhas. A lista CSV de inscrições
 deve conter a coluna `student_id` (ou `student_identifier`). O pedido de
-impressão chama o Printing Service por XML-RPC; não há acesso cruzado às bases
-de dados dos serviços.
+impressão chama o Printing Service por XML-RPC.
 
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
@@ -73,15 +109,18 @@ de dados dos serviços.
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição/impressão. |
 | `/exams/success` | GET | Confirmar o agendamento de um exame. |
-| `/exams/<exam_id>/enroll` | GET, POST | AD_2: inscrever alunos por CSV. |
-| `/enrollments` | GET | ST_1: listar inscrições e respetivos exames. |
+| `/exams/<exam_id>/enroll` | GET, POST | AD_2: inscrever alunos por CSV ou todos os alunos da disciplina. |
+| `/enrollments` | GET | Listar inscrições para a administração. |
+| `/internal/student-exams` | GET | ST_1: mostrar ao aluno as suas provas através do Proxy. |
 | `/enrollments/success` | GET | Confirmar a inscrição de alunos. |
 | `/exams/<exam_id>/order-printing` | POST | AD_3: enviar pedido XML-RPC. |
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão. |
 
 Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
-`Exam` guarda `id`, `date`, `course_id`, `course` e `enrollment_deadline`. O campo `date`
-contém a data e a hora de início.
+`Exam` guarda `id`, `date`, `course_id`, `course`, `enrollment_deadline` e as
+[cotações das quatro perguntas](admin_service/README.md#cotações-por-exame).
+O campo `date` contém a data e a hora de início. A propriedade `max_grade`
+calcula a classificação máxima pela soma das cotações.
 `Enrollment` guarda `exam_id` e `student_id`.
 Inscrever alunos apenas guarda as inscrições. A ação **Pedir impressão** gera
 ou atualiza o PDF com todos os alunos inscritos nesse momento, através de
@@ -121,38 +160,39 @@ Flask-XML-RPC referida nas aulas. Modelos em
 
 ### Correction Service
 
-Implementa AD_4–AD_5 e PR_1–PR_3, bem como a vista parcial ST_3. Recebe uma
-digitalização PDF, valida o número de páginas, separa as respostas por questão
-e oculta os QR codes nas imagens disponibilizadas para correção. A Parte 1 não
-associa a identidade do aluno à folha nem filtra listas por utilizador.
+O Correction valida as digitalizações por caderno, separa as respostas por
+questão e oculta os QR nas imagens de correção. Cada professor só pode
+consultar e corrigir as respostas que lhe foram atribuídas.
 
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Resumo de digitalizações, respostas pendentes, progresso e atalhos de correção. |
-| `/assignments` | GET, POST | AD_4: atribuir professor a questão de exame. |
+| `/assignments` | GET, POST | AD_4: atribuir manualmente uma questão ou distribuir respostas pelos professores. |
+| `/grades/retry` | POST | Reenviar as notas pendentes ao Grades. |
 | `/assignments/success` | GET | Confirmar a atribuição de professor. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar uma digitalização. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
 | `/answers/<id>/correct` | GET, POST | PR_2: consultar e guardar uma correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
-| `/answers/corrected/success` | GET | Confirmar a gravação de uma correção. |
-| `/scans` | GET | ST_3 parcial: listar PDFs e respostas. |
+| `/answers/<id>/correct/success` | GET | Confirmar a gravação de uma correção. |
+| `/scans` | GET | Consultar digitalizações, validações e respostas como administrador. |
 | `/scans/success` | GET | Confirmar o upload e apresentar as digitalizações. |
 | `/answers/<id>/page.pdf` | GET | Consultar a página processada em PDF. |
 | `/answers/<id>/page.png` | GET | Consultar a imagem processada. |
 | `/scans/<id>/original.pdf` | GET | Descarregar o PDF original. |
+| `/scans/<id>/validation.csv` | GET | Descarregar o relatório completo da validação. |
 
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
-`ProfessorAssignment`, `ExamCorrectionPdf` e `QuestionCorrection`.
+`ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet` e `QuestionCorrection`.
 
 ### Grades Service
 
-Implementa o armazenamento de notas da D10, identificado por exame, caderno
-e questão. A operação `PUT /internal/exams/<exam_id>/sheets/<sheet_id>/questions/<question_number>/grade`
-é interna e exige a credencial partilhada configurada em
-`GRADES_CORRECTION_SECRET`. O Correction ainda não sincroniza as notas nesta
-tarefa; essa integração pertence à D11. Detalhes de execução, payload e erros
-estão em [grades_service/README.md](grades_service/README.md).
+Depois de guardar a correção localmente, o Correction envia a nota e a revisão
+ao Grades por `PUT /internal/exams/<exam_id>/sheets/<sheet_id>/questions/<question_number>/grade`.
+O Grades mantém a revisão mais recente de cada questão. Se o envio falhar,
+a nota fica pendente e o administrador pode repetir o envio no painel do
+Correction. Consultar o [guia do Grades](grades_service/README.md) para os
+detalhes da credencial `GRADES_CORRECTION_SECRET` e dos erros da API.
 
 ## Testes
 
@@ -165,6 +205,9 @@ sem criar ou alterar os ficheiros SQLite normais dos serviços.
 .\venv\Scripts\python.exe -m unittest discover -s admin_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s printing_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s correction_service -p "test*.py" -v
+.\venv\Scripts\python.exe -m unittest discover -s grades_service -p "test*.py" -v
+.\venv\Scripts\python.exe -m unittest discover -s proxy_service -p "test*.py" -v
+.\venv\Scripts\python.exe -m unittest discover -s exam_presence_service -p "test*.py" -v
 ```
 
 ## Limpar bases de dados, caches e PDFs gerados
@@ -194,8 +237,9 @@ O código, o ambiente virtual e o `Exam-template.pdf` são preservados.
 As bases de dados, caches e output são recriados quando necessários.
 Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
 
-## Âmbito da Parte 1
+## Estado da Parte 2
 
-A Parte 1 não inclui autenticação, associação do aluno à folha pelo invigilador,
-notas finais agregadas nem o portal unificado. Estas funcionalidades pertencem
-às partes seguintes da arquitetura descrita no enunciado.
+A sincronização das notas por questão está implementada até à D11. O cálculo da
+classificação por caderno (D12), a página de resultados e o PDF do aluno (D13),
+o dashboard e o serviço de registos de acessos continuam previstos no
+[plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx).

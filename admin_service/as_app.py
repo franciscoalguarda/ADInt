@@ -5,6 +5,7 @@ import os
 import re
 from base64 import b64encode
 from datetime import datetime
+from decimal import Decimal, Inexact, localcontext
 from hashlib import sha256
 from http.client import HTTPException as HTTPClientError
 from pathlib import Path
@@ -25,12 +26,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 if __package__:
-    from .admin_data import Base, Enrollment, Exam
+    from .admin_data import QUESTION_GRADE_FIELDS, Base, Enrollment, Exam
 else:
-    from admin_data import Base, Enrollment, Exam
+    from admin_data import QUESTION_GRADE_FIELDS, Base, Enrollment, Exam
 
 
 MAX_IDENTIFIER = 2**63 - 1
+DEFAULT_MAX_GRADE = Decimal("20")
 EXAM_TIME_ZONE = ZoneInfo("Europe/Lisbon")
 STUDENT_EXAMS_TOKEN_SALT = "admin.student-exams"
 STUDENT_EXAMS_TOKEN_MAX_AGE = 60
@@ -189,6 +191,10 @@ def get_error_message(reason, **details):
         "invalid_enrollment_deadline": "Indica uma data e hora válidas para o fecho das inscrições.",
         "enrollment_deadline_not_before_exam": "O prazo de inscrição tem de ser anterior ao início do exame.",
         "ambiguous_exam_time": "Escolhe uma hora válida e inequívoca na hora de Portugal continental.",
+        "invalid_max_grade": "Indica uma classificação máxima válida e superior a zero.",
+        "invalid_question_grade": "Indica uma cotação válida e superior a zero para cada uma das quatro perguntas.",
+        "grade_total_mismatch": "A soma das quatro cotações tem de ser igual à classificação máxima do exame.",
+        "grade_precision": "Reduz o número de algarismos das cotações para as guardar sem arredondamento.",
         "missing_file": "Seleciona um ficheiro CSV.",
         "invalid_csv_extension": "Só são aceites ficheiros CSV.",
         "invalid_csv_encoding": "O ficheiro CSV deve estar codificado em UTF-8.",
@@ -312,6 +318,47 @@ def parse_exam_datetime(value, reason):
     return local_time
 
 
+def parse_positive_grade(form, field, error):
+    values = form.getlist(field)
+    if len(values) != 1:
+        raise ValueError(error)
+    value = values[0].strip().replace(",", ".")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError(error)
+    grade = Decimal(value)
+    if grade <= 0:
+        raise ValueError(error)
+    return grade
+
+
+def parse_exam_grades(form):
+    """A maximum alone requests equal shares. Custom shares must cover Q1–Q4."""
+    fields = {key for key in form if key.startswith("question_") and key.endswith("_max_grade")}
+    if fields and fields != set(QUESTION_GRADE_FIELDS):
+        raise ValueError("invalid_question_grade")
+    if not fields and "max_grade" not in form:
+        maximum = DEFAULT_MAX_GRADE
+    else:
+        maximum = parse_positive_grade(form, "max_grade", "invalid_max_grade")
+
+    # Compare decimal values before converting to the Float format used for grades.
+    with localcontext() as context:
+        context.clear_flags()
+        if fields:
+            grades = [parse_positive_grade(form, field, "invalid_question_grade") for field in QUESTION_GRADE_FIELDS]
+        else:
+            grades = [maximum / len(QUESTION_GRADE_FIELDS)] * len(QUESTION_GRADE_FIELDS)
+        total = sum(grades)
+        if context.flags[Inexact]:
+            raise ValueError("grade_precision")
+        if total != maximum:
+            raise ValueError("grade_total_mismatch")
+    # Reject a value if reading back the stored number would change the agreed scale.
+    if any(Decimal(str(float(value))) != value for value in (maximum, *grades)):
+        raise ValueError("grade_precision")
+    return {field: float(grade) for field, grade in zip(QUESTION_GRADE_FIELDS, grades)}
+
+
 def create_app(database_url=None, printing_rpc_url=None):
     """Configure the Flask app, its database, and the Admin Service routes."""
     app = Flask(__name__)
@@ -371,10 +418,15 @@ def create_app(database_url=None, printing_rpc_url=None):
     # Display the scheduling form and validate and save submitted exams.
     @app.route("/exams/schedule", methods=["GET", "POST"])
     def schedule_exam():
+        grade_context = {
+            "default_max_grade": DEFAULT_MAX_GRADE,
+            "question_fields": QUESTION_GRADE_FIELDS,
+            "equal_grades": not any(field in request.form for field in QUESTION_GRADE_FIELDS),
+        }
         try:
             courses = load_course_catalog()
         except ValueError as error:
-            return render_template("scheduleExam.html", courses={}, error=get_error_message(str(error))), 503
+            return render_template("scheduleExam.html", courses={}, error=get_error_message(str(error)), **grade_context), 503
         error_message = None
         if request.method == "POST":
             course_id = parse_wire_id(request.form.get("course_id"))
@@ -392,17 +444,18 @@ def create_app(database_url=None, printing_rpc_url=None):
                 deadline = parse_exam_datetime(deadline_value, "invalid_enrollment_deadline")
                 if deadline >= starts_at:
                     raise ValueError("enrollment_deadline_not_before_exam")
+                grades = parse_exam_grades(request.form)
 
                 session_factory = current_app.extensions["admin_session_factory"]
                 with session_factory.begin() as session:
                     session.add(Exam(date=starts_at, course_id=course_id, course=courses[course_id],
-                                     enrollment_deadline=deadline))
+                                     enrollment_deadline=deadline, **grades))
             except ValueError as error:
                 error_message = get_error_message(str(error))
             else:
                 return redirect(url_for("exams_success"))
 
-        return render_template("scheduleExam.html", courses=courses, error=error_message)
+        return render_template("scheduleExam.html", courses=courses, error=error_message, **grade_context)
 
     # Display the list of exams in chronological order.
     @app.route("/exams")
@@ -419,6 +472,26 @@ def create_app(database_url=None, printing_rpc_url=None):
     @app.get("/internal/exams")
     def list_internal_exams():
         return jsonify([serialize_exam(exam) for exam in load_exams()])
+
+    @app.get("/internal/exams/<exam_id>")
+    def get_internal_exam(exam_id):
+        identifier = parse_wire_id(exam_id)
+        if identifier is None:
+            return jsonify(error="exam_not_found"), 404
+
+        session_factory = current_app.extensions["admin_session_factory"]
+        with session_factory() as session:
+            exam = session.get(Exam, identifier)
+            if exam is None:
+                return jsonify(error="exam_not_found"), 404
+            return jsonify(
+                **serialize_exam(exam),
+                max_grade=float(exam.max_grade),
+                question_max_grades={
+                    str(number): getattr(exam, field)
+                    for number, field in enumerate(QUESTION_GRADE_FIELDS, start=1)
+                },
+            )
 
     def authenticated_student_id():
         secret = get_admin_proxy_secret()

@@ -1,6 +1,21 @@
 {# Form for creating an exam; invalid submissions keep the entered values visible. #}
 {% extends "layout.html" %}
 {% block title %}Agendar exame — Serviço de administração{% endblock %}
+{% block page_styles %}
+  <style>
+    form, form > *, input, select { min-width: 0; }
+    #schedule-time-help { margin: 0; }
+    .grades { margin: .25rem 0; padding: 1rem; border: 1px solid #ccd2da; border-radius: .25rem; }
+    .grades legend { padding: 0 .35rem; font-weight: 600; }
+    .grade-toggle { display: flex; align-items: center; gap: .5rem; margin: .8rem 0; cursor: pointer; }
+    .grade-toggle input { margin: 0; width: 1rem; height: 1rem; cursor: pointer; }
+    .questions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; }
+    .questions input:disabled { background: #f3f5f7; color: #485460; opacity: 1; }
+    #grade-total { display: block; margin-top: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+    #grade-total.invalid { color: #a42b24; }
+    @media (max-width: 35rem) { .questions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  </style>
+{% endblock %}
 {% block content %}
   <h2>Agendar exame</h2>
   <form method="post">
@@ -21,6 +36,103 @@
              aria-describedby="schedule-time-help" value="{{ request.form.get('enrollment_deadline', '') }}">
     </label>
     <p id="schedule-time-help">Os horários usam a hora de Portugal continental. O fecho tem de ser anterior ao início do exame.</p>
+    <fieldset class="grades">
+      <legend>Cotação do exame</legend>
+      <label for="max_grade">Classificação máxima
+        <input id="max_grade" name="max_grade" inputmode="decimal" required
+               value="{{ request.form.get('max_grade', default_max_grade if equal_grades else '') }}">
+      </label>
+      <label class="grade-toggle">
+        <input id="equal-grades" type="checkbox"{% if equal_grades %} checked{% endif %} disabled>
+        Distribuir igualmente pelas perguntas
+      </label>
+      <div class="questions">
+        {% for field in question_fields %}
+          <label for="{{ field }}">Pergunta {{ loop.index }}
+            <input id="{{ field }}" name="{{ field }}" inputmode="decimal" required
+                   value="{{ request.form.get(field, '') }}"{% if equal_grades %} disabled{% endif %}>
+          </label>
+        {% endfor %}
+      </div>
+      <output id="grade-total" aria-live="polite"></output>
+      <noscript>Ativa o JavaScript para mudar a distribuição e ver a soma das cotações.</noscript>
+    </fieldset>
     <button type="submit">Agendar exame</button>
   </form>
+  <script>
+    const maximum = document.getElementById("max_grade");
+    const equal = document.getElementById("equal-grades");
+    const questions = Array.from(document.querySelectorAll(".questions input"));
+    const total = document.getElementById("grade-total");
+    let manualValues = null;
+
+    function readGrade(input) {
+      const text = input.value.trim().replace(",", ".");
+      const valid = /^[0-9]+(\.[0-9]+)?$/.test(text) && Number.isFinite(Number(text)) && Number(text) > 0;
+      input.setCustomValidity(valid ? "" : "Indica um número superior a zero.");
+      return valid ? text : null;
+    }
+
+    function updateGrades() {
+      for (const question of questions) {
+        question.disabled = equal.checked;
+        question.setCustomValidity("");
+      }
+      const limit = readGrade(maximum);
+      const values = equal.checked ? [] : questions.map(readGrade);
+      total.classList.add("invalid");
+      if (!limit || values.includes(null)) {
+        if (equal.checked) questions.forEach(input => input.value = "");
+        total.value = !limit ? "Indica uma classificação máxima superior a zero."
+                             : "Preenche as quatro cotações com valores superiores a zero.";
+        return;
+      }
+
+      // Use a common decimal scale so 0,1 + 0,2 is exactly 0,3. Division by four
+      // can require two more decimal places, e.g. 19,5 / 4 = 4,875.
+      const places = Math.max(...[limit, ...values].map(value => (value.split(".")[1] || "").length))
+                     + (equal.checked ? 2 : 0);
+      function units(value) {
+        const [whole, fraction = ""] = value.split(".");
+        return BigInt(whole + fraction.padEnd(places, "0"));
+      }
+      function display(value) {
+        const digits = value.toString().padStart(places + 1, "0");
+        if (!places) return digits;
+        const fraction = digits.slice(-places).replace(/0+$/, "");
+        return digits.slice(0, -places) + (fraction ? "," + fraction : "");
+      }
+
+      const target = units(limit);
+      let sum = target;
+      if (equal.checked) {
+        const share = display(target / BigInt(questions.length));
+        questions.forEach(input => input.value = share);
+      } else {
+        sum = values.reduce((result, value) => result + units(value), 0n);
+      }
+      let message = "Total atribuído " + display(sum) + " / " + display(target);
+      if (sum !== target) {
+        const difference = sum < target ? "Falta atribuir " + display(target - sum) + "."
+                                        : "O total excede o máximo em " + display(sum - target) + ".";
+        message += " · " + difference;
+        questions[questions.length - 1].setCustomValidity(difference);
+      }
+      total.classList.toggle("invalid", sum !== target);
+      total.value = message;
+    }
+
+    equal.disabled = false;
+    equal.addEventListener("change", () => {
+      if (equal.checked) {
+        manualValues = questions.map(input => input.value);
+      } else if (manualValues) {
+        questions.forEach((input, index) => input.value = manualValues[index]);
+      }
+      updateGrades();
+    });
+    maximum.addEventListener("input", updateGrades);
+    questions.forEach(input => input.addEventListener("input", updateGrades));
+    updateGrades();
+  </script>
 {% endblock %}

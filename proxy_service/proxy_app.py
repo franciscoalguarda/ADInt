@@ -178,6 +178,7 @@ PORTAL_OPERATIONS = {
     "list_scans": ("/correction/scans", ("GET",), ("Administrator",)),
     "scans_success": ("/correction/scans/success", ("GET",), ("Administrator",)),
     "view_original_scan": ("/correction/scans/<int:scan_id>/original.pdf", ("GET",), ("Administrator",)),
+    "scan_validation_csv": ("/correction/scans/<int:scan_id>/validation.csv", ("GET",), ("Administrator",)),
     "list_pending_answers": ("/correction/answers", ("GET",), ("Professor",)),
     "list_corrected_answers": ("/correction/answers/corrected", ("GET",), ("Professor",)),
     "correct_answer": ("/correction/answers/<int:answer_id>/correct", ("GET", "POST"), ("Professor",)),
@@ -213,6 +214,7 @@ FORWARDED_ROUTES = {
     "list_scans": ("correction", "/scans"),
     "scans_success": ("correction", "/scans/success"),
     "view_original_scan": ("correction", "/scans/{scan_id}/original.pdf"),
+    "scan_validation_csv": ("correction", "/scans/{scan_id}/validation.csv"),
     "list_pending_answers": ("correction", "/answers"),
     "list_corrected_answers": ("correction", "/answers/corrected"),
     "view_answer_page": ("correction", "/answers/{answer_id}/page.{extension}"),
@@ -231,7 +233,7 @@ SERVICE_CONFIRMATIONS = {
     "retry_grades": "correction_home",
 }
 
-FILE_ENDPOINTS = {"view_printed_exam", "view_original_scan", "view_answer_page"}
+FILE_ENDPOINTS = {"view_printed_exam", "view_original_scan", "view_answer_page", "scan_validation_csv"}
 
 
 def authenticate(user_service_url, user_id, password):
@@ -751,7 +753,10 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         signer = URLSafeTimedSerializer(secret, salt=salt)
         headers["Authorization"] = f"Bearer {signer.dumps(str(signed_user_id))}"
     if request.endpoint in FILE_ENDPOINTS:
-        headers["Accept"] = "image/png" if request.view_args.get("extension") == "png" else "application/pdf"
+        if request.endpoint == "scan_validation_csv":
+            headers["Accept"] = "text/csv"
+        else:
+            headers["Accept"] = "image/png" if request.view_args.get("extension") == "png" else "application/pdf"
         for header in ("Range", "If-Range"):
             if header in request.headers:
                 headers[header] = request.headers[header]
@@ -772,6 +777,9 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         elif request.endpoint == "enroll_students":
             # Let the Admin complete its eligibility lookup and return the form on failure.
             timeout = 15
+        elif request.endpoint == "correct_answer":
+            # Correction checks the limit with Admin before sending the grade to Grades.
+            timeout = 12
         elif request.endpoint == "retry_grades":
             # Allow the batch and the last grade delivery to finish.
             timeout = 25

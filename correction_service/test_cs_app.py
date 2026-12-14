@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -9,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from threading import Barrier, Event, current_thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import cv2
@@ -54,6 +55,11 @@ class CorrectionServiceTests(unittest.TestCase):
             }
             for exam_id, day in ((81001, 16), (81002, 17))
         ]
+        self.grade_limits = {
+            "81001": {"1": 40, "2": 60, "3": 30, "4": 70},
+            "81002": {"1": 2.5, "2": 4.5, "3": 6, "4": 7},
+        }
+        self.grade_delivery = Mock()
 
         professor_ids = (2001, 2002, 82001, 82002, 82003, 82004, 82005, 82011, 82012, 82013)
         self.professors = [
@@ -68,8 +74,15 @@ class CorrectionServiceTests(unittest.TestCase):
         }
 
         def admin_response(outgoing, **kwargs):
+            if outgoing.get_method() == "PUT":
+                return self.grade_delivery(outgoing, **kwargs)
             if "/sheets/" in outgoing.full_url:
                 status, payload = self.sheet_lookups.get(outgoing.full_url, (404, {"error": "sheet_not_found"}))
+            elif outgoing.full_url.startswith("http://admin.test/internal/exams/"):
+                exam_id = outgoing.full_url.rsplit("/", 1)[-1]
+                limits = self.grade_limits[exam_id]
+                status = 200
+                payload = {"exam_id": exam_id, "max_grade": sum(limits.values()), "question_max_grades": limits}
             else:
                 status = 200
                 payload = self.professors if outgoing.full_url.startswith("http://proxy.test/") else self.admin_exams
@@ -222,6 +235,7 @@ class CorrectionServiceTests(unittest.TestCase):
         anonymous = self.app.test_client()
         prefix = {"X-Forwarded-Prefix": "/correction"}
         administration = (
+            ("GET", "/scans/1/validation.csv"),
             ("GET", "/scans/1/original.pdf"), ("GET", "/scans"),
             ("POST", "/scans/upload"), ("POST", "/assignments"),
         )
@@ -851,6 +865,7 @@ class CorrectionServiceTests(unittest.TestCase):
         legacy_app.config.update(
             TESTING=True, ADMIN_URL=self.app.config["ADMIN_URL"], PROXY_URL=self.app.config["PROXY_URL"],
             CORRECTION_PROXY_SECRET=self.app.config["CORRECTION_PROXY_SECRET"],
+            GRADES_URL=self.app.config["GRADES_URL"], GRADES_CORRECTION_SECRET=None,
         )
         try:
             client = self.signed_client(app=legacy_app)
@@ -1272,6 +1287,41 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(len(session.scalars(select(ExamCorrectionPdf)).all()), len(cases))
             self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
 
+    def test_scan_preview_is_bounded_and_csv_includes_every_issue(self):
+        issues = [{"reason": "missing_page_qr", "details": {"pdf_page": page}} for page in range(1, 801)]
+        with self.session_factory.begin() as session:
+            session.add(ExamCorrectionPdf(
+                exam_id=81001, filename="scan.pdf", pdf_file=b"pdf", needs_review=True, review_issues=issues,
+            ))
+        for path in ("/scans", "/scans/success?scan_id=1", "/scans/success?scan_id=1&repeated=1"):
+            with self.subTest(path=path):
+                html = self.client.get(path, headers={"X-Forwarded-Prefix": "/correction"}).text
+                self.assertIn("800 problemas", html)
+                self.assertIn("Ver problemas (3 de 800)", html)
+                self.assertNotIn("<details open", html)
+                self.assertEqual(html.count("Volta a digitalizar a página"), 3)
+                self.assertNotIn("página 800", html)
+                self.assertIn('href="/correction/scans/1/validation.csv"', html)
+        with self.client.get("/scans/1/validation.csv") as response:
+            self.assertEqual(response.mimetype, "text/csv")
+            self.assertIn("attachment; filename=validacao-digitalizacao-1.csv", response.headers["Content-Disposition"])
+            rows = list(csv.DictReader(io.StringIO(response.data.decode("utf-8-sig"))))
+        self.assertEqual([int(row["pagina_pdf"]) for row in rows], list(range(1, 801)))
+        self.assertIn("Volta a digitalizar a página 800", rows[-1]["instrucao"])
+        self.assertEqual(self.client.get("/scans/999/validation.csv").status_code, 404)
+
+    def test_scan_report_distinguishes_valid_sheets_and_multiple_issues_per_sheet(self):
+        scan = self.make_scan(("1:7:1", "1:7:2", "1:7:3", "1:7:4", "2:7:1", "2:7:1"))
+        confirmation = self.client.get(self.upload_pdf(scan).location)
+        self.assertIn("2 problemas", confirmation.text)
+        self.assertIn("Cadernos validados: 1 de 2", confirmation.text)
+        with self.client.get("/scans/1/validation.csv") as response:
+            rows = list(csv.DictReader(io.StringIO(response.data.decode("utf-8-sig"))))
+        self.assertEqual([(row["caderno"], row["estado"]) for row in rows],
+                         [("2", "A rever"), ("2", "A rever"), ("1", "Validado")])
+        self.assertIn("páginas 5 e 6", rows[0]["instrucao"])
+        self.assertIn("(2, 3, 4)", rows[1]["problema"])
+
     def test_scan_with_mixed_courses_is_rejected_before_review_is_recorded(self):
         response = self.upload_pdf(self.make_scan(("1:7", "1:8:1")))
         self.assertEqual(response.status_code, 200)
@@ -1377,6 +1427,111 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(answer.comment, "No points")
             self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (1, 0))
 
+    def test_grade_form_uses_the_assigned_question_and_exams_limit(self):
+        professor = self.professor_client(82002)
+        for exam_id, sheet_id, answer_id, maximum, label in (
+            (81001, 1, 2, "60", "60"), (81002, 2, 6, "4.5", "4,5"),
+        ):
+            with self.subTest(exam_id=exam_id):
+                self.store_answers_for_distribution(exam_id, [sheet_id])
+                self.assign_professor(question_number=2, exam_id=exam_id)
+                path = f"/answers/{answer_id}/correct"
+                form = professor.get(path)
+                lookup = self.admin_request.call_args.args[0]
+                self.assertEqual(lookup.full_url, f"http://admin.test/internal/exams/{exam_id}")
+                self.assertEqual(lookup.get_header("Accept"), "application/json")
+                saved = professor.post(path, data={"grade": maximum}, follow_redirects=True)
+                self.assertIn("Correção guardada com sucesso.", saved.text)
+                for page in (form, saved, professor.get(path)):
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn(f'max="{maximum}"', page.text)
+                    self.assertIn(f'id="grade-limit">/ {label}</span>', page.text)
+                with self.session_factory() as session:
+                    self.assertEqual(session.get(QuestionCorrection, answer_id).grade, float(maximum))
+
+    def test_grade_limit_is_rechecked_before_edits_and_cannot_be_overridden_by_the_browser(self):
+        self.store_answers_for_distribution(81001, [1])
+        self.assign_professor(question_number=2)
+        professor = self.professor_client(82002)
+        path = "/answers/2/correct"
+        self.assertEqual(professor.post(path, data={"grade": "20", "comment": "Original"}).status_code, 303)
+        self.assertIn('max="60"', professor.get(path).text)
+        self.grade_limits["81001"]["2"] = 42.5
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        for grade in ("50", "42.5000000000000001"):
+            result = professor.post(path, data={"grade": grade, "comment": "Alteração", "max_grade": "100"})
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("A classificação da pergunta 2 deve estar entre 0 e 42,5 pontos.", result.text)
+            self.assertIn(f'value="{grade}"', result.text)
+            self.assertIn(">Alteração</textarea>", result.text)
+        self.grade_delivery.assert_not_called()
+        with self.session_factory() as session:
+            answer = session.get(QuestionCorrection, 2)
+            self.assertEqual((answer.grade, answer.comment, answer.grade_revision, answer.synced_grade_revision),
+                             (20, "Original", 1, 0))
+
+    def test_unavailable_grade_limit_preserves_input_and_allows_retry(self):
+        self.store_answers_for_distribution(81001, [1])
+        self.assign_professor()
+        professor = self.professor_client()
+        path = "/answers/1/correct"
+        fields = {"grade": "12.5", "comment": "Comentário por guardar"}
+        with patch.object(correction_service, "urlopen", side_effect=TimeoutError):
+            page = professor.get(path)
+            self.assertEqual(page.status_code, 503)
+            self.assertIn("Cotação indisponível", page.text)
+            self.assertNotIn("Guardar correção", page.text)
+            result = professor.post(path, data=fields)
+            self.assertEqual(result.status_code, 503)
+            self.assertIn('value="12.5"', result.text)
+            self.assertIn("Comentário por guardar", result.text)
+            self.assertIn("Tentar guardar novamente", result.text)
+        with self.session_factory() as session:
+            self.assertFalse(session.get(QuestionCorrection, 1).evaluated)
+        self.assertEqual(professor.post(path, data=fields).status_code, 303)
+
+    def test_inconsistent_admin_limits_block_new_corrections(self):
+        self.store_answers_for_distribution(81001, [1])
+        self.assign_professor()
+        professor = self.professor_client()
+        limits = self.grade_limits["81001"]
+        details = {"exam_id": "81001", "max_grade": 200, "question_max_grades": limits}
+        cases = [
+            {"exam_id": "81002"}, {"max_grade": 201}, {"question_max_grades": {"1": 200}},
+            {"question_max_grades": {**limits, "5": 10}}, {"question_max_grades": None},
+        ]
+        for invalid in (0, -1, "40", True, None, float("inf"), float("nan")):
+            cases.append({"question_max_grades": {**limits, "1": invalid}})
+        for change in cases:
+            with self.subTest(change=change):
+                reply = io.BytesIO(json.dumps({**details, **change}).encode())
+                reply.status = 200
+                reply.geturl = lambda: "http://admin.test/internal/exams/81001"
+                with patch.object(correction_service, "urlopen", return_value=reply):
+                    result = professor.post("/answers/1/correct", data={"grade": "1"})
+                self.assertEqual(result.status_code, 503)
+                self.assertIn("Não foi possível confirmar a cotação", result.text)
+        with self.session_factory() as session:
+            self.assertFalse(session.get(QuestionCorrection, 1).evaluated)
+
+    def test_reassignment_during_grade_lookup_prevents_saving(self):
+        self.store_answers_for_distribution(81001, [1])
+        self.assign_professor()
+        self.admin_request.reset_mock()
+        path = "/answers/1/correct"
+        self.assertEqual(self.professor_client(82002).get(path).status_code, 404)
+        self.admin_request.assert_not_called()
+
+        def reassign_during_lookup(*args):
+            with self.session_factory.begin() as session:
+                session.scalar(select(ProfessorAssignment)).professor_id = 82002
+            return correction_service.Decimal("40")
+
+        with patch.object(correction_service, "load_question_max_grade", side_effect=reassign_during_lookup):
+            self.assertEqual(self.professor_client().post(path, data={"grade": "10"}).status_code, 404)
+        with self.session_factory() as session:
+            self.assertFalse(session.get(QuestionCorrection, 1).evaluated)
+
     def test_grade_changes_create_pending_revisions_and_comment_edits_keep_the_revision(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         self.assign_professor()
@@ -1431,9 +1586,9 @@ class CorrectionServiceTests(unittest.TestCase):
             response.geturl = lambda: grades_endpoint
             return response
 
-        with patch.object(correction_service, "urlopen", side_effect=confirm) as outgoing:
-            result = professor.post(path, data={"grade": "0", "comment": "Comentário local"}, follow_redirects=True)
-        outgoing.assert_called_once()
+        self.grade_delivery.side_effect = confirm
+        result = professor.post(path, data={"grade": "0", "comment": "Comentário local"}, follow_redirects=True)
+        self.grade_delivery.assert_called_once()
         self.assertEqual(result.status_code, 200)
         self.assertIn("Nota pendente de envio", result.text)
         with self.session_factory() as session:
@@ -1444,11 +1599,11 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         self.assign_professor()
         self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
-        with patch.object(correction_service, "urlopen", side_effect=TimeoutError) as outgoing:
-            result = self.professor_client().post("/answers/1/correct", data={
-                "grade": "12", "comment": "Guardado no Correction",
-            }, follow_redirects=True)
-        outgoing.assert_called_once()
+        self.grade_delivery.side_effect = TimeoutError
+        result = self.professor_client().post("/answers/1/correct", data={
+            "grade": "12", "comment": "Guardado no Correction",
+        }, follow_redirects=True)
+        self.grade_delivery.assert_called_once()
         self.assertEqual(result.status_code, 200)
         self.assertIn("Correção guardada com sucesso.", result.text)
         self.assertIn("Nota pendente de envio", result.text)

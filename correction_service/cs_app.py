@@ -1,13 +1,16 @@
+import csv
 import json
 import math
 import os
 import re
 from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from http import HTTPStatus
 from http.client import HTTPException as HTTPClientError
-from io import BytesIO
+from io import BytesIO, StringIO
+from itertools import islice
 from pathlib import Path
 from tempfile import gettempdir
 from time import monotonic
@@ -40,6 +43,7 @@ else:
 
 
 QUESTION_NUMBERS = range(1, 5)
+SCAN_PREVIEW_LIMIT = 3
 PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18}):([1-9][0-9]{0,18})(?::([1-4]))?")
 PENDING_ANSWERS_TOKEN_SALT = "correction.pending-answers"
 CORRECTED_ANSWERS_TOKEN_SALT = "correction.corrected-answers"
@@ -311,6 +315,62 @@ def load_exam_options(admin_url):
         return None
 
 
+def load_question_max_grade(admin_url, exam_id, question_number):
+    """Read the grading scale for the assigned exam, using the question number as its key."""
+    lookup = Request(
+        f"{admin_url.rstrip('/')}/internal/exams/{exam_id}", headers={"Accept": "application/json"},
+    )
+    try:
+        with urlopen(lookup, timeout=3) as response:
+            if response.status != 200 or response.geturl() != lookup.full_url:
+                return None
+            exam = json.load(response, parse_float=Decimal, parse_int=Decimal)
+    except HTTPError as error:
+        error.close()
+        return None
+    except (OSError, ValueError, InvalidOperation, HTTPClientError):
+        return None
+
+    if not isinstance(exam, dict) or exam.get("exam_id") != str(exam_id):
+        return None
+    limits = exam.get("question_max_grades")
+    if not isinstance(limits, dict) or set(limits) != {str(number) for number in QUESTION_NUMBERS}:
+        return None
+    total = exam.get("max_grade")
+    for value in (total, *limits.values()):
+        if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+            return None
+        if Decimal(str(float(value))) != value:
+            return None
+    if sum(limits.values()) != total:
+        return None
+    return limits[str(question_number)]
+
+
+def apply_answer_grade(answer, grade_text, comment, limit):
+    """Validate the submitted grade before changing any part of the correction."""
+    try:
+        submitted = Decimal(grade_text)
+        grade = float(submitted)
+    except (InvalidOperation, ValueError):
+        return get_error_message("invalid_grade")
+    if not math.isfinite(grade) or submitted < 0:
+        return get_error_message("invalid_grade")
+    # Compare before rounding to Float so a small excess cannot pass as the maximum.
+    if submitted > limit:
+        return get_error_message(
+            "grade_above_maximum", question=answer.question_number, maximum=format(limit.normalize(), "f").replace(".", ","),
+        )
+    if grade != answer.grade:
+        if answer.grade_revision >= MAX_GRADE_REVISION:
+            return get_error_message("grade_revision_exhausted")
+        answer.grade_revision += 1
+    answer.grade = grade
+    answer.comment = comment.strip()
+    answer.evaluated = True
+    return None
+
+
 def service_secret(secret, url, key_name):
     if secret or urlsplit(url).hostname not in {"127.0.0.1", "localhost", "::1"}:
         return secret
@@ -429,6 +489,8 @@ def get_error_message(reason, **details):
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
         "invalid_grade": "A nota deve ser um número finito maior ou igual a zero.",
+        "grade_above_maximum": "A classificação da pergunta {question} deve estar entre 0 e {maximum} pontos.",
+        "grade_limit_unavailable": "Não foi possível confirmar a cotação desta pergunta. Tenta novamente.",
         "grade_revision_exhausted": "A nota atingiu o limite de revisões.",
     }
     return messages.get(reason, "Ocorreu um erro ao concluir a operação.").format(**details)
@@ -445,6 +507,21 @@ def describe_scan_issue(issue):
     return {
         "message": get_error_message(reason, **details),
         "instruction": SCAN_REVIEW_INSTRUCTIONS[reason].format(**details),
+    }
+
+
+def scan_issues(source):
+    yield from source.review_issues
+    for sheet in source.sheets:
+        yield from sheet.review_issues
+
+
+def scan_summary(source):
+    issue_count = len(source.review_issues) + sum(len(sheet.review_issues) for sheet in source.sheets)
+    return {
+        "issue_count": issue_count,
+        "preview": [describe_scan_issue(issue) for issue in islice(scan_issues(source), SCAN_PREVIEW_LIMIT)],
+        "ready_sheets": sum(sheet.ready for sheet in source.sheets),
     }
 
 
@@ -848,7 +925,7 @@ def create_app(database_url=None):
                 reused_count = len(QUESTION_NUMBERS) * sum(sheet.ready for sheet in confirmed_scan.sheets) - ready_count
         return render_template(
             "scans.html", sources=sources, rows=correction_rows(), confirmed_scan=confirmed_scan,
-            ready_count=ready_count, reused_count=reused_count, repeated=repeated, describe_scan_issue=describe_scan_issue,
+            ready_count=ready_count, reused_count=reused_count, repeated=repeated, scan_summary=scan_summary,
         )
 
     @app.get("/scans/success")
@@ -870,37 +947,36 @@ def create_app(database_url=None):
         if not 0 < answer_id <= 2**63 - 1:
             abort(404)
 
-        error_message = None
-        with Session.begin() as session:
-            if request.method == "POST":
-                begin_sqlite_write(session)
-            query = correction_query(QuestionCorrection, ExamCorrectionPdf, assigned_professor).where(
-                QuestionCorrection.id == answer_id, assigned_professor == g.professor_id,
-            )
+        query = correction_query(QuestionCorrection, ExamCorrectionPdf, assigned_professor).where(
+            QuestionCorrection.id == answer_id, assigned_professor == g.professor_id,
+        )
+        with Session() as session:
             row = session.execute(query).one_or_none()
-            if row is None:
-                abort(404)
-            answer, source, owner_id = row
-            if saved and not answer.evaluated:
-                abort(404)
-            if request.method == "POST":
-                try:
-                    grade = float(request.form.get("grade", ""))
-                    if not math.isfinite(grade) or grade < 0:
-                        raise ValueError
-                except (TypeError, ValueError):
-                    error_message = get_error_message("invalid_grade")
-                else:
-                    revision = answer.grade_revision
-                    if grade != answer.grade:
-                        revision += 1
-                    if revision > MAX_GRADE_REVISION:
-                        error_message = get_error_message("grade_revision_exhausted")
-                    else:
-                        answer.grade = grade
-                        answer.grade_revision = revision
-                        answer.comment = request.form.get("comment", "").strip()
-                        answer.evaluated = True
+        if row is None:
+            abort(404)
+        answer, source, owner_id = row
+        if saved and not answer.evaluated:
+            abort(404)
+
+        # Never hold the SQLite write lock while waiting for the Admin Service.
+        limit = load_question_max_grade(app.config["ADMIN_URL"], answer.exam_id, answer.question_number)
+        error_message = None
+        if limit is None:
+            error_message = get_error_message("grade_limit_unavailable")
+        elif request.method == "POST":
+            with Session.begin() as session:
+                begin_sqlite_write(session)
+                # The assignment may have changed during the lookup.
+                row = session.execute(query.where(
+                    QuestionCorrection.exam_id == answer.exam_id,
+                    QuestionCorrection.question_number == answer.question_number,
+                )).one_or_none()
+                if row is None:
+                    abort(404)
+                answer, source, owner_id = row
+                error_message = apply_answer_grade(
+                    answer, request.form.get("grade", ""), request.form.get("comment", ""), limit,
+                )
 
         if request.method == "POST" and error_message is None:
             if answer.grade_revision > answer.synced_grade_revision:
@@ -908,9 +984,10 @@ def create_app(database_url=None):
             return redirect(url_for("answer_correction_success", answer_id=answer_id), code=303)
         return render_template(
             "correctAnswer.html", answer=answer, source=source,
+            maximum=format(limit.normalize(), "f") if limit is not None else None,
             owner_id=owner_id, error=error_message, professor_portal=True,
             success="Correção guardada com sucesso." if saved else None,
-        )
+        ), 503 if limit is None else 200
 
     @app.get("/answers/<int:answer_id>/page.<any(pdf,png):extension>")
     def answer_page(answer_id, extension):
@@ -935,6 +1012,25 @@ def create_app(database_url=None):
             contents, filename = source.pdf_file, source.filename
         return send_file(BytesIO(contents), mimetype="application/pdf",
                          download_name=filename, as_attachment=True)
+
+    @app.get("/scans/<int:scan_id>/validation.csv")
+    def scan_validation_csv(scan_id):
+        report = StringIO(newline="")
+        writer = csv.writer(report)
+        writer.writerow(("caderno", "estado", "pagina_pdf", "problema", "instrucao"))
+        with Session() as session:
+            source = get_record_or_404(session, ExamCorrectionPdf, scan_id)
+            for issue in scan_issues(source):
+                details = issue["details"]
+                review = describe_scan_issue(issue)
+                writer.writerow((details.get("sheet_id"), "A rever", details.get("pdf_page"),
+                                 review["message"], review["instruction"]))
+            # A page without an identifiable QR can hold otherwise complete sheets.
+            for sheet in source.sheets:
+                if not sheet.review_issues:
+                    writer.writerow((sheet.sheet_id, "Validado" if sheet.ready else "A rever", "", "", ""))
+        return send_file(BytesIO(report.getvalue().encode("utf-8-sig")), mimetype="text/csv",
+                         download_name=f"validacao-digitalizacao-{scan_id}.csv", as_attachment=True)
 
     @app.errorhandler(HTTPException)
     def http_error(error):

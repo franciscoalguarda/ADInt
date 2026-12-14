@@ -1,7 +1,7 @@
 # Correction Service
 
-Serviço Flask da Parte 1 para carregar digitalizações de exames, atribuir
-professores às questões e guardar notas e comentários. Usa SQLAlchemy e uma
+Serviço Flask para carregar digitalizações de exames, atribuir professores
+às questões e sincronizar as notas com o Grades. Usa SQLAlchemy e uma
 base de dados SQLite própria, criada automaticamente em `corrections.sqlite`.
 
 O Proxy valida a sessão e envia uma autorização assinada ao Correction.
@@ -36,11 +36,12 @@ aceita as assinaturas durante 60 segundos.
 | `/answers/<id>/correct` | GET, POST | PR_2: visualizar a resposta e guardar ou editar a correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
 | `/answers/<id>/correct/success` | GET | Confirmar a gravação ao professor atribuído. |
-| `/scans` | GET | ST_3 parcial: consultar digitalizações e correções. |
+| `/scans` | GET | Consultar digitalizações e correções como administrador. |
 | `/scans/success?scan_id={id}` | GET | Confirmar o resultado da digitalização guardada. |
 | `/answers/<id>/page.pdf` | GET | Consultar a página processada em PDF. |
 | `/answers/<id>/page.png` | GET | Consultar a imagem processada. |
 | `/scans/<id>/original.pdf` | GET | Descarregar o PDF original. |
+| `/scans/<id>/validation.csv` | GET | Descarregar o relatório completo de validação como administrador. |
 
 A página inicial usa contagens reais da base de dados, calculadas por
 `get_correction_summary()`, e apresenta atalhos para as funcionalidades do serviço.
@@ -85,6 +86,18 @@ gravação de notas exigem a assinatura do professor para a operação em causa.
 Um pedido sem assinatura válida recebe `403`. Uma resposta que ainda esteja
 por atribuir ou pertença a outro professor recebe `404`.
 
+Ao abrir ou guardar a correção, o Correction consulta
+`GET /internal/exams/{exam_id}` no Admin. Para uma pergunta de 60 pontos,
+o campo **Nota** apresenta **/ 60** à direita e aceita valores de 0 a 60,
+inclusive. Para uma cotação de 4,5 pontos, o professor vê **/ 4,5** e o
+atributo HTML usa `max="4.5"`.
+
+O servidor verifica a cotação com base no exame e na pergunta da resposta.
+Se a consulta falhar ou devolver dados incoerentes, o formulário fica em
+modo de leitura e a página devolve `503`. Após uma tentativa de gravação,
+o professor pode usar **Tentar guardar novamente** com a nota e o comentário
+que submeteu. A revisão anterior mantém-se até uma gravação válida.
+
 Na D11, o Correction guarda a nota e a respetiva `grade_revision` na mesma
 transação. A primeira nota, incluindo zero, recebe a revisão 1. Alterar o
 valor aumenta a revisão. Uma alteração apenas ao comentário conserva a
@@ -120,9 +133,12 @@ As rotas normais das listagens não apresentam mensagens de sucesso.
 - O serviço agrupa as páginas pelo `sheet_id` lido no QR e ordena as respostas
   de cada caderno pelos números 1 a 4. A capa usa `sheet_id:course_id`, é opcional
   na digitalização e fica excluída das páginas de correção, mesmo fora de ordem.
-- Em **Digitalizações e correções**, o administrador pode abrir o PDF original e
-  consultar o estado de cada caderno. O relatório indica as questões em falta e
-  as duas posições de cada página repetida. Se um caderno tiver um problema,
+- Em **Digitalizações e correções**, o administrador vê o total de problemas
+  e de cadernos validados por PDF. **Ver problemas** mostra até três ocorrências
+  e começa fechado, inclusive na confirmação do upload. **Descarregar relatório
+  completo (CSV)** inclui todos os problemas e instruções, com as questões em
+  falta e as duas posições de cada página repetida. O relatório também inclui o
+  estado dos cadernos sem problemas próprios. Se um caderno tiver um problema,
   as suas respostas ficam em revisão e os restantes cadernos validados entram
   na fila de correção. Uma página sem identificação inequívoca deixa todas as
   respostas dessa digitalização em revisão.
@@ -147,8 +163,8 @@ As rotas normais das listagens não apresentam mensagens de sucesso.
   a sua aparência, para que a cobertura também funcione em páginas rodadas.
   A deteção combina a página completa com regiões sobrepostas e deteção de
   códigos individuais, incluindo códigos repetidos que a análise global pode omitir.
-- A nota deve ser finita e não negativa, sem máximo definido. O comentário é
-  opcional. Guardar uma nota, incluindo zero, marca a resposta como corrigida.
+- A nota deve ser finita e estar entre zero e a cotação da pergunta. O comentário
+  é opcional. Guardar uma nota, incluindo zero, marca a resposta como corrigida.
   Não se calcula a nota final do exame.
 
 O limite de upload é 50 MB. PDFs vazios, inválidos ou protegidos por password

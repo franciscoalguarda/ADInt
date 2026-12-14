@@ -8,6 +8,7 @@ import threading
 import unittest
 from base64 import b64decode
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,7 @@ with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
 
 TEST_COURSES = {7: "Algorithms", 8: "Matemática A", 9: "Português", 10: "Databases"}
 TEST_PRINTING_COURSE = {"course_id": "7", "course_name": "Algorithms"}
+TEST_QUESTION_GRADES = {f"question_{number}_max_grade": 5 for number in range(1, 5)}
 
 
 class AdminServiceTests(unittest.TestCase):
@@ -131,15 +133,15 @@ class AdminServiceTests(unittest.TestCase):
             session.add_all([
                 Exam(
                     id=3, course_id=9, course="Português", date=morning_exam,
-                    enrollment_deadline=morning_exam - timedelta(hours=1),
+                    enrollment_deadline=morning_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
                 ),
                 Exam(
                     id=2, course_id=8, course="Matemática A", date=morning_exam,
-                    enrollment_deadline=morning_exam - timedelta(hours=1),
+                    enrollment_deadline=morning_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
                 ),
                 Exam(
                     id=large_id, course_id=8, course="Matemática A", date=winter_exam,
-                    enrollment_deadline=winter_exam - timedelta(hours=1),
+                    enrollment_deadline=winter_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
                 ),
             ])
 
@@ -169,7 +171,7 @@ class AdminServiceTests(unittest.TestCase):
             ):
                 session.add(Exam(
                     id=exam_id, course_id=course_id, course=TEST_COURSES[course_id],
-                    date=starts_at, enrollment_deadline=starts_at - timedelta(hours=1),
+                    date=starts_at, enrollment_deadline=starts_at - timedelta(hours=1), **TEST_QUESTION_GRADES,
                 ))
             session.flush()
             session.add_all([
@@ -243,6 +245,7 @@ class AdminServiceTests(unittest.TestCase):
         with session_factory.begin() as session:
             session.add(Exam(
                 id=2, date=self.exam_start, course_id=9, course="Português", enrollment_deadline=self.enrollment_deadline,
+                **TEST_QUESTION_GRADES,
             ))
 
         for requested_exam, requested_student, expected in (
@@ -835,6 +838,7 @@ class AdminServiceTests(unittest.TestCase):
         with session_factory.begin() as session:
             session.add(Exam(
                 id=exam_id, date=self.exam_start, course_id=7, course="Algorithms", enrollment_deadline=self.enrollment_deadline,
+                **TEST_QUESTION_GRADES,
             ))
             session.flush()
             session.add_all(
@@ -1500,6 +1504,137 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("As inscrições mudaram durante a atualização do PDF.".encode(), response.data)
         self.assertEqual(proxy.__enter__.return_value.print_exam.call_count, 3)
+
+    def test_schedule_form_defaults_to_equal_grades_and_keeps_the_maximum_on_error(self):
+        response = self.client.get("/exams/schedule")
+        self.assertIn("Cotação do exame", response.text)
+        self.assertRegex(response.text, r'name="max_grade"[^>]*value="20"')
+        self.assertIn('id="grade-total" aria-live="polite"', response.text)
+        invalid = self.client.post("/exams/schedule", data={**self.exam_form, "max_grade": "19,5", "date": ""})
+        self.assertRegex(invalid.text, r'name="max_grade"[^>]*value="19,5"')
+        for page in (response, invalid):
+            self.assertRegex(page.text, r'id="equal-grades"[^>]* checked')
+            for field in TEST_QUESTION_GRADES:
+                self.assertRegex(page.text, rf'name="{field}"[^>]* disabled')
+
+    def test_schedule_form_restores_custom_distribution_after_validation_or_catalog_error(self):
+        values = dict(zip(TEST_QUESTION_GRADES, ("40", "60", "30,5", "65")))
+        form = {**self.exam_form, "max_grade": "200", **values}
+        mismatch = self.client.post("/exams/schedule", data=form)
+        self.assertIn("A soma das quatro cotações", mismatch.text)
+        self.catalog.side_effect = ValueError("course_catalog_unavailable")
+        unavailable = self.client.post("/exams/schedule", data=form)
+        self.assertEqual(unavailable.status_code, 503)
+        for page in (mismatch, unavailable):
+            self.assertNotRegex(page.text, r'id="equal-grades"[^>]* checked')
+            self.assertRegex(page.text, r'name="max_grade"[^>]*value="200"')
+            for field, value in values.items():
+                self.assertRegex(page.text, rf'name="{field}"[^>]*value="{value}"')
+                self.assertNotRegex(page.text, rf'name="{field}"[^>]* disabled')
+
+    def test_schedule_divides_the_maximum_equally_when_no_question_values_are_sent(self):
+        cases = (({}, 20, 5), ({"max_grade": "100"}, 100, 25), ({"max_grade": "200"}, 200, 50),
+                 ({"max_grade": "19,5"}, Decimal("19.5"), 4.875))
+        for exam_id, (fields, maximum, share) in enumerate(cases, start=1):
+            with self.subTest(fields=fields):
+                response = self.client.post("/exams/schedule", data={**self.exam_form, **fields})
+                self.assertEqual(response.status_code, 302)
+                with self.app.extensions["admin_session_factory"]() as session:
+                    exam = session.get(Exam, exam_id)
+                    self.assertEqual(exam.max_grade, maximum)
+                    self.assertEqual([getattr(exam, field) for field in TEST_QUESTION_GRADES], [share] * 4)
+
+    def test_schedule_persists_custom_grades_and_derives_the_total(self):
+        self.assertNotIn("max_grade", Exam.__table__.columns)
+        for exam_id, (maximum, values) in enumerate((
+            ("200", ("40", "60", "30", "70")),
+            ("0.6", ("0.1", "0,1", "0.1", "0.3")),
+        ), start=1):
+            form = {**self.exam_form, "max_grade": maximum, **dict(zip(TEST_QUESTION_GRADES, values))}
+            self.assertEqual(self.client.post("/exams/schedule", data=form).status_code, 302)
+            with self.app.extensions["admin_session_factory"]() as session:
+                exam = session.get(Exam, exam_id)
+                self.assertEqual(exam.max_grade, Decimal(maximum))
+                for field, value in zip(TEST_QUESTION_GRADES, values):
+                    self.assertEqual(getattr(exam, field), float(value.replace(",", ".")))
+
+    def test_schedule_rejects_missing_invalid_or_inconsistent_grades_without_writing(self):
+        custom = {"max_grade": "20", **TEST_QUESTION_GRADES}
+        cases = [
+            (TEST_QUESTION_GRADES, "classificação máxima válida"),
+            ({"max_grade": "20", "question_1_max_grade": "5"}, "quatro perguntas"),
+            ({**custom, "question_5_max_grade": "5"}, "quatro perguntas"),
+            ({**custom, "question_4_max_grade": ["5", "6"]}, "quatro perguntas"),
+            ({"max_grade": ["20", "100"]}, "classificação máxima válida"),
+            ({**custom, "max_grade": "21"}, "A soma das quatro cotações"),
+            ({**custom, "max_grade": "19"}, "A soma das quatro cotações"),
+            ({"max_grade": "20.00000000000000001"}, "sem arredondamento"),
+            ({"max_grade": "1" + "0" * 309}, "sem arredondamento"),
+            ({**custom, "question_1_max_grade": "5." + "0" * 30 + "1"}, "sem arredondamento"),
+        ]
+        for invalid in ("", "0", "-1", "NaN", "Infinity", "cinco", "2,5.5"):
+            cases.append(({"max_grade": invalid}, "classificação máxima válida"))
+            cases.append(({**custom, "question_3_max_grade": invalid}, "quatro perguntas"))
+        for fields, message in cases:
+            with self.subTest(fields=fields):
+                response = self.client.post("/exams/schedule", data={**self.exam_form, **fields})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(message, response.text)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Exam.id)))
+
+    def test_database_requires_four_positive_finite_grades(self):
+        for field in TEST_QUESTION_GRADES:
+            for value in (None, 0, -1, float("inf")):
+                with self.subTest(field=field, value=value), self.assertRaises(IntegrityError):
+                    with self.app.extensions["admin_session_factory"].begin() as session:
+                        session.add(Exam(
+                            date=self.exam_start, enrollment_deadline=self.enrollment_deadline,
+                            course_id=7, course="Algorithms", **{**TEST_QUESTION_GRADES, field: value},
+                        ))
+
+    def test_internal_exam_returns_only_the_requested_exams_grade_limits(self):
+        self.exam_form["max_grade"] = "19,5"
+        self.schedule_exam()
+        custom = {**self.exam_form, "max_grade": "200", **dict(zip(TEST_QUESTION_GRADES, ("40", "60", "30", "70")))}
+        self.assertEqual(self.client.post("/exams/schedule", data=custom).status_code, 302)
+
+        # Both exams have the same course and start time but different grading scales.
+        metadata = self.client.get("/internal/exams").get_json()
+        for exam, maximum, limits in (
+            (metadata[0], 19.5, {"1": 4.875, "2": 4.875, "3": 4.875, "4": 4.875}),
+            (metadata[1], 200, {"1": 40, "2": 60, "3": 30, "4": 70}),
+        ):
+            with self.subTest(exam_id=exam["exam_id"]):
+                self.assertEqual(set(exam), {"exam_id", "exam_date", "course_id", "course_name"})
+                response = self.client.get(f"/internal/exams/{exam['exam_id']}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json(), {**exam, "max_grade": maximum, "question_max_grades": limits})
+
+    def test_internal_exam_preserves_large_ids_and_decimal_totals(self):
+        exam_id = 2**63 - 1
+        with self.app.extensions["admin_session_factory"].begin() as session:
+            session.add(Exam(
+                id=exam_id, date=self.exam_start, enrollment_deadline=self.enrollment_deadline,
+                course_id=7, course="Algorithms", question_1_max_grade=0.1, question_2_max_grade=0.1,
+                question_3_max_grade=0.1, question_4_max_grade=0.3,
+            ))
+        response = self.client.get(f"/internal/exams/{exam_id}")
+        self.assertEqual(response.status_code, 200)
+        details = response.get_json()
+        self.assertEqual(details["exam_id"], str(exam_id))
+        self.assertEqual(details["max_grade"], 0.6)
+        self.assertEqual(details["question_max_grades"], {"1": 0.1, "2": 0.1, "3": 0.1, "4": 0.3})
+
+    def test_internal_exam_rejects_invalid_or_unknown_ids_with_json(self):
+        self.schedule_exam()
+        for identifier in ("abc", "01", -1, 0, 2**63, 999):
+            with self.subTest(identifier=identifier):
+                response = self.client.get(f"/internal/exams/{identifier}")
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.get_json(), {"error": "exam_not_found"})
+        self.assertEqual(self.client.post("/internal/exams/1").status_code, 405)
+
 
 if __name__ == "__main__":
     unittest.main()

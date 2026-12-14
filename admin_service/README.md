@@ -31,6 +31,62 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
 
 Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 
+## Cotações por exame
+
+Cada exame guarda quatro cotações positivas, de `question_1_max_grade` a
+`question_4_max_grade`. O enunciado fixa quatro perguntas. A escolha da escala
+por exame é uma decisão do grupo. A propriedade `Exam.max_grade` calcula o
+máximo a partir das cotações guardadas.
+
+Em **Agendar exame**, a secção **Cotação do exame** começa com 20 valores
+distribuídos igualmente. Se mudares a classificação máxima para 100, cada
+pergunta passa a valer 25. Para editar as quatro cotações, desmarca
+**Distribuir igualmente pelas perguntas**. A página mostra o total em tempo
+real e indica quanto falta atribuir ou quanto ultrapassa o máximo.
+
+Ao voltares ao modo personalizado na mesma página, recuperas as cotações
+que tinhas introduzido. Se o servidor devolver o formulário com um erro,
+mantém a distribuição submetida. A alternância e o cálculo em tempo real
+usam JavaScript. O Admin volta a validar os dados em `POST /exams/schedule`.
+
+| Campos enviados além da disciplina e dos horários | Resultado |
+| --- | --- |
+| Nenhum | 20 valores, com 5 por pergunta. |
+| Apenas `max_grade=100` | 25 pontos por pergunta. |
+| `max_grade=200` e as quatro cotações 40, 60, 30 e 70 | O exame guarda as quatro cotações indicadas. |
+| `max_grade=200` e as quatro cotações 40, 60, 30 e 65 | O formulário apresenta um erro e o exame fica por criar. |
+
+O Admin aceita ponto ou vírgula decimal e verifica a soma antes da gravação.
+O Admin guarda as cotações. O Correction consulta os limites ao abrir e
+guardar uma correção. A validação adicional no Grades fica para o passo seguinte.
+
+### Consultar as cotações por REST
+
+Para verificar a API interna em desenvolvimento, agenda um exame e substitui
+`42` pelo identificador apresentado na lista de exames.
+
+```powershell
+Invoke-RestMethod -Uri 'http://127.0.0.1:5002/internal/exams/42' | ConvertTo-Json
+```
+
+Uma prova de 200 pontos com distribuição personalizada pode devolver o seguinte JSON.
+
+```json
+{
+  "exam_id": "42",
+  "exam_date": "2027-01-20T10:00:00+00:00",
+  "course_id": "7",
+  "course_name": "Matemática A",
+  "max_grade": 200.0,
+  "question_max_grades": {"1": 40.0, "2": 60.0, "3": 30.0, "4": 70.0}
+}
+```
+
+Para a pergunta 2, a chave `"2"` indica o limite de 60 pontos. Um exame
+inexistente ou um ID inválido devolve HTTP 404 com `{"error":"exam_not_found"}`.
+A listagem `GET /internal/exams` continua a fornecer apenas a identificação,
+a data e a disciplina de cada exame.
+
 ## Páginas e endpoints
 
 | URL | Métodos | Função |
@@ -38,6 +94,7 @@ Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 | `/` | GET | Cartões de resumo, atalhos e guia de agendamento, inscrição e impressão. |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição e impressão. |
+| `/internal/exams/<exam_id>` | GET | Consultar os dados de um exame e as cotações das quatro perguntas em JSON. |
 | `/exams/success` | GET | Confirmar o agendamento e apresentar a listagem de exames. |
 | `/exams/<exam_id>/enroll` | GET, POST | AD_2. Inscrição rápida por disciplina e importação por CSV. |
 | `/enrollments` | GET | ST_1: listar inscrições e respetivos exames. |

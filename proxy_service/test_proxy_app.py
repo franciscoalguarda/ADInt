@@ -540,6 +540,7 @@ class ProxySessionTests(unittest.TestCase):
             ("GET", "/correction/scans/success?scan_id=1"),
             ("GET", "/correction/scans"),
             ("GET", "/correction/scans/9/original.pdf"),
+            ("GET", "/correction/scans/9/validation.csv"),
         )
         with patch.object(proxy_app.service_http, "open") as forward:
             for method, path in routes:
@@ -901,6 +902,32 @@ class ProxySessionTests(unittest.TestCase):
         self.assertIn("excede o limite de 50 MB", response.text)
         forward.assert_not_called()
 
+    def test_scan_validation_csv_requires_administrator_and_preserves_download_headers(self):
+        path = "/correction/scans/9/validation.csv"
+        contents = b"caderno,estado\r\n1,Validado\r\n"
+        report = io.BytesIO(contents)
+        report.status = 200
+        report.headers = {"Content-Type": "text/csv", "Content-Disposition": "attachment; filename=report.csv"}
+        self.login(self.client, roles=("Administrator",))
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.object(proxy_app.service_http, "open", return_value=report) as forward,
+            self.client.get(path) as response,
+        ):
+            self.assertEqual(response.data, contents)
+            self.assertEqual(response.mimetype, "text/csv")
+            self.assertEqual(response.headers["Content-Disposition"], report.headers["Content-Disposition"])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            upstream = forward.call_args.args[0]
+            self.assertTrue(upstream.full_url.endswith("/scans/9/validation.csv"))
+            self.assertEqual(upstream.get_header("Accept"), "text/csv")
+            signer = URLSafeTimedSerializer(proxy_app.app.config["CORRECTION_PROXY_SECRET"], salt="correction.administrator")
+            self.assertEqual(signer.loads(upstream.get_header("Authorization").split()[1], max_age=60), "2001")
+        self.login(self.client, roles=("Professor",))
+        with patch.object(proxy_app, "time", return_value=10_001), patch.object(proxy_app.service_http, "open") as forward:
+            self.assertEqual(self.client.get(path).status_code, 403)
+            forward.assert_not_called()
+
     def test_administrator_can_list_scans_and_download_original_pdf(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         correction_url = "http://correction.example:5004"
@@ -1090,6 +1117,7 @@ class ProxySessionTests(unittest.TestCase):
              ("GET", f"{correction_url}{internal_path}/success")],
         )
         self.assertEqual(parse_qs(requests[1].data.decode("ascii")), {"grade": ["0"], "comment": ["Resposta incompleta"]})
+        self.assertEqual(forward.call_args_list[1].kwargs["timeout"], 12)
         signer = URLSafeTimedSerializer(secret, salt="correction.grade-answer")
         for request in requests:
             token = request.get_header("Authorization").split()[1]

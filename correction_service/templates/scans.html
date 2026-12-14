@@ -1,21 +1,15 @@
 {% extends 'layout.html' %}
-{% macro review_issues(issues) %}
-  {% if issues %}
-    <ul>
-      {% for issue in issues %}
-        {% set review = describe_scan_issue(issue) %}
-        <li>{{ review.message }} {{ review.instruction }}</li>
-      {% endfor %}
-    </ul>
-  {% endif %}
+{% macro problem_count(report) %}
+  <strong>{{ report.issue_count }} {{ 'problema' if report.issue_count == 1 else 'problemas' }}</strong>
 {% endmacro %}
 {% block content %}
   <h2>Digitalizações e correções de exames</h2>
   {% if confirmed_scan %}
+    {% set confirmation = scan_summary(confirmed_scan) %}
     {% if repeated %}
       <p class="success" role="status">Este PDF já estava registado na digitalização {{ confirmed_scan.id }}.</p>
     {% elif confirmed_scan.needs_review %}
-      <p class="error" role="status">Digitalização a rever. O PDF original foi guardado. {{ ready_count }} páginas prontas para correção.</p>
+      <p class="error" role="status">Digitalização a rever. O PDF original foi guardado. {{ problem_count(confirmation) }} · {{ ready_count }} páginas prontas para correção.</p>
     {% else %}
       <p class="success" role="status">PDF carregado com sucesso. {{ ready_count }} páginas prontas para correção.</p>
     {% endif %}
@@ -31,20 +25,25 @@
         <tr><td>{{ source.id }}</td><td>{{ source.exam_id }}</td>
           <td><a href="{{ url_for('original_pdf', scan_id=source.id) }}">{{ source.filename }}</a></td>
           <td>
-            {{ 'A rever' if source.needs_review else 'Validada' }}
-            {% if source.sheets or source.review_issues %}
-            <details{% if confirmed_scan and confirmed_scan.id == source.id and source.needs_review %} open{% endif %}>
-              <summary>Ver validação</summary>
+            {% set report = confirmation if source == confirmed_scan else scan_summary(source) %}
+            {% if report.issue_count %}
+              A rever · {{ problem_count(report) }}
               {% if source.review_issues %}
-                <p>As respostas desta digitalização aguardam a identificação das páginas indicadas.</p>
-                {{ review_issues(source.review_issues) }}
+                <p>Todas as respostas aguardam a identificação das páginas com problemas de leitura.</p>
               {% endif %}
-              {% for sheet in source.sheets %}
-                <p>Caderno {{ sheet.sheet_id }} · {{ 'Validado' if sheet.ready else 'A rever' }}</p>
-                {{ review_issues(sheet.review_issues) }}
-              {% endfor %}
-            </details>
+              <details>
+                <summary>Ver problemas{% if report.issue_count > report.preview|length %} ({{ report.preview|length }} de {{ report.issue_count }}){% endif %}</summary>
+                <ul>
+                  {% for review in report.preview %}
+                    <li>{{ review.message }} {{ review.instruction }}</li>
+                  {% endfor %}
+                </ul>
+              </details>
+            {% else %}
+              Validada
             {% endif %}
+            <div>Cadernos validados: {{ report.ready_sheets }} de {{ source.sheets|length }}</div>
+            <a href="{{ url_for('scan_validation_csv', scan_id=source.id) }}">Descarregar relatório completo (CSV)</a>
           </td>
         </tr>
       {% endfor %}</tbody>
