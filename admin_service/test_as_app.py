@@ -366,6 +366,62 @@ class AdminServiceTests(unittest.TestCase):
         self.assertIn(b">10<", response.data)
         self.assertIn(b">20<", response.data)
 
+    def test_quick_enrollment_uses_the_exams_course_and_skips_existing_students(self):
+        exam_id = self.schedule_exam()
+        route = f"/exams/{exam_id}/enroll"
+        page = self.client.get(route)
+        self.assertIn('value="enroll_course">Inscrever alunos</button>', page.text)
+        self.assertIn(">Importar CSV</button>", page.text)
+        with self.app.extensions["admin_session_factory"].begin() as session:
+            session.add(Enrollment(exam_id=exam_id, student_id=10))
+
+        self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test")
+        url = "http://proxy.test/internal/user/students?course_id=7"
+
+        def respond(outgoing, **kwargs):
+            self.assertEqual(outgoing.full_url, url)
+            self.assertEqual(outgoing.get_method(), "GET")
+            self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-admin-secret")
+            result = io.BytesIO(b'["10","20"]')
+            result.status = 200
+            result.geturl = lambda: url
+            return result
+
+        with patch("as_app.urlopen", side_effect=respond) as lookup:
+            form = {"action": "enroll_course", "course_id": "8", "student_id": "99"}
+            first = self.client.post(route, data=form, follow_redirects=True)
+            again = self.client.post(route, data=form, follow_redirects=True)
+        self.assertEqual(lookup.call_count, 2)
+        self.eligibility.assert_not_called()
+        self.default_proxy.assert_not_called()
+        self.assertIn("1 aluno inscrito com sucesso.", first.text)
+        self.assertIn("Sem novas inscrições para este exame.", again.text)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertEqual(session.scalars(select(Enrollment.student_id).order_by(Enrollment.student_id)).all(), [10, 20])
+
+    def test_quick_enrollment_rechecks_the_deadline_and_leaves_existing_data_on_lookup_failure(self):
+        exam_id = self.schedule_exam()
+        route = f"/exams/{exam_id}/enroll"
+        before_deadline = self.enrollment_deadline - timedelta(minutes=1)
+        form = {"action": "enroll_course"}
+        with patch("as_app.exam_now", return_value=self.enrollment_deadline), patch("as_app.load_course_student_ids") as lookup:
+            self.assertEqual(self.client.post(route, data=form).status_code, 409)
+            lookup.assert_not_called()
+        with (
+            patch("as_app.exam_now", side_effect=[before_deadline, self.enrollment_deadline]),
+            patch("as_app.load_course_student_ids", return_value=[10]),
+        ):
+            response = self.client.post(route, data=form)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn('value="enroll_course"', response.text)
+
+        with patch("as_app.request_proxy_json", return_value=["10", "invalid"]):
+            unavailable = self.client.post(route, data=form)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn("Não foi possível obter os alunos da disciplina.", unavailable.text)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertIsNone(session.scalar(select(Enrollment.student_id)))
+
     '''
         Verify that scheduling in the past preserves the submitted form,
         displays an error, and leaves the exam database empty.

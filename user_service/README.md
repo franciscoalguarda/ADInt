@@ -41,6 +41,7 @@ O serviço é iniciado em modo de desenvolvimento, com `debug=True`.
 | `/users/add` | GET, POST | SU_2: apresentar o formulário e adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: apresentar o formulário e importar um CSV. |
 | `/internal/professors?course_id={course_id}` | GET | D05: listar os professores associados à disciplina. |
+| `/internal/students?course_id={course_id}` | GET | Listar os IDs internos dos alunos associados à disciplina para a inscrição rápida no Admin. |
 | `/internal/users/eligibility` | POST | Consultar em lote a existência, o papel e a associação à disciplina. |
 
 ## Autenticação REST (A02)
@@ -209,6 +210,13 @@ ordem de nome e ID. Inclui quem acumula as funções de Professor e Vigilante.
 Uma disciplina sem professores devolve `[]`. Um pedido inválido devolve
 `400 invalid_request`. Uma credencial recusada devolve `403 forbidden` e a
 falta de configuração devolve `503 lookup_unavailable`.
+
+## Lista de alunos por disciplina
+
+`GET /internal/students?course_id=7` exige a credencial do Proxy e um único
+`course_id` decimal positivo de 64 bits. Devolve uma lista de IDs internos em
+texto, por ordem de ID, das contas com papel `Student` associadas à disciplina.
+Se não houver alunos nessa disciplina, devolve `[]`.
 
 ## Base de dados
 

@@ -147,6 +147,16 @@ def load_course_catalog():
     return courses
 
 
+def load_course_student_ids(course_id):
+    rows = request_proxy_json(f"/internal/user/students?course_id={course_id}", "course_students_unavailable")
+    if not isinstance(rows, list):
+        raise ValueError("course_students_unavailable")
+    student_ids = [parse_wire_id(value) for value in rows]
+    if None in student_ids or len(student_ids) != len(set(student_ids)):
+        raise ValueError("course_students_unavailable")
+    return student_ids
+
+
 def load_student_eligibility(course_id, student_ids):
     rows = request_proxy_json("/internal/user/eligibility", "eligibility_unavailable", payload={
         "course_id": str(course_id), "role": "Student", "user_ids": [str(student_id) for student_id in student_ids],
@@ -192,6 +202,7 @@ def get_error_message(reason, **details):
         "empty_csv": "O ficheiro CSV não contém identificadores de alunos.",
         "invalid_csv": "Formato CSV inválido.",
         "eligibility_unavailable": "Não foi possível verificar a elegibilidade dos alunos. Tenta novamente.",
+        "course_students_unavailable": "Não foi possível obter os alunos da disciplina. Tenta novamente.",
         "enrollment_changed": "Um ou mais alunos já estão inscritos neste exame.",
         "no_students": "Inscreve alunos antes de pedir a impressão dos cadernos.",
         "printing_unavailable": "O serviço de impressão está indisponível. Tenta novamente.",
@@ -217,6 +228,68 @@ def get_exam_or_404(session, exam_id):
 def begin_sqlite_write(session):
     if session.bind.dialect.name == "sqlite":
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def read_enrollment_rows(upload, error_details):
+    if upload is None or not upload.filename:
+        raise ValueError("missing_file")
+    if not upload.filename.lower().endswith(".csv"):
+        raise ValueError("invalid_csv_extension")
+    try:
+        contents = upload.read().decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError("invalid_csv_encoding") from error
+
+    reader = csv.DictReader(io.StringIO(contents), strict=True)
+    headers = [header.strip().lower() for header in (reader.fieldnames or [])]
+    if len(headers) != len(set(headers)):
+        raise ValueError("duplicate_csv_headers")
+    if {"student_id", "student_identifier"}.issubset(headers):
+        raise ValueError("ambiguous_csv_headers")
+    identifier_header = next(
+        (header for header in ("student_id", "student_identifier") if header in headers), None,
+    )
+    if identifier_header is None:
+        raise ValueError("invalid_csv_headers")
+
+    student_rows = []
+    for row in reader:
+        line_number = reader.line_num
+        error_details["line_number"] = line_number
+        if None in row or None in row.values():
+            raise ValueError("invalid_csv_row")
+        normalized_row = {(key or "").strip().lower(): value for key, value in row.items()}
+        raw_id = (normalized_row.get(identifier_header) or "").strip()
+        if not raw_id:
+            if not any((value or "").strip() for value in row.values()):
+                continue
+            raise ValueError("missing_student_id")
+        try:
+            student_id = int(raw_id)
+        except ValueError as error:
+            raise ValueError("invalid_student_id") from error
+        if not 0 < student_id <= MAX_IDENTIFIER:
+            raise ValueError("invalid_student_id_range")
+        student_rows.append((line_number, student_id))
+
+    if not student_rows:
+        raise ValueError("empty_csv")
+    return student_rows
+
+
+def save_enrollments(exam_id, student_ids):
+    session_factory = current_app.extensions["admin_session_factory"]
+    with session_factory.begin() as session:
+        begin_sqlite_write(session)
+        exam = get_exam_or_404(session, exam_id)
+        if exam_now() >= exam.enrollment_deadline:
+            raise ValueError("enrollment_closed")
+        existing_ids = set(session.scalars(
+            select(Enrollment.student_id).where(Enrollment.exam_id == exam_id)
+        ))
+        new_ids = [student_id for student_id in student_ids if student_id not in existing_ids]
+        session.add_all(Enrollment(exam_id=exam_id, student_id=student_id) for student_id in new_ids)
+    return len(new_ids)
 
 
 def exam_now():
@@ -471,7 +544,6 @@ def create_app(database_url=None, printing_rpc_url=None):
             error=get_error_message("enrollment_closed"), enrollment_closed=True,
         ), 409
 
-    # Import new student enrollments from CSV before the exam's deadline.
     @app.route("/exams/<int:exam_id>/enroll", methods=["GET", "POST"])
     def enroll_students(exam_id):
         session_factory = current_app.extensions["admin_session_factory"]
@@ -480,67 +552,17 @@ def create_app(database_url=None, printing_rpc_url=None):
 
         if exam_now() >= exam.enrollment_deadline:
             return render_closed_enrollment(exam)
+        if request.method == "GET":
+            return render_template("enrollStudents.html", exam=exam)
 
-        error_message = None
         status = 200
-        if request.method == "POST":
-            upload = request.files.get("file")
-            error_details = {}
-            try:
-                if upload is None or not upload.filename:
-                    raise ValueError("missing_file")
-                if not upload.filename.lower().endswith(".csv"):
-                    raise ValueError("invalid_csv_extension")
-
-                try:
-                    contents = upload.read().decode("utf-8-sig")
-                except UnicodeDecodeError as error:
-                    raise ValueError("invalid_csv_encoding") from error
-
-                reader = csv.DictReader(io.StringIO(contents), strict=True)
-                headers = [
-                    header.strip().lower() for header in (reader.fieldnames or [])
-                ]
-                if len(headers) != len(set(headers)):
-                    raise ValueError("duplicate_csv_headers")
-                if {"student_id", "student_identifier"}.issubset(headers):
-                    raise ValueError("ambiguous_csv_headers")
-                identifier_header = next(
-                    (
-                        header
-                        for header in ("student_id", "student_identifier")
-                        if header in headers
-                    ),
-                    None,
-                )
-                if identifier_header is None:
-                    raise ValueError("invalid_csv_headers")
-
-                student_rows = []
-                for row in reader:
-                    line_number = reader.line_num
-                    error_details["line_number"] = line_number
-                    if None in row or None in row.values():
-                        raise ValueError("invalid_csv_row")
-                    normalized_row = {
-                        (key or "").strip().lower(): value
-                        for key, value in row.items()
-                    }
-                    raw_id = (normalized_row.get(identifier_header) or "").strip()
-                    if not raw_id:
-                        if not any((value or "").strip() for value in row.values()):
-                            continue
-                        raise ValueError("missing_student_id")
-                    try:
-                        student_id = int(raw_id)
-                    except ValueError as error:
-                        raise ValueError("invalid_student_id") from error
-                    if not 0 < student_id <= MAX_IDENTIFIER:
-                        raise ValueError("invalid_student_id_range")
-                    student_rows.append((line_number, student_id))
-
-                if not student_rows:
-                    raise ValueError("empty_csv")
+        error_details = {}
+        quick = request.form.get("action") == "enroll_course"
+        try:
+            if quick:
+                student_ids = load_course_student_ids(exam.course_id)
+            else:
+                student_rows = read_enrollment_rows(request.files.get("file"), error_details)
                 student_ids = list(dict.fromkeys(student_id for _, student_id in student_rows))
                 eligibility = load_student_eligibility(exam.course_id, student_ids)
                 row_errors = [
@@ -557,40 +579,20 @@ def create_app(database_url=None, printing_rpc_url=None):
                         "enrollStudents.html", exam=exam, error_count=len(row_errors), error_report=encoded_report,
                     ), 422
 
-                # Filter existing enrollments within the write transaction so
-                # overlapping uploads cannot insert the same student twice.
-                with session_factory.begin() as session:
-                    begin_sqlite_write(session)
-                    current_exam = get_exam_or_404(session, exam_id)
-                    if exam_now() >= current_exam.enrollment_deadline:
-                        return render_closed_enrollment(current_exam)
-                    existing_ids = set(
-                        session.scalars(
-                            select(Enrollment.student_id).where(
-                                Enrollment.exam_id == exam_id,
-                                Enrollment.student_id.in_(student_ids),
-                            )
-                        ).all()
-                    )
-                    student_ids = [
-                        student_id for student_id in student_ids
-                        if student_id not in existing_ids
-                    ]
-                    session.add_all(
-                        Enrollment(exam_id=exam_id, student_id=student_id)
-                        for student_id in student_ids
-                    )
-            except csv.Error:
-                error_message = get_error_message("invalid_csv")
-            except ValueError as error:
-                code = str(error)
-                error_message = get_error_message(code, **error_details)
-                if code == "eligibility_unavailable":
-                    status = 503
-            except IntegrityError:
-                error_message = get_error_message("enrollment_changed")
-            else:
-                return redirect(url_for("enrollments_success", count=len(student_ids)))
+            count = save_enrollments(exam_id, student_ids)
+        except csv.Error:
+            error_message = get_error_message("invalid_csv")
+        except ValueError as error:
+            code = str(error)
+            if code == "enrollment_closed":
+                return render_closed_enrollment(exam)
+            error_message = get_error_message(code, **error_details)
+            if code in ("eligibility_unavailable", "course_students_unavailable"):
+                status = 503
+        except IntegrityError:
+            error_message = get_error_message("enrollment_changed")
+        else:
+            return redirect(url_for("enrollments_success", count=count, quick=1 if quick else None))
 
         return render_template("enrollStudents.html", exam=exam, error=error_message), status
 
@@ -620,7 +622,11 @@ def create_app(database_url=None, printing_rpc_url=None):
         count = request.args.get("count", type=int)
         success = "Alunos inscritos com sucesso."
         if count == 0:
-            success = "A importação terminou sem novas inscrições."
+            success = (
+                "Sem novas inscrições para este exame."
+                if request.args.get("quick") == "1"
+                else "A importação terminou sem novas inscrições."
+            )
         elif count == 1:
             success = "1 aluno inscrito com sucesso."
         elif count is not None and count > 1:

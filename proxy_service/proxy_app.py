@@ -572,6 +572,42 @@ def list_user_professors():
     return jsonify(professors)
 
 
+@app.get("/internal/user/students")
+def list_user_students():
+    if error := admin_user_lookup_error():
+        return error
+
+    course_ids = request.args.getlist("course_id")
+    if len(course_ids) != 1 or len(request.args) != 1:
+        return jsonify(error="invalid_request"), 400
+    course_id = canonical_wire_id(course_ids[0])
+    if course_id is None:
+        return jsonify(error="invalid_request"), 400
+
+    user_secret = app.config["USER_PROXY_SECRET"]
+    user_url = app.config["USER_SERVICE_URL"].rstrip("/")
+    lookup = Request(f"{user_url}/internal/students?course_id={course_id}", headers={
+        "Authorization": f"Bearer {user_secret}", "Accept": "application/json",
+    })
+    try:
+        with service_http.open(lookup, timeout=5) as response:
+            if response.status != 200:
+                return jsonify(error="lookup_unavailable"), 503
+            student_ids = json.load(response)
+    except HTTPError as error:
+        error.close()
+        return jsonify(error="lookup_unavailable"), 503
+    except (OSError, ValueError, HTTPException):
+        return jsonify(error="lookup_unavailable"), 503
+
+    if not isinstance(student_ids, list) or any(
+        not isinstance(student_id, str) or canonical_wire_id(student_id) != student_id
+        for student_id in student_ids
+    ) or len(student_ids) != len(set(student_ids)):
+        return jsonify(error="lookup_unavailable"), 503
+    return jsonify(student_ids)
+
+
 @app.post("/internal/user/eligibility")
 def lookup_student_eligibility():
     if error := admin_user_lookup_error():

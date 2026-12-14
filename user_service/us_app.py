@@ -520,6 +520,29 @@ def list_internal_professors():
     return jsonify([{"professor_id": str(professor_id), "name": name} for professor_id, name in professors])
 
 
+@app.get("/internal/students")
+def list_internal_students():
+    if error := proxy_access_error():
+        return error
+
+    course_ids = request.args.getlist("course_id")
+    if len(course_ids) != 1 or len(request.args) != 1:
+        return jsonify(error="invalid_request"), 400
+    try:
+        course_id = validate_wire_id(course_ids[0])
+    except ValueError:
+        return jsonify(error="invalid_request"), 400
+
+    with Session() as session:
+        student_ids = session.scalars(
+            select(User.id).where(
+                User.roles.any(Role.name == "Student"),
+                User.course_memberships.any(UserCourse.course_id == course_id),
+            ).order_by(User.id)
+        ).all()
+    return jsonify([str(student_id) for student_id in student_ids])
+
+
 @app.post("/internal/users/eligibility")
 def check_user_eligibility():
     if error := proxy_access_error():

@@ -232,6 +232,32 @@ class UserServiceTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 400)
                     self.assertEqual(response.get_json(), {"error": "invalid_request"})
 
+    def test_student_list_returns_only_ids_of_students_in_the_requested_course(self):
+        with self.session_factory.begin() as session:
+            eligible = user_service.create_user({
+                "name": "Ana", "password": "test-password", "role": "Student",
+                "courses": "Matemática A|Português", "civil_id": "00000001",
+            }, session).id
+            user_service.create_user({
+                "name": "Rita", "password": "test-password", "role": "Student",
+                "courses": "Português", "civil_id": "00000002",
+            }, session)
+            user_service.create_user({
+                "name": "Rui", "password": "test-password", "role": "Professor",
+                "courses": "Matemática A",
+            }, session)
+            course_id = session.scalar(select(user_service.Course.id).where(user_service.Course.name == "Matemática A"))
+
+        route = f"/internal/students?course_id={course_id}"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        with patch.dict(user_service.app.config, {"USER_PROXY_SECRET": "test-proxy-secret"}):
+            self.assertEqual(self.client.get(route).status_code, 403)
+            self.assertEqual(self.client.get(f"{route}&course_id=1", headers=headers).status_code, 400)
+            response = self.client.get(route, headers=headers)
+            empty = self.client.get("/internal/students?course_id=9223372036854775807", headers=headers)
+        self.assertEqual((response.status_code, response.get_json()), (200, [str(eligible)]))
+        self.assertEqual((empty.status_code, empty.get_json()), (200, []))
+
     def test_eligibility_reports_existence_role_and_course_in_input_order(self):
         with self.session_factory.begin() as session:
             student = user_service.create_user({

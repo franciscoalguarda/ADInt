@@ -1159,6 +1159,31 @@ class ProxySessionTests(unittest.TestCase):
                     self.assertEqual(response.status_code, expected_status)
                     self.assertEqual(response.get_json(), {"error": expected_error})
 
+    def test_students_by_course_are_forwarded_only_for_the_admin_service(self):
+        route = "/internal/user/students"
+        headers = {"Authorization": "Bearer test-admin-secret"}
+        ids = ["10", "20"]
+        upstream = io.BytesIO(json.dumps(ids).encode())
+        upstream.status = 200
+        malformed = io.BytesIO(b'["10","10"]')
+        malformed.status = 200
+        with (
+            patch.dict(proxy_app.app.config, {"USER_SERVICE_URL": "http://user.test/"}),
+            patch.object(proxy_app.service_http, "open", side_effect=[upstream, malformed]) as fetch,
+        ):
+            self.assertEqual(self.client.get(f"{route}?course_id=7", headers={
+                "Authorization": "Bearer test-correction-secret",
+            }).status_code, 403)
+            self.assertEqual(self.client.get(f"{route}?course_id=7&role=Professor", headers=headers).status_code, 400)
+            response = self.client.get(f"{route}?course_id=007", headers=headers)
+            self.assertEqual((response.status_code, response.get_json()), (200, ids))
+            self.assertEqual(self.client.get(f"{route}?course_id=7", headers=headers).status_code, 503)
+        self.assertEqual(fetch.call_count, 2)
+        outgoing = fetch.call_args_list[0].args[0]
+        self.assertEqual(outgoing.full_url, "http://user.test/internal/students?course_id=7")
+        self.assertEqual(outgoing.get_method(), "GET")
+        self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-user-secret")
+
     def test_student_eligibility_forwards_admin_lookup_using_user_secret(self):
         route = "/internal/user/eligibility"
         headers = {"Authorization": "Bearer test-admin-secret"}

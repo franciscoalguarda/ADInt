@@ -1,6 +1,6 @@
 # Admin Service
 
-Aplicação Flask independente para agendar exames, inscrever alunos por CSV,
+Aplicação Flask independente para agendar exames, inscrever alunos por disciplina ou por CSV,
 consultar inscrições e pedir a impressão das folhas de resolução.
 Implementa AD_1–AD_3 e serve a página do aluno (ST_1) através do Proxy.
 
@@ -39,7 +39,7 @@ Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição e impressão. |
 | `/exams/success` | GET | Confirmar o agendamento e apresentar a listagem de exames. |
-| `/exams/<exam_id>/enroll` | GET, POST | AD_2: inscrever alunos por CSV. |
+| `/exams/<exam_id>/enroll` | GET, POST | AD_2. Inscrição rápida por disciplina e importação por CSV. |
 | `/enrollments` | GET | ST_1: listar inscrições e respetivos exames. |
 | `/enrollments/success` | GET | Confirmar a inscrição e apresentar a listagem. |
 | `/exams/<exam_id>/order-printing` | POST | AD_3: pedir a impressão por XML-RPC. |
@@ -72,11 +72,16 @@ exame inexistentes ou fora do intervalo positivo de 64 bits devolvem HTTP 404.
 
 A partir do instante de fecho, a listagem deixa de mostrar a ação de inscrição
 e a rota de inscrição devolve HTTP 409. O servidor volta a verificar o prazo
-na transação de escrita do CSV. O campo `date` guarda o dia e a hora de início,
+na transação de escrita das inscrições. O campo `date` guarda o dia e a hora de início,
 e `enrollment_deadline` é obrigatório. Para testar uma alteração ao esquema,
 para os serviços, executa `python clean.py --databases-only` e volta a iniciá-los.
 A impressão usa os alunos já inscritos e está disponível após o fecho e depois
 do exame.
+
+Na página do exame, **Inscrever alunos** consulta o User através do Proxy
+e acrescenta os alunos associados à disciplina da prova que ainda não estejam
+inscritos. A confirmação mostra quantas inscrições foram acrescentadas. Se a
+consulta falhar, o formulário apresenta um erro e permite tentar novamente.
 
 O ficheiro de inscrições deve ter extensão `.csv`, usar UTF-8 com ou sem BOM
 e conter apenas uma coluna de identificação: `student_id` ou `student_identifier`.
