@@ -73,6 +73,71 @@ class ProxySessionTests(unittest.TestCase):
         self.assertNotIn(b"Respostas por corrigir", home.data)
         self.assertNotIn(b"Registar a entrega de um caderno", home.data)
 
+    def test_login_logs_safe_ingress_and_authentication_events(self):
+        events = []
+        auth_requests = []
+
+        def fake_urlopen(outgoing, timeout):
+            if outgoing.full_url == "http://log.test/internal/events":
+                events.append(json.loads(outgoing.data))
+                response = io.BytesIO(b'{"event_id":"1"}')
+                response.status = 201
+                return response
+            if outgoing.full_url == "http://user.test/internal/authenticate":
+                auth_requests.append(outgoing)
+                response = io.BytesIO(b'{"user_id":"2001","roles":["Administrator"]}')
+                response.status = 200
+                return response
+            self.fail(f"Unexpected URL: {outgoing.full_url}")
+
+        with (
+            patch.dict(proxy_app.app.config, {
+                "LOG_SERVICE_URL": "http://log.test",
+                "LOG_SERVICE_SECRET": "test-log-secret",
+                "USER_SERVICE_URL": "http://user.test",
+            }),
+            patch.object(proxy_app, "urlopen", side_effect=fake_urlopen),
+        ):
+            self.client.set_cookie("proxy_session", "private-cookie")
+            response = self.client.post(
+                "/login?token=query-secret",
+                data={"user_id": "2001", "password": "private-password"},
+            )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0], {
+            "client": "browser",
+            "server": "proxy",
+            "endpoint": {"method": "POST", "path": "/login"},
+            "user_id": None,
+            "resource": None,
+        })
+        self.assertEqual(events[1], {
+            "client": "proxy",
+            "server": "user",
+            "endpoint": {"method": "POST", "path": "/internal/authenticate"},
+            "user_id": None,
+            "resource": None,
+        })
+        event_text = json.dumps(events)
+        self.assertNotIn("private-password", event_text)
+        self.assertNotIn("private-cookie", event_text)
+        self.assertNotIn("query-secret", event_text)
+        self.assertIsNone(auth_requests[0].get_header("Cookie"))
+
+    def test_log_service_failure_does_not_block_proxy_requests(self):
+        with (
+            patch.dict(proxy_app.app.config, {
+                "LOG_SERVICE_URL": "http://log.test",
+                "LOG_SERVICE_SECRET": "test-log-secret",
+            }),
+            patch.object(proxy_app, "urlopen", side_effect=URLError("Log is unavailable")),
+        ):
+            response = self.client.get("/login")
+
+        self.assertEqual(response.status_code, 200)
+
     def test_login_activates_the_only_assigned_role(self):
         menus = {
             "Administrator": b"Agendar exames",
@@ -154,6 +219,52 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(scheme, "Bearer")
         signer = URLSafeTimedSerializer(secret, salt="admin.student-exams")
         self.assertEqual(signer.loads(token, max_age=60), "2001")
+
+    def test_forwarded_requests_log_the_authenticated_user_and_safe_paths(self):
+        self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+        events = []
+        html = b"<h1>As minhas provas</h1>"
+        upstream = io.BytesIO(html)
+        upstream.status = 200
+        upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+
+        def log_event(outgoing, timeout):
+            self.assertEqual(outgoing.full_url, "http://log.test/internal/events")
+            events.append(json.loads(outgoing.data))
+            response = io.BytesIO(b'{"event_id":"2"}')
+            response.status = 201
+            return response
+
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "ADMIN_SERVICE_URL": "http://admin.test",
+                "LOG_SERVICE_URL": "http://log.test",
+                "LOG_SERVICE_SECRET": "test-log-secret",
+            }),
+            patch.object(proxy_app, "urlopen", side_effect=log_event),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
+        ):
+            response = self.client.get("/my-exams?private-query=value")
+
+        self.assertEqual((response.status_code, response.data), (200, html))
+        self.assertEqual(forward.call_count, 1)
+        self.assertEqual(events, [
+            {
+                "client": "browser",
+                "server": "proxy",
+                "endpoint": {"method": "GET", "path": "/my-exams"},
+                "user_id": "2001",
+                "resource": None,
+            },
+            {
+                "client": "proxy",
+                "server": "admin",
+                "endpoint": {"method": "GET", "path": "/internal/student-exams"},
+                "user_id": "2001",
+                "resource": None,
+            },
+        ])
 
     def test_student_exams_requires_an_active_student_session(self):
         with patch.object(proxy_app.service_http, "open") as fetch:

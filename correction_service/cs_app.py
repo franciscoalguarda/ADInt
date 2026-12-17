@@ -25,7 +25,7 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, event, func, select, update
+from sqlalchemy import create_engine, event, func, inspect, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload, sessionmaker, undefer
 from werkzeug.utils import secure_filename
@@ -348,24 +348,26 @@ def load_question_max_grade(admin_url, exam_id, question_number):
 
 
 def apply_answer_grade(answer, grade_text, comment, limit):
-    """Validate the submitted grade before changing any part of the correction."""
+    """Validate and convert the submitted percentage before saving the correction."""
     try:
         submitted = Decimal(grade_text)
-        grade = float(submitted)
     except (InvalidOperation, ValueError):
         return get_error_message("invalid_grade")
-    if not math.isfinite(grade) or submitted < 0:
+    if not submitted.is_finite() or submitted < 0 or submitted > 100:
         return get_error_message("invalid_grade")
-    # Compare before rounding to Float so a small excess cannot pass as the maximum.
-    if submitted > limit:
-        return get_error_message(
-            "grade_above_maximum", question=answer.question_number, maximum=format(limit.normalize(), "f").replace(".", ","),
-        )
-    if grade != answer.grade:
+    percentage = float(submitted)
+    grade = float(submitted * limit / Decimal(100))
+    if not math.isfinite(percentage) or not math.isfinite(grade):
+        return get_error_message("invalid_grade")
+    previous_percentage = answer.grade_percentage
+    if previous_percentage is None and answer.evaluated:
+        previous_percentage = float(Decimal(str(answer.grade)) * Decimal(100) / limit)
+    if percentage != previous_percentage or grade != answer.grade:
         if answer.grade_revision >= MAX_GRADE_REVISION:
             return get_error_message("grade_revision_exhausted")
         answer.grade_revision += 1
     answer.grade = grade
+    answer.grade_percentage = percentage
     answer.comment = comment.strip()
     answer.evaluated = True
     return None
@@ -488,8 +490,7 @@ def get_error_message(reason, **details):
         "duplicate_scan_page": "O caderno {sheet_id} contém {label} mais do que uma vez.",
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
-        "invalid_grade": "A nota deve ser um número finito maior ou igual a zero.",
-        "grade_above_maximum": "A classificação da pergunta {question} deve estar entre 0 e {maximum} pontos.",
+        "invalid_grade": "A percentagem deve ser um número finito entre 0 e 100.",
         "grade_limit_unavailable": "Não foi possível confirmar a cotação desta pergunta. Tenta novamente.",
         "grade_revision_exhausted": "A nota atingiu o limite de revisões.",
     }
@@ -551,6 +552,14 @@ def create_app(database_url=None):
             connection.execute("PRAGMA foreign_keys=ON")
 
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        correction_columns = {
+            column["name"] for column in inspect(connection).get_columns("question_corrections")
+        }
+        if "grade_percentage" not in correction_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE question_corrections ADD COLUMN grade_percentage FLOAT"
+            )
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     app.extensions["correction_engine"] = engine
     app.extensions["correction_session_factory"] = Session
@@ -960,6 +969,14 @@ def create_app(database_url=None):
 
         # Never hold the SQLite write lock while waiting for the Admin Service.
         limit = load_question_max_grade(app.config["ADMIN_URL"], answer.exam_id, answer.question_number)
+        grade_percentage = None
+        if answer.evaluated and limit is not None:
+            if answer.grade_percentage is not None:
+                grade_percentage = format(answer.grade_percentage, ".15g")
+            else:
+                grade_percentage = format(
+                    Decimal(str(answer.grade)) * Decimal(100) / limit, ".15g",
+                )
         error_message = None
         if limit is None:
             error_message = get_error_message("grade_limit_unavailable")
@@ -985,6 +1002,7 @@ def create_app(database_url=None):
         return render_template(
             "correctAnswer.html", answer=answer, source=source,
             maximum=format(limit.normalize(), "f") if limit is not None else None,
+            grade_percentage=grade_percentage,
             owner_id=owner_id, error=error_message, professor_portal=True,
             success="Correção guardada com sucesso." if saved else None,
         ), 503 if limit is None else 200

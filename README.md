@@ -34,6 +34,14 @@ Esta variável é válida apenas para a sessão atual.
 $env:EXAM_PRESENCE_PROXY_SECRET = "colar aqui a chave gerada"
 ```
 
+Antes de iniciar o Log, o Proxy, o Admin e o Exam Presence, gerar outra chave
+local e copiar o mesmo valor para as quatro janelas:
+
+```powershell
+.\venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+$env:LOG_SERVICE_SECRET = "colar aqui a chave gerada"
+```
+
 Na mesma cópia local do projeto, o Proxy cria as credenciais de ligação ao
 User, ao Admin e ao Correction. O Grades cria a que partilha com o Correction.
 Para outras instalações, consultar os [contratos entre serviços](docs/contratos_servicos_parte2.md).
@@ -61,7 +69,7 @@ Usar as duas janelas configuradas acima para o Proxy e o Exam Presence.
 | Correction Service | <http://127.0.0.1:5004> | `correction_service\corrections.sqlite` |
 | Exam Presence Service | <http://127.0.0.1:5005> | `exam_presence_service\exam_presence.sqlite` |
 | Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
-| Log Service (F01/F03) | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
+| Log Service (F01–F03) | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
 
 Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
 na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
@@ -203,10 +211,12 @@ Implementa F01 e os emissores de F03: recebe eventos autenticados em
 `POST /internal/events`, grava os cinco campos do §2.7 em SQLite e acrescenta
 uma linha JSONL a `log_service\events.log`. O `event_id` identifica o registo
 em ambos os destinos. F03 regista as consultas do Exam Presence ao Proxy e ao
-Admin e as chamadas XML-RPC do Admin ao Printing. F02 ainda acrescentará a
-instrumentação própria do Proxy. Define `LOG_SERVICE_URL` e o mesmo
-`LOG_SERVICE_SECRET` no Log, no Exam Presence e no Admin. Se o Log estiver
-indisponível, os emissores avisam no log local e continuam a operação.
+Admin e as chamadas XML-RPC do Admin ao Printing. F02 regista os pedidos
+recebidos pelo Proxy e as chamadas HTTP aos serviços de aplicação; o POST de
+envio ao próprio Log não é registado, evitando recursão. Os eventos omitem
+query strings, corpos, palavras-passe e cookies. Define `LOG_SERVICE_URL` e o
+mesmo `LOG_SERVICE_SECRET` no Log, no Exam Presence, no Admin e no Proxy. Se o
+Log estiver indisponível, os emissores avisam no log local e continuam a operação.
 Detalhes em [log_service/README.md](log_service/README.md).
 
 ## Testes
@@ -258,6 +268,6 @@ Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
 
 A sincronização das notas por questão está implementada até à D11. Continuam por
 implementar o cálculo da classificação por caderno (D12), a página de resultados
-e o PDF do aluno (D13), o dashboard (E01/E02) e a instrumentação de entradas e
-saídas do Proxy (F02), conforme o
+e o PDF do aluno (D13) e o dashboard (E01/E02). F02 (registo de entradas e
+saídas do Proxy) está implementado, conforme o
 [plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx).

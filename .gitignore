@@ -1,6 +1,17 @@
 # Ficheiros temporários do Excel
 ~$*.xlsx
 
+# Ficheiros locais gerados pelos serviços
+__pycache__/
+*.py[cod]
+/admin_service/admin.sqlite*
+/correction_service/corrections.sqlite*
+/grades_service/grades.sqlite*
+/printing_service/printing.sqlite*
+/printing_service/output/
+/proxy_service/proxy.sqlite*
+/user_service/users.sqlite*
+
 /log_service/log.sqlite
 /log_service/log.sqlite-journal
 /log_service/log.sqlite-shm

@@ -87,15 +87,17 @@ Um pedido sem assinatura válida recebe `403`. Uma resposta que ainda esteja
 por atribuir ou pertença a outro professor recebe `404`.
 
 Ao abrir ou guardar a correção, o Correction consulta
-`GET /internal/exams/{exam_id}` no Admin. Para uma pergunta de 60 pontos,
-o campo **Nota** apresenta **/ 60** à direita e aceita valores de 0 a 60,
-inclusive. Para uma cotação de 4,5 pontos, o professor vê **/ 4,5** e o
-atributo HTML usa `max="4.5"`.
+`GET /internal/exams/{exam_id}` no Admin. O professor introduz uma
+percentagem entre 0 e 100, inclusive. O Correction converte-a em pontos
+usando a cotação da pergunta: 50% de uma pergunta de 60 pontos corresponde
+a 30 pontos, e 50% de uma pergunta de 4,5 pontos corresponde a 2,25 pontos.
+O formulário apresenta a cotação da pergunta como referência e limita a
+percentagem a `max="100"`.
 
 O servidor verifica a cotação com base no exame e na pergunta da resposta.
 Se a consulta falhar ou devolver dados incoerentes, o formulário fica em
 modo de leitura e a página devolve `503`. Após uma tentativa de gravação,
-o professor pode usar **Tentar guardar novamente** com a nota e o comentário
+o professor pode usar **Tentar guardar novamente** com a percentagem e o comentário
 que submeteu. A revisão anterior mantém-se até uma gravação válida.
 
 Na D11, o Correction guarda a nota e a respetiva `grade_revision` na mesma
@@ -103,7 +105,9 @@ transação. A primeira nota, incluindo zero, recebe a revisão 1. Alterar o
 valor aumenta a revisão. Uma alteração apenas ao comentário conserva a
 revisão. A nota está pendente de envio enquanto `grade_revision` for superior
 a `synced_grade_revision`, que representa a última revisão confirmada pelo Grades.
-Depois de guardar, o Correction envia a nota e a revisão por REST. Só uma
+O valor enviado ao Grades é a nota convertida em pontos; a percentagem fica
+guardada no Correction para voltar a apresentar a correção. Depois de guardar,
+o Correction envia a nota e a revisão por REST. Só uma
 resposta `204` confirma a revisão enviada. Se o pedido falhar, a nota fica
 pendente de envio e o professor vê esse estado na página da correção.
 
@@ -163,8 +167,9 @@ As rotas normais das listagens não apresentam mensagens de sucesso.
   a sua aparência, para que a cobertura também funcione em páginas rodadas.
   A deteção combina a página completa com regiões sobrepostas e deteção de
   códigos individuais, incluindo códigos repetidos que a análise global pode omitir.
-- A nota deve ser finita e estar entre zero e a cotação da pergunta. O comentário
-  é opcional. Guardar uma nota, incluindo zero, marca a resposta como corrigida.
+- A percentagem deve ser finita e estar entre 0 e 100. O Correction converte-a
+  para pontos usando a cotação da pergunta. O comentário é opcional. Guardar
+  uma percentagem, incluindo zero, marca a resposta como corrigida.
   Não se calcula a nota final do exame.
 
 O limite de upload é 50 MB. PDFs vazios, inválidos ou protegidos por password

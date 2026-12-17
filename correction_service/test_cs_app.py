@@ -101,6 +101,19 @@ class CorrectionServiceTests(unittest.TestCase):
         self.app.extensions["correction_engine"].dispose()
         self.temp_dir.cleanup()
 
+    def test_existing_database_adds_the_grade_percentage_column(self):
+        database_path = Path(self.temp_dir.name) / "before-grade-percentage.sqlite"
+        with closing(sqlite3.connect(database_path)) as connection:
+            connection.execute("CREATE TABLE question_corrections (id INTEGER PRIMARY KEY)")
+            connection.commit()
+
+        app = correction_service.create_app(f"sqlite:///{database_path.as_posix()}")
+        try:
+            columns = inspect(app.extensions["correction_engine"]).get_columns("question_corrections")
+            self.assertIn("grade_percentage", {column["name"] for column in columns})
+        finally:
+            app.extensions["correction_engine"].dispose()
+
     def signed_client(self, salt=correction_service.ADMIN_TOKEN_SALT, user_id=1000, *, app=None):
         app = app or self.app
         token = URLSafeTimedSerializer(app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(user_id))
@@ -309,7 +322,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.client.post(path, data=fields, headers=first).status_code, 404)
         invalid = self.client.post(path, data={**fields, "grade": "-1"}, headers=second)
         self.assertEqual(invalid.status_code, 200)
-        self.assertIn("número finito maior ou igual a zero", invalid.text)
+        self.assertIn("percentagem deve ser um número finito entre 0 e 100", invalid.text)
         with self.session_factory() as session:
             self.assertFalse(session.get(QuestionCorrection, answer_id).evaluated)
 
@@ -688,7 +701,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assign_professor()
         with self.session_factory() as session:
             assignment_id = session.scalar(select(ProfessorAssignment.id))
-        for grade in (None, "0", "10"):
+        for grade in (None, "0", "25"):
             with self.subTest(grade=grade):
                 comment = "" if grade is None else f"Correction with grade {grade}"
                 if grade is not None:
@@ -713,7 +726,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(assignments[0].professor_id, 82001)
                     answer = session.get(QuestionCorrection, 1)
                     self.assertEqual(answer.evaluated, grade is not None)
-                    self.assertEqual(answer.grade, None if grade is None else float(grade))
+                    self.assertEqual(answer.grade, None if grade is None else float(grade) * 0.4)
                     self.assertEqual(answer.comment, comment)
 
     '''
@@ -743,7 +756,7 @@ class CorrectionServiceTests(unittest.TestCase):
     def test_corrected_answer_locks_professor_for_the_entire_exam_question(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(8)).status_code, 302)
         self.assertEqual(self.upload_pdf(self.make_scan(f"3:7:{question}" for question in range(1, 5))).status_code, 302)
-        for question_number, grade in ((1, "0"), (2, "10")):
+        for question_number, grade, expected_points in ((1, "0", 0), (2, "10", 6)):
             with self.subTest(question_number=question_number, grade=grade):
                 self.assign_professor(question_number=question_number)
                 answer_id = question_number + 8
@@ -765,7 +778,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     ))
                     self.assertEqual(assignment.professor_id, 82000 + question_number)
                     answer = session.get(QuestionCorrection, answer_id)
-                    self.assertEqual(answer.grade, float(grade))
+                    self.assertEqual(answer.grade, expected_points)
                     self.assertEqual(answer.comment, "Original professor correction")
                     self.assertTrue(answer.evaluated)
                     self.assertFalse(session.get(QuestionCorrection, question_number).evaluated)
@@ -808,7 +821,7 @@ class CorrectionServiceTests(unittest.TestCase):
 
         def save_grade():
             with self.professor_client() as client:
-                return client.post("/answers/1/correct", data={"grade": "10"})
+                return client.post("/answers/1/correct", data={"grade": "25"})
 
         def reassign_professor():
             with self.signed_client() as client:
@@ -1393,7 +1406,7 @@ class CorrectionServiceTests(unittest.TestCase):
             f"/answers/{answer_id}/correct",
             data={"grade": "nan", "comment": "Invalid"},
         )
-        self.assertIn("número finito maior ou igual a zero".encode(), invalid_response.data)
+        self.assertIn("percentagem deve ser um número finito entre 0 e 100".encode(), invalid_response.data)
         self.assertEqual(invalid_response.status_code, 200)
         self.assertNotIn("Location", invalid_response.headers)
         self.assertNotIn("Set-Cookie", invalid_response.headers)
@@ -1424,13 +1437,14 @@ class CorrectionServiceTests(unittest.TestCase):
             answer = session.get(QuestionCorrection, answer_id)
             self.assertTrue(answer.evaluated)
             self.assertEqual(answer.grade, 0)
+            self.assertEqual(answer.grade_percentage, 0)
             self.assertEqual(answer.comment, "No points")
             self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (1, 0))
 
-    def test_grade_form_uses_the_assigned_question_and_exams_limit(self):
+    def test_grade_form_converts_percentages_using_the_assigned_question_cotation(self):
         professor = self.professor_client(82002)
-        for exam_id, sheet_id, answer_id, maximum, label in (
-            (81001, 1, 2, "60", "60"), (81002, 2, 6, "4.5", "4,5"),
+        for exam_id, sheet_id, answer_id, maximum, expected_points, label in (
+            (81001, 1, 2, "60", 30, "60"), (81002, 2, 6, "4.5", 2.25, "4,5"),
         ):
             with self.subTest(exam_id=exam_id):
                 self.store_answers_for_distribution(exam_id, [sheet_id])
@@ -1440,35 +1454,55 @@ class CorrectionServiceTests(unittest.TestCase):
                 lookup = self.admin_request.call_args.args[0]
                 self.assertEqual(lookup.full_url, f"http://admin.test/internal/exams/{exam_id}")
                 self.assertEqual(lookup.get_header("Accept"), "application/json")
-                saved = professor.post(path, data={"grade": maximum}, follow_redirects=True)
+                saved = professor.post(path, data={"grade": "50"}, follow_redirects=True)
                 self.assertIn("Correção guardada com sucesso.", saved.text)
                 for page in (form, saved, professor.get(path)):
                     self.assertEqual(page.status_code, 200)
-                    self.assertIn(f'max="{maximum}"', page.text)
-                    self.assertIn(f'id="grade-limit">/ {label}</span>', page.text)
+                    self.assertIn('max="100"', page.text)
+                    self.assertIn('id="grade-limit">%</span>', page.text)
+                    self.assertIn(f"A cotação da pergunta é {label} pontos", page.text)
+                self.assertIn('value="50"', professor.get(path).text)
                 with self.session_factory() as session:
-                    self.assertEqual(session.get(QuestionCorrection, answer_id).grade, float(maximum))
+                    answer = session.get(QuestionCorrection, answer_id)
+                    self.assertAlmostEqual(answer.grade, expected_points)
+                    self.assertEqual(answer.grade_percentage, 50)
+                self.assertEqual(professor.post(path, data={"grade": "100"}).status_code, 303)
+                with self.session_factory() as session:
+                    answer = session.get(QuestionCorrection, answer_id)
+                    self.assertEqual(answer.grade, float(maximum))
+                    self.assertEqual(answer.grade_percentage, 100)
 
-    def test_grade_limit_is_rechecked_before_edits_and_cannot_be_overridden_by_the_browser(self):
+    def test_grade_percentage_is_bounded_and_recalculated_when_the_question_cotation_changes(self):
         self.store_answers_for_distribution(81001, [1])
         self.assign_professor(question_number=2)
         professor = self.professor_client(82002)
         path = "/answers/2/correct"
-        self.assertEqual(professor.post(path, data={"grade": "20", "comment": "Original"}).status_code, 303)
-        self.assertIn('max="60"', professor.get(path).text)
+        self.assertEqual(professor.post(path, data={"grade": "50", "comment": "Original"}).status_code, 303)
+        self.assertIn('max="100"', professor.get(path).text)
         self.grade_limits["81001"]["2"] = 42.5
-        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
-        for grade in ("50", "42.5000000000000001"):
+        self.assertIn("42,5 pontos", professor.get(path).text)
+        for grade in ("100.0000000000000001", "101"):
             result = professor.post(path, data={"grade": grade, "comment": "Alteração", "max_grade": "100"})
             self.assertEqual(result.status_code, 200)
-            self.assertIn("A classificação da pergunta 2 deve estar entre 0 e 42,5 pontos.", result.text)
+            self.assertIn("A percentagem deve ser um número finito entre 0 e 100.", result.text)
             self.assertIn(f'value="{grade}"', result.text)
             self.assertIn(">Alteração</textarea>", result.text)
         self.grade_delivery.assert_not_called()
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, 2)
-            self.assertEqual((answer.grade, answer.comment, answer.grade_revision, answer.synced_grade_revision),
-                             (20, "Original", 1, 0))
+            self.assertEqual(
+                (answer.grade, answer.grade_percentage, answer.comment,
+                 answer.grade_revision, answer.synced_grade_revision),
+                (30, 50, "Original", 1, 0),
+            )
+        self.assertEqual(
+            professor.post(path, data={"grade": "50", "comment": "Cotação atualizada"}).status_code,
+            303,
+        )
+        with self.session_factory() as session:
+            answer = session.get(QuestionCorrection, 2)
+            self.assertAlmostEqual(answer.grade, 21.25)
+            self.assertEqual(answer.grade_percentage, 50)
 
     def test_unavailable_grade_limit_preserves_input_and_allows_retry(self):
         self.store_answers_for_distribution(81001, [1])
@@ -1537,16 +1571,16 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assign_professor()
         professor = self.professor_client()
         path = "/answers/1/correct"
-        self.assertEqual(professor.post(path, data={"grade": "12", "comment": "Primeira correção"}).status_code, 303)
+        self.assertEqual(professor.post(path, data={"grade": "30", "comment": "Primeira correção"}).status_code, 303)
         with self.session_factory.begin() as session:
             answer = session.get(QuestionCorrection, 1)
             self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (12, 1, 0))
             answer.synced_grade_revision = 1  # Simulate confirmation of the first revision.
 
         updates = (
-            ("12.0", "Comentário revisto", 1, []),
-            ("14", "Nota revista", 2, [1]),
-            ("14.0", "Comentário final", 2, [1]),
+            ("30.0", "Comentário revisto", 1, []),
+            ("35", "Nota revista", 2, [1]),
+            ("35.0", "Comentário final", 2, [1]),
         )
         for grade, comment, revision, pending_ids in updates:
             with self.subTest(grade=grade, comment=comment):
@@ -1554,7 +1588,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 self.assertEqual(result.status_code, 303)
                 with self.session_factory() as session:
                     answer = session.get(QuestionCorrection, 1)
-                    self.assertEqual((answer.grade, answer.comment), (float(grade), comment))
+                    self.assertEqual((answer.grade, answer.comment), (float(grade) * 0.4, comment))
                     self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (revision, 1))
                     pending = session.scalars(select(QuestionCorrection.id).where(
                         QuestionCorrection.grade_revision > QuestionCorrection.synced_grade_revision,
@@ -1580,6 +1614,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 self.assertEqual(answer.comment, "Comentário local")
                 # Another edit committed while the first request was in flight.
                 answer.grade = 14
+                answer.grade_percentage = 35
                 answer.grade_revision = 2
             response = io.BytesIO()
             response.status = 204
@@ -1601,7 +1636,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
         self.grade_delivery.side_effect = TimeoutError
         result = self.professor_client().post("/answers/1/correct", data={
-            "grade": "12", "comment": "Guardado no Correction",
+            "grade": "30", "comment": "Guardado no Correction",
         }, follow_redirects=True)
         self.grade_delivery.assert_called_once()
         self.assertEqual(result.status_code, 200)
@@ -1652,7 +1687,7 @@ class CorrectionServiceTests(unittest.TestCase):
             f"http://grades.test/internal/exams/81001/sheets/1/questions/{question}/grade" for question in (1, 2)
         ])
         self.assertEqual([json.loads(delivery.data) for delivery in deliveries], [
-            {"grade": 0.0, "revision": "1"}, {"grade": 14.0, "revision": "1"},
+            {"grade": 0.0, "revision": "1"}, {"grade": 8.4, "revision": "1"},
         ])
         self.assertIn("1 nota pendente.", result.text)
         with self.session_factory() as session:
@@ -1660,7 +1695,7 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual([
                 (answer.grade, answer.comment, answer.grade_revision, answer.synced_grade_revision)
                 for answer in answers
-            ], [(0, "Comentário 1", 1, 0), (14, "Comentário 2", 1, 1)])
+            ], [(0, "Comentário 1", 1, 0), (8.4, "Comentário 2", 1, 1)])
 
         with patch.object(correction_service, "urlopen", side_effect=confirm) as outgoing:
             result = self.client.post(path, follow_redirects=True)
@@ -1707,7 +1742,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn(b"Professor: 82001.", response.data)
         self.assertIn(f'href="{path}"'.encode(), pending.get("/answers").data)
         self.assertEqual(files.get("/answers/1/page.pdf").status_code, 200)
-        self.assertEqual(professor.post(path, data={"grade": "10"}).status_code, 303)
+        self.assertEqual(professor.post(path, data={"grade": "25"}).status_code, 303)
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, 1)
             self.assertTrue(answer.evaluated)
@@ -1743,7 +1778,7 @@ class CorrectionServiceTests(unittest.TestCase):
         professor = self.professor_client()
         path = "/answers/1/correct"
         self.assertEqual(professor.post(path, data={
-            "grade": "10", "comment": "Original correction",
+            "grade": "25", "comment": "Original correction",
         }).status_code, 303)
         self.assertEqual(professor.get(path).status_code, 200)
         with self.session_factory.begin() as session:
