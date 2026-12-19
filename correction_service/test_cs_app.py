@@ -2527,6 +2527,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertIn("Pendente de atribuição", blocked.text)
         self.assertIn("O pedido continua pendente.", blocked.text)
         self.assertIn("Não há professores elegíveis associados a esta disciplina.", blocked.text)
+        self.assertNotIn("N?o foi poss?vel carregar os professores da disciplina.", blocked.text)
         self.assertNotIn('name="reviewer_id" required>', blocked.text)
 
         self.professors.append({"professor_id": "82005", "name": "Professor 82005"})
@@ -2539,6 +2540,32 @@ class CorrectionServiceTests(unittest.TestCase):
         with self.session_factory() as session:
             request = session.get(ReviewRequest, request_id)
             self.assertEqual((request.status, request.reviewer_id), ("assigned", 82005))
+
+    def test_review_page_distinguishes_unavailable_professor_lookup_from_empty_list(self):
+        self.store_graded_sheet()
+        with self.session_factory.begin() as session:
+            review_request = ReviewRequest(
+                exam_id=81001, sheet_id=41, status="requested",
+                requested_at=correction_service.current_utc_time(),
+            )
+            session.add(review_request)
+            session.flush()
+            answers = session.scalars(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.sheet_id == 41,
+            )).all()
+            session.add_all(
+                QuestionReview(review_request_id=review_request.id, question_correction_id=answer.id)
+                for answer in answers
+            )
+
+        self.professors = None
+        unavailable = self.client.get("/reviews")
+        self.assertEqual(unavailable.status_code, 200)
+        self.assertIn("O pedido continua pendente.", unavailable.text)
+        self.assertIn("N\u00e3o foi poss\u00edvel carregar os professores da disciplina.", unavailable.text)
+        self.assertNotIn("N\u00e3o h\u00e1 professores eleg\u00edveis associados a esta disciplina.", unavailable.text)
+        self.assertNotIn('name="reviewer_id" required>', unavailable.text)
 
     def test_reviewers_are_excluded_per_sheet_not_per_exam(self):
         self.store_graded_sheet(sheet_id=41)

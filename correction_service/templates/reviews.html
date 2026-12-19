@@ -19,7 +19,9 @@
                 {% endfor %}
               </select>
             </label>
-            {% if not review.eligible_professors %}
+            {% if review.professor_lookup_unavailable %}
+              <p>O pedido continua pendente. Não foi possível carregar os professores da disciplina. Tenta novamente.</p>
+            {% elif not review.eligible_professors %}
               <p>O pedido continua pendente. Não há professores elegíveis associados a esta disciplina. Quando um professor que não participou na correção inicial for associado, poderá ser escolhido aqui.</p>
             {% endif %}
             <button type="submit"{% if not review.eligible_professors %} disabled{% endif %}>Atribuir professor relator</button>

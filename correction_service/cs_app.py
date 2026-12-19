@@ -1298,11 +1298,14 @@ def create_app(database_url=None):
             for review_request in review_requests:
                 exam = exams.get(str(review_request.exam_id))
                 professors = []
+                professor_lookup_unavailable = False
                 if exam is not None:
                     course_id = exam["course_id"]
                     if course_id not in professors_by_course:
                         professors_by_course[course_id] = load_professor_options(app, course_id)
-                    professors = professors_by_course[course_id] or []
+                    course_professors = professors_by_course[course_id]
+                    professor_lookup_unavailable = course_professors is None
+                    professors = course_professors or []
                 items = review_items(session, review_request.id)
                 original_ids = {str(owner) for owner in review_corrector_ids(items)}
                 request_rows.append({
@@ -1321,6 +1324,7 @@ def create_app(database_url=None):
                     "requested_at": review_request.requested_at.strftime("%d/%m/%Y %H:%M UTC"),
                     "assignable": review_request.status in ("requested", "assigned")
                     and len(items) == 4 and not any(review.grade is not None for review, _ in items),
+                    "professor_lookup_unavailable": professor_lookup_unavailable,
                     "eligible_professors": [
                         professor for professor in professors if professor["professor_id"] not in original_ids
                     ],
