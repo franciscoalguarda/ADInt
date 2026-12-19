@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
 
@@ -186,12 +186,6 @@ def create_app(database_url=None):
         if app.config["DATABASE_URL"].startswith("sqlite") else {},
     )
     Base.metadata.create_all(engine)
-    with engine.begin() as connection:
-        grade_columns = {column["name"] for column in inspect(connection).get_columns("question_grades")}
-        if "reviewed" not in grade_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE question_grades ADD COLUMN reviewed BOOLEAN NOT NULL DEFAULT 0"
-            )
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     app.extensions["grades_engine"] = engine
     app.extensions["grades_session_factory"] = Session
@@ -293,7 +287,7 @@ def create_app(database_url=None):
             url, headers={"Authorization": f"Bearer {secret}"},
         )
         expected_fields = {
-            "published", "release_at", "review_deadline", "review_open",
+            "published", "unavailable", "release_at", "review_deadline", "review_open",
             "review_available", "review_status", "reviewed",
         }
         if (
@@ -301,7 +295,7 @@ def create_app(database_url=None):
             or not isinstance(payload, dict)
             or payload.keys() != expected_fields
             or any(not isinstance(payload[field], bool) for field in (
-                "published", "review_open", "review_available", "reviewed",
+                "published", "unavailable", "review_open", "review_available", "reviewed",
             ))
             or payload["review_status"] not in (
                 None, "requested", "assigned", "in_progress", "awaiting_sync", "completed",
@@ -338,6 +332,9 @@ def create_app(database_url=None):
                     continue
                 release_state = release_states[release_state_index]
                 release_state_index += 1
+                if release_state["unavailable"]:
+                    results.append({**exam, "status": "unavailable"})
+                    continue
                 if not release_state["published"]:
                     release_at = release_state["release_at"]
                     release_display = None
@@ -369,7 +366,7 @@ def create_app(database_url=None):
                     "missing_questions": result["missing_questions"],
                     "total_grade": result["total_grade"],
                     "review_status": release_state["review_status"],
-                    "reviewed": result["reviewed"] and release_state["reviewed"],
+                    "reviewed": result["reviewed"],
                     "review_available": release_state["review_available"],
                     "review_open": release_state["review_open"],
                     "grade_display": (
@@ -447,7 +444,7 @@ def create_app(database_url=None):
             return render_service_error(
                 503, "Não foi possível calcular a classificação desta prova.",
             )
-        if result["status"] != "complete" or not release_state["review_available"]:
+        if result["status"] != "complete" or release_state["unavailable"] or not release_state["review_available"]:
             return render_service_error(
                 409, "A revisão não está disponível para esta prova.",
             )
@@ -465,11 +462,10 @@ def create_app(database_url=None):
             url,
             headers={
                 "Authorization": f"Bearer {secret}",
-                "Content-Type": "application/json",
             },
             accept="application/json",
             method="POST",
-            data=json.dumps({"student_id": str(student_id)}).encode("utf-8"),
+            data=b"",
         )
         if status == 409:
             return render_service_error(
@@ -513,7 +509,7 @@ def create_app(database_url=None):
             if sheet_id is None:
                 abort(404)
             release_state = load_release_state(exam_id, sheet_id)
-            if not release_state["published"]:
+            if not release_state["published"] or release_state["unavailable"]:
                 abort(409)
             with Session() as session:
                 result = sheet_grade_result(session, exam_id, sheet_id)
@@ -524,7 +520,7 @@ def create_app(database_url=None):
                 raise ServiceUnavailableError("correction_credentials_unavailable")
             correction_url = (
                 f"{app.config['CORRECTION_URL'].rstrip('/')}/internal/exams/"
-                f"{exam_id}/sheets/{sheet_id}/correction.pdf"
+                f"{exam_id}/sheets/{sheet_id}/correction.pdf?version={'review' if result['reviewed'] else 'original'}"
             )
             status, content_type, contents = request_service_response(
                 correction_url,

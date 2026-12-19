@@ -79,9 +79,9 @@ Na inscrição rápida, o formulário envia `action=enroll_course`. O Admin usa 
 
 | Destino e operação | Chamador autorizado | Pedido | Resposta |
 | --- | --- | --- | --- |
-| Admin · `GET /internal/exams` (C02, D01) | Exam Presence para apresentar a lista de provas e Correction para selecionar e validar o exame na atribuição | Sem corpo. | Lista JSON ordenada pela data e hora de início, com desempate por `exam_id`. Cada exame inclui `exam_id`, `exam_date` em ISO 8601 com o desvio UTC de Lisboa, `course_id` e `course_name`. Devolve `[]` se não houver exames. |
-| Admin · `GET /internal/exams/{exam_id}` | Correction em PR_2. Integração prevista com Grades. | ID decimal positivo de 64 bits na rota, sem zeros iniciais. | `200` com os quatro campos da listagem, `max_grade` e `question_max_grades`. Um identificador inválido ou um exame inexistente devolve `404` com `{"error":"exam_not_found"}`. |
-| Admin · `GET /internal/exams/{exam_id}/enrollments/{student_id}` (C02) | Exam Presence ao confirmar uma entrega | IDs na rota | `200` com `enrolled` booleano para um exame existente. Devolve `404` com `error: exam_not_found` para um exame inexistente ou ID fora do intervalo. Devolve `400` com `error: invalid_student_id` se o ID do aluno estiver fora do intervalo. |
+| Admin · `GET /internal/exams` (C02, D01) | Exam Presence para apresentar a lista de provas e Correction para selecionar e validar o exame na atribuição | Sem corpo. | Lista JSON ordenada pela data e hora de início, com desempate por `exam_id`. Cada exame inclui `exam_id`, `exam_date`, `end_date` e `close_attendance_date` em ISO 8601 com o desvio UTC de Lisboa, `course_id` e `course_name`. Devolve `[]` se não houver exames. |
+| Admin · `GET /internal/exams/{exam_id}` | Correction em PR_2. Integração prevista com Grades. | ID decimal positivo de 64 bits na rota, sem zeros iniciais. | `200` com os seis campos da listagem, `max_grade` e `question_max_grades`. Um identificador inválido ou um exame inexistente devolve `404` com `{"error":"exam_not_found"}`. |
+| Admin · `GET /internal/exams/{exam_id}/enrollments/{student_id}` (C02) | Exam Presence ao confirmar uma entrega | IDs na rota | `200` com `enrolled` booleano, `exam_date` e `close_attendance_date` com desvio UTC de Lisboa. Devolve `404` com `error: exam_not_found` para um exame inexistente ou ID fora do intervalo. Devolve `400` com `error: invalid_student_id` se o ID do aluno estiver fora do intervalo. |
 | Admin · `GET /internal/exams/{exam_id}/sheets/{sheet_id}` (C02/D06) | Exam Presence na entrega e Correction ao importar uma digitalização | IDs na rota. O Admin consulta o Printing por XML-RPC. | `200` com `exam_id`, `sheet_id` e `course_id` em texto decimal. Devolve `400` com `invalid_sheet_id`, `404` com `exam_not_found` ou `sheet_not_found`, `422` com `sheet_exam_mismatch` ou `sheet_course_mismatch`, ou `503` com `printing_unavailable`. |
 | Admin · `GET /internal/students/{student_id}/enrollments` (D04, reutilização prevista na D13) | Chamador interno com contexto assinado do aluno autenticado | `student_id` na rota, igual ao ID no contexto assinado | `200` com os exames em que o aluno está inscrito, incluindo provas futuras. Cada exame tem `exam_id`, `exam_date` em ISO 8601 com o desvio UTC de Lisboa, `course_id` e `course_name`. A ordem é pela data e hora, com desempate por `exam_id`. Sem inscrições devolve `[]`. Um ID fora do intervalo devolve `400 invalid_student_id`. Um contexto inválido ou de outro aluno devolve `403`. |
 | Printing · `get_sheet_exam(sheet_id)` em `POST /RPC2` ou `POST /` (C02) | Admin, por XML-RPC | `sheet_id` extraído do QR da capa, enviado como texto decimal. | `sheet_id`, `exam_id` e `course_id` como texto decimal. Falha XML-RPC `1` para um ID inválido e `2` para um caderno desconhecido. |
@@ -114,13 +114,14 @@ As operações de estatísticas E01 nesta tabela são propostas e ainda não est
 | Destino e operação proposta | Chamador autorizado | Pedido | Resposta |
 | --- | --- | --- | --- |
 | Exam Presence · `GET /internal/exams/{exam_id}/students/{student_id}/presence` (D13) | Grades com `EXAM_PRESENCE_PROXY_SECRET` | IDs positivos de 64 bits na rota | `200` com `sheet_id` apenas, sem número civil; `404 presence_not_found` sem entrega; `400 invalid_request`, `403 forbidden` ou `503 presence_unavailable` para pedido inválido, credencial recusada ou segredo indisponível. |
+| Exam Presence · `GET /internal/exams/{exam_id}/delivered-sheets` | Correction com `EXAM_PRESENCE_PROXY_SECRET` | Exame na rota | `200` com `sheet_ids` (lista de IDs em texto). |
 | Exam Presence · `GET /internal/exams/{exam_id}/presence-stats` (E01) | Admin | `exam_id` na rota | `present_count`, número de alunos com presença confirmada. |
 | Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade` (D10 e D11) | Correction com credencial `GRADES_CORRECTION_SECRET` | Referência na rota, `grade` como pontos numéricos já convertidos da percentagem do professor e `revision` positiva como texto decimal | `204` após gravação, repetição idêntica ou receção de uma revisão mais antiga. A mesma revisão com valor diferente dá `409 revision_conflict`. |
 | Grades · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/result` (D12) | Chamador interno com credencial `GRADES_CORRECTION_SECRET` | IDs positivos de 64 bits na rota; sem corpo | `200` com `status`, `missing_questions` e `total_grade`. O total só existe quando Q1–Q4 estão guardadas; zero conta como nota. `400 invalid_request` para IDs inválidos, `403 forbidden` para credencial recusada, `503 service_unavailable` sem segredo e `422 grade_total_overflow` se a soma não for finita. |
 | Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/review` | Correction com `GRADES_CORRECTION_SECRET` | `{ "grades": [{ "question_number": 1, "grade": 12.5 }, ...] }`, exatamente Q1–Q4 | Atualiza as quatro notas e incrementa as revisões numa transação. `204` para gravação ou repetição idêntica; `400 invalid_request`, `403 forbidden`, `409 grades_incomplete`, `409 review_conflict` ou `503 service_unavailable`. |
-| Correction · `GET /internal/exams/{exam_id}/release-state` | Grades com `GRADES_CORRECTION_SECRET` | `sheet_id` opcional na query string | Estado de publicação, prazo de revisão e, se enviado o caderno, disponibilidade/estado do pedido. |
-| Correction · `POST /internal/exams/{exam_id}/sheets/{sheet_id}/review-request` | Grades com `GRADES_CORRECTION_SECRET` | `{ "student_id": "<id>" }`; o Grades deriva o caderno da presença autenticada | Regista um pedido do aluno. `409 review_not_available` fora do prazo ou sem quatro correções prontas; `409 review_already_requested` para um pedido existente; `400 invalid_request`, `403 forbidden` ou `503` conforme a validação/autenticação. |
-| Correction · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/correction.pdf` (D13) | Grades com `GRADES_CORRECTION_SECRET`, após confirmar inscrição, presença e notas completas | `exam_id`, `sheet_id` na rota | `200 application/pdf`, quatro páginas com respostas anonimizadas, classificações e comentários finais. Após revisão concluída, usa as notas e os comentários revistos. `404` sem caderno completo, `409` se alguma correção não estiver avaliada/sincronizada, `422` se um comentário não couber, `403` com credencial recusada ou `503` sem segredo. |
+| Correction · `GET /internal/exams/{exam_id}/release-state` | Grades com `GRADES_CORRECTION_SECRET` | `sheet_id` opcional na query string | Estado de publicação, indicador booleano `unavailable`, prazo de revisão e, se enviado o caderno, disponibilidade/estado do pedido. |
+| Correction · `POST /internal/exams/{exam_id}/sheets/{sheet_id}/review-request` | Grades com `GRADES_CORRECTION_SECRET` | `Corpo vazio`; o Grades deriva o caderno da presença autenticada | Regista um pedido do aluno. `409 review_not_available` fora do prazo ou sem quatro correções prontas; `409 review_already_requested` para um pedido existente; `400 invalid_request`, `403 forbidden` ou `503` conforme a validação/autenticação. |
+| Correction · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/correction.pdf` (D13) | Grades com `GRADES_CORRECTION_SECRET`, após confirmar inscrição, presença e notas completas | `exam_id`, `sheet_id` na rota e `version` na consulta | `200 application/pdf`, quatro páginas com respostas anonimizadas, classificações e comentários finais. O Grades indica `version=original` ou `version=review` conforme as notas publicadas; a versão revista usa o PDF preparado antes do envio do lote. `404` sem caderno completo, `409` se alguma correção não estiver avaliada/sincronizada, `422` se um comentário não couber, `403` com credencial recusada ou `503` sem segredo. |
 | Correction · `GET /internal/exams/{exam_id}/scan-stats` (E01) | Admin | `exam_id` na rota | `complete_pdf_count` e `missing_pages_pdf_count`, por ficheiro distinto. Um ficheiro com falta confirmada conta uma vez. |
 | Grades · `GET /internal/exams/{exam_id}/grade-stats` (E01) | Admin | `exam_id` na rota | `corrected_sheet_count`, número de cadernos com as quatro notas confirmadas. Zero é uma nota válida. |
 
@@ -136,19 +137,22 @@ O administrador pode reenviar as notas pendentes a partir de `POST /correction/g
 
 No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do aluno ao `sheet_id`. Para AD_6, propõe-se que o Admin combine as contagens recebidas com o número de inscritos obtido localmente em `Enrollment`.
 
-Na publicação de resultados, o administrador agenda uma data futura no Correction
-depois de todos os cadernos identificados estarem corrigidos e sincronizados e
-de confirmar a análise das páginas não identificadas. Essa confirmação não
-importa respostas. O instante é guardado em UTC; o formulário usa a hora local
-do servidor. Se houver notas pendentes na data agendada, a publicação de todo
-o exame é adiada até à última sincronização confirmada. O Grades oculta os
-resultados e o PDF até à publicação efetiva. Durante os sete dias seguintes, o
-aluno autenticado pode pedir uma revisão do próprio caderno uma vez por exame.
-O administrador atribui cada questão a um professor diferente do corretor
-original. O revisor vê a resposta anonimizada, sem a classificação nem o
-comentário anteriores. O Correction preserva as duas avaliações e só envia as
-quatro novas notas depois de todas estarem prontas; o Grades substitui-as numa
-única transação. O resultado atualizado é identificado como «Nota de revisão».
+O Admin guarda end_date e close_attendance_date, calculadas a partir de durações ou introduzidas diretamente no formulário. A consulta de inscrição inclui exam_date e close_attendance_date; novas presenças só são aceites nesse intervalo. O Correction consulta os cadernos entregues no Exam Presence. Após o prazo de presenças definido no Admin, o administrador
+regista ocorrências para os cadernos extraviados, danificados
+ou incompletos. O agendamento exige que os cadernos entregues e os identificados
+na digitalização estejam corrigidos e sincronizados ou tenham uma ocorrência.
+A publicação efetiva verifica as revisões pendentes dos cadernos regulares.
+O aluno com ocorrência por resolver vê «Resultado indisponível»; o motivo fica
+reservado à gestão. Se o caderno for posteriormente recuperado, pode ser
+digitalizado e corrigido após a publicação dos restantes, com prazo de revisão
+de sete dias a contar da publicação individual.
+
+O pedido ao Correction usa apenas exame e caderno. O administrador atribui uma
+revisão completa a um professor relator elegível que não tenha corrigido o
+caderno inicialmente. O Correction preserva as avaliações originais, prepara
+o PDF revisto e envia as quatro novas notas num lote. O Grades escolhe o PDF
+pela marca de revisão da classificação guardada. Uma confirmação perdida pode
+ser repetida com a mesma versão do PDF.
 
 ### Log
 
@@ -180,7 +184,7 @@ O Proxy encaminha as operações públicas previstas nesta tabela. Um pedido do 
 | Correction · `GET /answers/{answer_id}/page.pdf` ou `.png` (PR_2) | Proxy com sessão no papel `Professor` | O Proxy expõe a página anonimizada em `/correction/answers/{answer_id}/page.pdf` ou `.png` e envia uma assinatura para a consulta de ficheiros. O Correction devolve `404` quando a resposta não existe ou a questão não está atribuída ao professor. |
 | Correction · `GET/POST /answers/{answer_id}/correct` e `GET /answers/{answer_id}/correct/success` (PR_2) | Proxy com sessão no papel `Professor` | O Proxy expõe o formulário e a confirmação em `/correction/answers/{answer_id}/correct` e `/correction/answers/{answer_id}/correct/success`. A submissão aceita `grade` como percentagem entre 0 e 100 e `comment`. O Correction verifica a atribuição ao abrir o formulário e na mesma transação que guarda a correção. |
 | Correction · `GET /answers/corrected` (PR_3) | Proxy com sessão no papel `Professor` | O Proxy expõe a listagem em `/correction/answers/corrected`. O Correction valida a assinatura e apresenta as respostas já corrigidas das questões atribuídas ao professor, com nota, comentário e ligação para reabrir a correção. |
-| Correction · `POST /results/publication`, `GET/POST /reviews` (publicação/revisão) | `Administrator` | O administrador agenda a publicação e atribui manualmente cada questão dos pedidos de revisão a um segundo professor. |
+| Correction · `GET/POST /results/publication`, `GET/POST /reviews` (publicação/revisão) | `Administrator` | Após o prazo de presenças definido no Admin, o administrador regista ocorrências, agenda a publicação e atribui cada revisão a um professor relator. |
 | Correction · `GET /review-answers` e `GET/POST /review-answers/{review_id}/correct` | Proxy com sessão no papel `Professor` | O revisor só vê questões que lhe foram atribuídas; a página anonimizada não apresenta a classificação nem o comentário original. |
 | Grades · `GET /results`, `POST /results/{exam_id}/review` e `GET /results/{exam_id}/resolution.pdf` (D13, ST_2, ST_3) | `Student` autenticado no Proxy; o Proxy assina o ID da sessão para o Grades | `GET /results` lista todas as inscrições devolvidas pelo Admin, oculta resultados até à publicação, mostra ausência de entrega ou questões por corrigir e apresenta o total apenas com Q1–Q4. O pedido de revisão não recebe `sheet_id` do navegador: confirma inscrição e presença e permite um pedido até sete dias após a publicação. O botão PDF envia apenas `exam_id`; a rota rejeita `student_id` ou `sheet_id` na query string e volta a confirmar inscrição e presença antes de pedir o PDF ao Correction. |
 

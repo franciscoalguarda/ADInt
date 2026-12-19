@@ -12,11 +12,14 @@ class Exam(Base):
     __tablename__ = "exams"
     __table_args__ = (
         CheckConstraint("course_id > 0"),
+        CheckConstraint("date < end_date AND end_date <= close_attendance_date"),
         *(CheckConstraint(f"{field} > 0 AND {field} <= {float_info.max}") for field in QUESTION_GRADE_FIELDS),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     date = Column(DateTime, nullable=False)
+    end_date = Column(DateTime, nullable=False)
+    close_attendance_date = Column(DateTime, nullable=False)
     course_id = Column(Integer, nullable=False)
     course = Column(String(200), nullable=False)
     enrollment_deadline = Column(DateTime, nullable=False)

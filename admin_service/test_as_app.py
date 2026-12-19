@@ -63,6 +63,7 @@ class AdminServiceTests(unittest.TestCase):
         self.exam_form = {
             "course_id": "7", "date": self.exam_start.isoformat(timespec="minutes"),
             "enrollment_deadline": self.enrollment_deadline.isoformat(timespec="minutes"),
+            "time_mode": "duration", "duration_minutes": "120", "attendance_tolerance_minutes": "30",
         }
 
     def tearDown(self):
@@ -129,6 +130,7 @@ class AdminServiceTests(unittest.TestCase):
             self.exam_form = {
                 "course_id": "8", "date": "2030-07-15T15:00",
                 "enrollment_deadline": "2030-07-15T14:00",
+                "time_mode": "duration", "duration_minutes": "120", "attendance_tolerance_minutes": "30",
             }
             exam_id = self.schedule_exam()
         morning_exam = datetime(2030, 7, 15, 9)
@@ -139,22 +141,24 @@ class AdminServiceTests(unittest.TestCase):
             session.add_all([
                 Exam(
                     id=3, course_id=9, course="Português", date=morning_exam,
-                    enrollment_deadline=morning_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
+                    enrollment_deadline=morning_exam - timedelta(hours=1), end_date=morning_exam + timedelta(hours=2), close_attendance_date=morning_exam + timedelta(minutes=150), **TEST_QUESTION_GRADES,
                 ),
                 Exam(
                     id=2, course_id=8, course="Matemática A", date=morning_exam,
-                    enrollment_deadline=morning_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
+                    enrollment_deadline=morning_exam - timedelta(hours=1), end_date=morning_exam + timedelta(hours=2), close_attendance_date=morning_exam + timedelta(minutes=150), **TEST_QUESTION_GRADES,
                 ),
                 Exam(
                     id=large_id, course_id=8, course="Matemática A", date=winter_exam,
-                    enrollment_deadline=winter_exam - timedelta(hours=1), **TEST_QUESTION_GRADES,
+                    enrollment_deadline=winter_exam - timedelta(hours=1), end_date=winter_exam + timedelta(hours=2), close_attendance_date=winter_exam + timedelta(minutes=150), **TEST_QUESTION_GRADES,
                 ),
             ])
 
         response = self.client.get("/internal/exams")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), [
-            {"exam_id": str(identifier), "exam_date": exam_date, "course_id": course_id, "course_name": course}
+            {"exam_id": str(identifier), "exam_date": exam_date, "course_id": course_id, "course_name": course,
+             "end_date": (datetime.fromisoformat(exam_date) + timedelta(hours=2)).isoformat(),
+             "close_attendance_date": (datetime.fromisoformat(exam_date) + timedelta(minutes=150)).isoformat()}
             for identifier, exam_date, course_id, course in (
                 (large_id, "2030-01-15T10:00:00+00:00", "8", "Matemática A"),
                 (2, "2030-07-15T09:00:00+01:00", "8", "Matemática A"),
@@ -177,7 +181,7 @@ class AdminServiceTests(unittest.TestCase):
             ):
                 session.add(Exam(
                     id=exam_id, course_id=course_id, course=TEST_COURSES[course_id],
-                    date=starts_at, enrollment_deadline=starts_at - timedelta(hours=1), **TEST_QUESTION_GRADES,
+                    date=starts_at, enrollment_deadline=starts_at - timedelta(hours=1), end_date=starts_at + timedelta(hours=2), close_attendance_date=starts_at + timedelta(minutes=150), **TEST_QUESTION_GRADES,
                 ))
             session.flush()
             session.add_all([
@@ -251,7 +255,7 @@ class AdminServiceTests(unittest.TestCase):
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add(Exam(
-                id=2, date=self.exam_start, course_id=9, course="Português", enrollment_deadline=self.enrollment_deadline,
+                id=2, date=self.exam_start, course_id=9, course="Português", enrollment_deadline=self.enrollment_deadline, end_date=self.exam_start + timedelta(hours=2), close_attendance_date=self.exam_start + timedelta(minutes=150),
                 **TEST_QUESTION_GRADES,
             ))
 
@@ -263,7 +267,8 @@ class AdminServiceTests(unittest.TestCase):
             with self.subTest(exam_id=requested_exam, student_id=requested_student):
                 response = self.client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.get_json(), {"enrolled": expected})
+                self.assertEqual(response.get_json()["enrolled"], expected)
+                self.assertEqual(datetime.fromisoformat(response.json["close_attendance_date"]).replace(tzinfo=None), self.exam_start + timedelta(minutes=150))
 
     def test_internal_enrollment_distinguishes_invalid_ids_and_missing_exams(self):
         exam_id = self.schedule_exam()
@@ -894,7 +899,7 @@ class AdminServiceTests(unittest.TestCase):
         session_factory = self.app.extensions["admin_session_factory"]
         with session_factory.begin() as session:
             session.add(Exam(
-                id=exam_id, date=self.exam_start, course_id=7, course="Algorithms", enrollment_deadline=self.enrollment_deadline,
+                id=exam_id, date=self.exam_start, course_id=7, course="Algorithms", enrollment_deadline=self.enrollment_deadline, end_date=self.exam_start + timedelta(hours=2), close_attendance_date=self.exam_start + timedelta(minutes=150),
                 **TEST_QUESTION_GRADES,
             ))
             session.flush()
@@ -1640,13 +1645,29 @@ class AdminServiceTests(unittest.TestCase):
         with self.app.extensions["admin_session_factory"]() as session:
             self.assertIsNone(session.scalar(select(Exam.id)))
 
+    def test_schedule_modes_store_equivalent_exam_times_and_reject_invalid_order(self):
+        end = self.exam_start + timedelta(minutes=120)
+        closing = end + timedelta(minutes=30)
+        dates = {**self.exam_form, "time_mode": "dates", "end_date": end.isoformat(timespec="minutes"),
+                 "close_attendance_date": closing.isoformat(timespec="minutes"), "max_grade": "20"}
+        self.assertEqual(self.client.post("/exams/schedule", data=dates).status_code, 302)
+        self.schedule_exam()
+        for invalid in ({**dates, "end_date": self.exam_form["date"]},
+                        {**dates, "close_attendance_date": self.exam_form["date"]},
+                        {**self.exam_form, "duration_minutes": "0", "max_grade": "20"}):
+            self.assertEqual(self.client.post("/exams/schedule", data=invalid).status_code, 200)
+        with self.app.extensions["admin_session_factory"]() as session:
+            exams = session.scalars(select(Exam)).all()
+            self.assertEqual(len(exams), 2)
+            self.assertTrue(all(exam.end_date == end and exam.close_attendance_date == closing for exam in exams))
+
     def test_database_requires_four_positive_finite_grades(self):
         for field in TEST_QUESTION_GRADES:
             for value in (None, 0, -1, float("inf")):
                 with self.subTest(field=field, value=value), self.assertRaises(IntegrityError):
                     with self.app.extensions["admin_session_factory"].begin() as session:
                         session.add(Exam(
-                            date=self.exam_start, enrollment_deadline=self.enrollment_deadline,
+                            date=self.exam_start, enrollment_deadline=self.enrollment_deadline, end_date=self.exam_start + timedelta(hours=2), close_attendance_date=self.exam_start + timedelta(minutes=150),
                             course_id=7, course="Algorithms", **{**TEST_QUESTION_GRADES, field: value},
                         ))
 
@@ -1663,7 +1684,7 @@ class AdminServiceTests(unittest.TestCase):
             (metadata[1], 200, {"1": 40, "2": 60, "3": 30, "4": 70}),
         ):
             with self.subTest(exam_id=exam["exam_id"]):
-                self.assertEqual(set(exam), {"exam_id", "exam_date", "course_id", "course_name"})
+                self.assertEqual(set(exam), {"exam_id", "exam_date", "course_id", "course_name", "end_date", "close_attendance_date"})
                 response = self.client.get(f"/internal/exams/{exam['exam_id']}")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_json(), {**exam, "max_grade": maximum, "question_max_grades": limits})
@@ -1672,7 +1693,7 @@ class AdminServiceTests(unittest.TestCase):
         exam_id = 2**63 - 1
         with self.app.extensions["admin_session_factory"].begin() as session:
             session.add(Exam(
-                id=exam_id, date=self.exam_start, enrollment_deadline=self.enrollment_deadline,
+                id=exam_id, date=self.exam_start, enrollment_deadline=self.enrollment_deadline, end_date=self.exam_start + timedelta(hours=2), close_attendance_date=self.exam_start + timedelta(minutes=150),
                 course_id=7, course="Algorithms", question_1_max_grade=0.1, question_2_max_grade=0.1,
                 question_3_max_grade=0.1, question_4_max_grade=0.3,
             ))

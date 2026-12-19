@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, jsonify, render_template, request
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
@@ -210,6 +210,14 @@ def validate_delivery(exam_id, civil_id_number, qr):
     if not enrolled:
         raise DeliveryValidationError("student_not_enrolled", 422)
 
+    try:
+        starts_at = datetime.fromisoformat(enrollment["exam_date"])
+        closes_at = datetime.fromisoformat(enrollment["close_attendance_date"])
+        if starts_at.utcoffset() is None or closes_at.utcoffset() is None or starts_at >= closes_at:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise DeliveryValidationError("admin_unavailable", 503)
+
     sheet = read_admin_data(f"{exam_path}/sheets/{sheet_id}", {
         "exam_not_found": 404,
         "sheet_not_found": 404,
@@ -226,10 +234,10 @@ def validate_delivery(exam_id, civil_id_number, qr):
     return StudentExamAttendance(
         exam_id=selected_exam_id, student_id=student_id, sheet_id=sheet_id,
         civil_id_number=civil_id_number,
-    )
+    ), starts_at, closes_at
 
 
-def save_attendance(attendance):
+def save_attendance(attendance, starts_at, closes_at):
     """Persist a validated delivery and return its status and stored record."""
     statement = insert(StudentExamAttendance).values(
         exam_id=attendance.exam_id,
@@ -239,6 +247,15 @@ def save_attendance(attendance):
     ).on_conflict_do_nothing()
 
     with Session.begin() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        stored = session.get(StudentExamAttendance, (attendance.exam_id, attendance.student_id))
+        if stored is not None and stored.sheet_id == attendance.sheet_id:
+            return 200, stored
+        now = datetime.now(timezone.utc)
+        if now < starts_at:
+            raise DeliveryValidationError("attendance_not_started", 409)
+        if now >= closes_at:
+            raise DeliveryValidationError("attendance_closed", 409)
         result = session.execute(statement)
         stored = session.get(StudentExamAttendance, (attendance.exam_id, attendance.student_id))
         if stored is None:
@@ -321,8 +338,8 @@ def register_presence():
         return jsonify(error="invalid_request"), 400
 
     try:
-        delivery = validate_delivery(payload["exam_id"], payload["civil_id_number"], payload["qr"])
-        status, attendance = save_attendance(delivery)
+        delivery, starts_at, closes_at = validate_delivery(payload["exam_id"], payload["civil_id_number"], payload["qr"])
+        status, attendance = save_attendance(delivery, starts_at, closes_at)
     except DeliveryValidationError as error:
         return jsonify(error=error.code), error.status
     except OperationalError:
@@ -336,6 +353,22 @@ def register_presence():
     )
     response.headers["Cache-Control"] = "no-store"
     return response, status
+
+
+@app.get("/internal/exams/<int:exam_id>/delivered-sheets")
+def delivered_sheets(exam_id):
+    if error := proxy_access_error():
+        return error
+    if not 0 < exam_id <= MAX_IDENTIFIER or request.get_data():
+        return jsonify(error="invalid_request"), 400
+    with Session.begin() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        sheets = session.scalars(select(StudentExamAttendance.sheet_id).where(
+            StudentExamAttendance.exam_id == exam_id,
+        ).order_by(StudentExamAttendance.sheet_id)).all()
+    response = jsonify(sheet_ids=[str(sheet_id) for sheet_id in sheets])
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get(

@@ -93,7 +93,7 @@ incompleta, indica as questões em falta.
 assinado do Proxy. O navegador não escolhe o `student_id` nem o `sheet_id`.
 O resultado e o botão «Abrir PDF» só aparecem depois da publicação efetiva
 no Correction e quando Q1–Q4 estão guardadas no Grades. A publicação é adiada
-para todo o exame enquanto houver notas por sincronizar. Dentro dos
+enquanto houver notas por sincronizar de cadernos regulares. Para cadernos com ocorrência por resolver é apresentado «Resultado indisponível», sem indicação do motivo. Dentro dos
 sete dias após a publicação efetiva, o aluno pode pedir uma revisão do seu caderno se
 as quatro correções estiverem disponíveis e ainda não existir um pedido.
 Enquanto a revisão decorre, as notas publicadas continuam visíveis.
@@ -112,7 +112,7 @@ Grades. Os dados privados não são guardados em cache.
 Quando a revisão está concluída, as quatro notas novas substituem as anteriores
 no Grades numa única transação. Cada nota fica marcada como revista, o total é
 recalculado com esses valores e o resultado identifica «Nota de revisão». O PDF
-passa a apresentar a classificação e o comentário do segundo corretor.
+é pedido ao Correction com a versão correspondente à marca de revisão das notas. A revisão só é enviada depois de o PDF estar preparado, permitindo repetir uma confirmação perdida.
 
 ### Gravação atómica de uma revisão
 

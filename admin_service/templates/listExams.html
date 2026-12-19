@@ -8,7 +8,7 @@
     <table>
       <thead>
         <tr>
-          <th>Identificador do exame</th><th>Data e hora do exame</th>
+          <th>Identificador do exame</th><th>Início do exame</th><th>Fim do exame</th><th>Fecho das presenças</th>
           <th>Fecho das inscrições</th><th>Disciplina</th><th>Opções</th>
         </tr>
       </thead>
@@ -17,6 +17,8 @@
           <tr>
             <td>{{ exam.id }}</td>
             <td>{{ exam | exam_schedule }}</td>
+            <td>{{ exam.end_date.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>{{ exam.close_attendance_date.strftime('%Y-%m-%d %H:%M') }}</td>
             <td>{{ exam.enrollment_deadline.strftime('%Y-%m-%d %H:%M') }}</td>
             <td>{{ exam.course }}</td>
             <td class="actions">

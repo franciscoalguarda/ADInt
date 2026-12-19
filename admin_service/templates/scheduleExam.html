@@ -31,6 +31,31 @@
       <input id="date" name="date" type="datetime-local" required aria-describedby="schedule-time-help"
              value="{{ request.form.get('date', '') }}">
     </label>
+    <fieldset class="grades">
+      <legend>Horário do exame e das presenças</legend>
+      <label>Modo
+        <select id="time-mode" name="time_mode">
+          <option value="duration"{% if request.form.get('time_mode', 'duration') == 'duration' %} selected{% endif %}>Por duração</option>
+          <option value="dates"{% if request.form.get('time_mode') == 'dates' %} selected{% endif %}>Por data e hora</option>
+        </select>
+      </label>
+      <div id="duration-fields">
+        <label>Duração do exame (minutos)
+          <input name="duration_minutes" type="number" min="1" step="1" value="{{ request.form.get('duration_minutes', '120') }}" required>
+        </label>
+        <label>Tempo adicional para registar presenças (minutos)
+          <input name="attendance_tolerance_minutes" type="number" min="0" step="1" value="{{ request.form.get('attendance_tolerance_minutes', '0') }}" required>
+        </label>
+      </div>
+      <div id="date-fields" hidden>
+        <label>Data e hora do fim do exame
+          <input name="end_date" type="datetime-local" value="{{ request.form.get('end_date', '') }}" required disabled>
+        </label>
+        <label>Data e hora do fecho das presenças
+          <input name="close_attendance_date" type="datetime-local" value="{{ request.form.get('close_attendance_date', '') }}" required disabled>
+        </label>
+      </div>
+    </fieldset>
     <label for="enrollment_deadline">Fecho das inscrições
       <input id="enrollment_deadline" name="enrollment_deadline" type="datetime-local" required
              aria-describedby="schedule-time-help" value="{{ request.form.get('enrollment_deadline', '') }}">
@@ -60,6 +85,16 @@
     <button type="submit">Agendar exame</button>
   </form>
   <script>
+    const timeMode = document.getElementById("time-mode");
+    function updateTimeMode() {
+      for (const [id, mode] of [["duration-fields", "duration"], ["date-fields", "dates"]]) {
+        const group = document.getElementById(id);
+        group.hidden = timeMode.value !== mode;
+        group.querySelectorAll("input").forEach(input => input.disabled = group.hidden);
+      }
+    }
+    timeMode.addEventListener("change", updateTimeMode);
+    updateTimeMode();
     const maximum = document.getElementById("max_grade");
     const equal = document.getElementById("equal-grades");
     const questions = Array.from(document.querySelectorAll(".questions input"));

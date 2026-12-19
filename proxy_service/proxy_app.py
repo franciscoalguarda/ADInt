@@ -15,7 +15,7 @@ from flask import (
     render_template, request, url_for,
 )
 from itsdangerous import URLSafeTimedSerializer
-from sqlalchemy import create_engine, delete, inspect, update
+from sqlalchemy import create_engine, delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException as HTTPResponseError
@@ -114,15 +114,6 @@ def initialize_database(database_engine):
     with database_engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(connection)
-        columns = inspect(connection).get_columns("proxy_sessions")
-        if not any(column["name"] == "expires_at" for column in columns):
-            connection.exec_driver_sql(
-                "ALTER TABLE proxy_sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0"
-            )
-            # Sessions from the previous version have no creation time.
-            connection.execute(update(ProxySession).values(
-                expires_at=int(time()) + app.config["SESSION_TTL_SECONDS"],
-            ))
 
 
 initialize_database(engine)
@@ -237,7 +228,7 @@ PORTAL_OPERATIONS = {
     "retry_grades": ("/correction/grades/retry", ("POST",), ("Administrator",)),
     "assign_corrections": ("/correction/assignments", ("GET", "POST"), ("Administrator",)),
     "assignments_success": ("/correction/assignments/success", ("GET",), ("Administrator",)),
-    "schedule_results_publication": ("/correction/results/publication", ("POST",), ("Administrator",)),
+    "schedule_results_publication": ("/correction/results/publication", ("GET", "POST"), ("Administrator",)),
     "list_review_requests": ("/correction/reviews", ("GET", "POST"), ("Administrator",)),
     "upload_scan": ("/correction/scans/upload", ("GET", "POST"), ("Administrator",)),
     "list_scans": ("/correction/scans", ("GET",), ("Administrator",)),
@@ -309,7 +300,7 @@ SERVICE_CONFIRMATIONS = {
     "order_printing": "printing_order_success",
     "save_printed_exam": "save_pdf_success",
     "assign_corrections": "assignments_success",
-    "schedule_results_publication": "assign_corrections",
+    "schedule_results_publication": ("assign_corrections", "schedule_results_publication"),
     "list_review_requests": "list_review_requests",
     "confirm_scan_review": "list_scans",
     "request_review": "list_results",
@@ -846,7 +837,7 @@ def build_service_response(upstream):
         with upstream:
             response = make_response(upstream.read(), upstream.status)
 
-    response_headers = ["Content-Type", "Content-Language"]
+    response_headers = ["Content-Type", "Content-Language", "Cache-Control"]
     if request.endpoint in FILE_ENDPOINTS:
         response_headers.extend(("Content-Disposition", "Accept-Ranges", "Content-Range", "ETag", "Last-Modified"))
     if streaming_file or request.method == "HEAD":
@@ -907,6 +898,7 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
     # The assignment page can consult Admin and then User through the Proxy.
     timeout = {
         "assign_corrections": 12,
+        "schedule_results_publication": 15,
         "list_results": 30,
         "view_resolution": 20,
         "request_review": 15,

@@ -224,12 +224,13 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
         html = io.BytesIO(b"<h1>Resultados</h1>")
         html.status = 200
-        html.headers = {"Content-Type": "text/html; charset=utf-8"}
+        html.headers = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
         pdf = io.BytesIO(b"%PDF-student-resolution")
         pdf.status = 200
         pdf.headers = {
             "Content-Type": "application/pdf",
             "Content-Disposition": 'inline; filename="resolucao-42.pdf"',
+            "Cache-Control": "no-store",
         }
         secret = "test-grades-proxy-secret"
         with (
@@ -246,6 +247,8 @@ class ProxySessionTests(unittest.TestCase):
             )
 
         self.assertEqual((results.status_code, results.data), (200, b"<h1>Resultados</h1>"))
+        self.assertEqual(results.headers["Cache-Control"], "no-store")
+        self.assertEqual(resolution.headers["Cache-Control"], "no-store")
         self.assertEqual(resolution.status_code, 200)
         self.assertEqual(resolution.data, b"%PDF-student-resolution")
         self.assertEqual(resolution.mimetype, "application/pdf")
@@ -329,6 +332,25 @@ class ProxySessionTests(unittest.TestCase):
             ).loads(token, max_age=60),
             "2001",
         )
+
+    def test_administrator_can_manage_delivered_sheets_through_portal(self):
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        page = io.BytesIO(b"Cadernos entregues")
+        page.status = 200
+        page.headers = {"Content-Type": "text/html"}
+        redirect_response = HTTPError("http://correction.example/results/publication", 303, "See Other",
+                                      {"Location": "/results/publication?exam_id=42"}, None)
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {"CORRECTION_SERVICE_URL": "http://correction.example"}),
+            patch.object(proxy_app.service_http, "open", side_effect=[page, redirect_response]) as fetch,
+        ):
+            path = "/correction/results/publication"
+            self.assertEqual(self.client.get(path + "?exam_id=42").status_code, 200)
+            result = self.client.post(path, data={"exam_id": "42", "action": "record_incident", "sheet_id": "41", "reason": "lost"})
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(result.location, path + "?exam_id=42")
+        self.assertEqual(fetch.call_args_list[0].args[0].full_url, "http://correction.example/results/publication?exam_id=42")
 
     def test_review_success_redirects_are_forwarded_to_the_portal(self):
         cases = (
@@ -1678,27 +1700,18 @@ class ProxySessionTests(unittest.TestCase):
             )).all()
             self.assertEqual(deadlines, [10_045, 10_060])
 
-    def test_upgrade_gives_existing_sessions_a_deadline_once(self):
+    def test_initialization_preserves_session_deadline(self):
         engine = create_engine("sqlite:///:memory:")
         self.addCleanup(engine.dispose)
-        with engine.begin() as connection:
-            connection.exec_driver_sql(
-                "CREATE TABLE proxy_sessions (token_hash VARCHAR(64) PRIMARY KEY, "
-                "user_id BIGINT NOT NULL, roles JSON NOT NULL)"
-            )
-            connection.exec_driver_sql(
-                "INSERT INTO proxy_sessions (token_hash, user_id, roles) VALUES (?, ?, ?)",
-                ("existing-hash", 2001, '["Professor"]'),
-            )
-
-        with patch.object(proxy_app, "time", return_value=10_000):
-            proxy_app.initialize_database(engine)
-        with patch.object(proxy_app, "time", return_value=10_010):
-            proxy_app.initialize_database(engine)
-        with sessionmaker(bind=engine)() as database:
-            session = database.execute(select(
-                proxy_app.ProxySession.user_id, proxy_app.ProxySession.roles, proxy_app.ProxySession.expires_at,
-            ).where(proxy_app.ProxySession.token_hash == "existing-hash")).one()
+        proxy_app.initialize_database(engine)
+        sessions = sessionmaker(bind=engine)
+        with sessions.begin() as database:
+            database.add(proxy_app.ProxySession(
+                token_hash="existing-hash", user_id=2001, roles=["Professor"], expires_at=10_030,
+            ))
+        proxy_app.initialize_database(engine)
+        with sessions() as database:
+            session = database.get(proxy_app.ProxySession, "existing-hash")
             self.assertEqual((session.user_id, session.roles, session.expires_at), (2001, ["Professor"], 10_030))
 
 

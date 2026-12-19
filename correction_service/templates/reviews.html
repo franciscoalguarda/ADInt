@@ -1,37 +1,31 @@
 {% extends 'layout.html' %}
 {% block content %}
   <h2>Pedidos de revisão</h2>
-  <p>Cada questão tem de ser atribuída a um professor diferente do corretor original dessa questão. A nota original não é apresentada ao revisor.</p>
+  <p>Atribui a prova completa a um professor relator que não participou na sua correção inicial.</p>
   {% if success %}<p class="success" role="status">{{ success }}</p>{% endif %}
   {% if review_requests %}
     {% for review in review_requests %}
       <section>
         <h3>Exame {{ review.exam_id }} — caderno {{ review.sheet_id }}</h3>
-        <p>Aluno {{ review.student_id }} · Pedido recebido em {{ review.requested_at }} · Estado: {{ review.status }}</p>
+        <p>Pedido recebido em {{ review.requested_at }} · Estado: {{ review.status }}</p>
         {% if review.assignable %}
           <form method="post" action="{{ url_for('reviews') }}">
             <input type="hidden" name="review_request_id" value="{{ review.id }}">
-            {% for question in review.questions %}
-              <label>Revisor da Q{{ question.number }} (corretor original: {{ question.original_professor_id }})
-                <select name="reviewer_{{ question.number }}" required{% if not question.eligible_professors %} disabled{% endif %}>
-                  <option value="">Seleciona outro professor</option>
-                  {% for professor in question.eligible_professors %}
-                    <option value="{{ professor.professor_id }}"{% if question.reviewer_id|string == professor.professor_id %} selected{% endif %}>{{ professor.name }}</option>
-                  {% endfor %}
-                </select>
-              </label>
-            {% endfor %}
-            {% if review.questions|selectattr('eligible_professors')|list|length != review.questions|length %}
-              <p>Não há professores elegíveis para todas as questões; verifica a associação de professores à disciplina.</p>
+            <label>Professor relator
+              <select name="reviewer_id" required{% if not review.eligible_professors %} disabled{% endif %}>
+                <option value="">Seleciona um professor</option>
+                {% for professor in review.eligible_professors %}
+                  <option value="{{ professor.professor_id }}"{% if review.reviewer_id|string == professor.professor_id %} selected{% endif %}>{{ professor.name }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            {% if not review.eligible_professors %}
+              <p>Não há professores elegíveis para esta revisão.</p>
             {% endif %}
-            <button type="submit"{% if review.questions|selectattr('eligible_professors')|list|length != review.questions|length %} disabled{% endif %}>Guardar revisores</button>
+            <button type="submit"{% if not review.eligible_professors %} disabled{% endif %}>Atribuir professor relator</button>
           </form>
         {% else %}
-          <ul>
-            {% for question in review.questions %}
-              <li>Q{{ question.number }} — revisor: {{ question.reviewer_id or 'por atribuir' }}</li>
-            {% endfor %}
-          </ul>
+          <p>Professor relator: {{ review.reviewer_id }}</p>
         {% endif %}
       </section>
     {% endfor %}

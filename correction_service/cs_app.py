@@ -26,7 +26,7 @@ from flask import Flask, abort, g, jsonify, redirect, render_template, request, 
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy import create_engine, event, func, inspect, select, update
+from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload, sessionmaker, undefer
 from werkzeug.utils import secure_filename
@@ -34,13 +34,13 @@ from werkzeug.utils import secure_filename
 if __package__:
     from .correction_data import (
         MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ExamPublication, ProfessorAssignment, QuestionCorrection,
-        QuestionReview, ReviewRequest, ScannedSheet,
+        QuestionReview, ReviewRequest, ScannedSheet, SheetIncident,
     )
     from .distribution import distribute_answers
 else:
     from correction_data import (
         MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ExamPublication, ProfessorAssignment, QuestionCorrection,
-        QuestionReview, ReviewRequest, ScannedSheet,
+        QuestionReview, ReviewRequest, ScannedSheet, SheetIncident,
     )
     from distribution import distribute_answers
 
@@ -394,7 +394,8 @@ def load_exam_options(admin_url):
             starts_at = datetime.fromisoformat(exam_date)
             if starts_at.utcoffset() is None:
                 return None
-            exams[exam_id] = {"course_id": course_id, "label": f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}"}
+            exams[exam_id] = {"course_id": course_id, "label": f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}",
+                              "close_attendance_date": row.get("close_attendance_date")}
         return exams
     except HTTPError as error:
         error.close()
@@ -455,10 +456,7 @@ def apply_answer_grade(answer, grade_text, comment, limit):
     if parsed_grade is None:
         return get_error_message("invalid_grade")
     percentage, grade = parsed_grade
-    previous_percentage = answer.grade_percentage
-    if previous_percentage is None and answer.evaluated:
-        previous_percentage = float(Decimal(str(answer.grade)) * Decimal(100) / limit)
-    if percentage != previous_percentage or grade != answer.grade:
+    if percentage != answer.grade_percentage or grade != answer.grade:
         if answer.grade_revision >= MAX_GRADE_REVISION:
             return get_error_message("grade_revision_exhausted")
         answer.grade_revision += 1
@@ -484,6 +482,34 @@ def service_secret(secret, url, key_name):
 
 def correction_proxy_secret(app):
     return service_secret(app.config["CORRECTION_PROXY_SECRET"], app.config["PROXY_URL"], "correction-proxy.key")
+
+
+def load_delivered_sheets(app, exam_id):
+    presence_url = app.config["EXAM_PRESENCE_URL"]
+    secret = service_secret(app.config["EXAM_PRESENCE_PROXY_SECRET"], presence_url, "exam-presence-proxy.key")
+    if not secret:
+        return None
+    url = f"{presence_url.rstrip('/')}/internal/exams/{exam_id}/delivered-sheets"
+    outgoing = Request(url, headers={"Accept": "application/json"})
+    outgoing.add_unredirected_header("Authorization", f"Bearer {secret}")
+    try:
+        with urlopen(outgoing, timeout=5) as response:
+            if response.status != 200 or response.geturl() != url:
+                return None
+            data = json.load(response)
+        if not isinstance(data, dict) or data.keys() != {"sheet_ids"}:
+            return None
+        if not isinstance(data["sheet_ids"], list):
+            return None
+        sheets = {positive_identifier(identifier, "invalid_sheet_id") for identifier in data["sheet_ids"]}
+        if len(sheets) != len(data["sheet_ids"]):
+            return None
+        return sheets
+    except HTTPError as error:
+        error.close()
+        return None
+    except (OSError, ValueError, TypeError, HTTPClientError):
+        return None
 
 
 def send_grade(app, answer):
@@ -535,7 +561,7 @@ def send_review_grades(app, review_request_id):
     session_factory = app.extensions["correction_session_factory"]
     with session_factory() as session:
         review_request = session.get(ReviewRequest, review_request_id)
-        if review_request is None or review_request.status not in ("awaiting_sync", "completed"):
+        if review_request is None or review_request.status not in ("awaiting_sync", "completed") or not review_request.review_pdf_file:
             return HTTPStatus.CONFLICT
         rows = session.execute(
             select(QuestionReview, QuestionCorrection.question_number)
@@ -673,10 +699,13 @@ def get_error_message(reason, **details):
         "grade_revision_exhausted": "A nota atingiu o limite de revisões.",
         "publication_date_invalid": "Indica uma data e hora futuras válidas para a publicação.",
         "publication_locked": "A publicação já ocorreu e não pode ser alterada.",
-        "publication_scan_locked": "Cancela primeiro a publicação agendada antes de carregar novas digitalizações.",
-        "publication_requires_complete_grades": "Só podes agendar a publicação depois de todas as respostas estarem corrigidas e sincronizadas.",
+        "publication_scan_locked": "Depois de agendar a publicação, só podes digitalizar cadernos com uma ocorrência por resolver.",
+        "presence_unavailable": "Não foi possível consultar os cadernos entregues. Tenta novamente.",
+        "attendance_not_closed": "Aguarda pelo fim do prazo de registo de presenças antes de agendar a publicação.",
+        "invalid_incident": "Seleciona um caderno entregue por concluir e um motivo válido.",
+        "publication_requires_complete_grades": "Todos os cadernos entregues e identificados têm de estar corrigidos e sincronizados ou ter uma ocorrência registada.",
         "publication_unidentified_pages": "Confirma a análise das páginas não identificadas antes de agendar a publicação.",
-        "review_assignment_invalid": "Atribui cada questão a um professor elegível diferente do corretor original.",
+        "review_assignment_invalid": "Atribui a prova a um professor da disciplina que não tenha participado na correção original.",
         "review_already_started": "Não é possível alterar a atribuição depois de começar a revisão.",
         "review_not_available": "A revisão já não está disponível ou não pode ser pedida.",
         "review_assignment_required": "A revisão ainda não foi atribuída.",
@@ -728,6 +757,8 @@ def create_app(database_url=None):
         CORRECTION_PROXY_SECRET=os.environ.get("CORRECTION_PROXY_SECRET"),
         GRADES_URL=os.environ.get("CORRECTION_GRADES_URL", "http://127.0.0.1:5006"),
         GRADES_CORRECTION_SECRET=os.environ.get("GRADES_CORRECTION_SECRET"),
+        EXAM_PRESENCE_URL=os.environ.get("CORRECTION_EXAM_PRESENCE_URL", "http://127.0.0.1:5005"),
+        EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
         MAX_CONTENT_LENGTH=50 * 1024 * 1024,
     )
     engine = create_engine(
@@ -741,28 +772,6 @@ def create_app(database_url=None):
             connection.execute("PRAGMA foreign_keys=ON")
 
     Base.metadata.create_all(engine)
-    with engine.begin() as connection:
-        correction_columns = {
-            column["name"] for column in inspect(connection).get_columns("question_corrections")
-        }
-        if "grade_percentage" not in correction_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE question_corrections ADD COLUMN grade_percentage FLOAT"
-            )
-        publication_columns = {
-            column["name"] for column in inspect(connection).get_columns("exam_publications")
-        }
-        if "last_synced_at" not in publication_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE exam_publications ADD COLUMN last_synced_at DATETIME"
-            )
-        scan_columns = {
-            column["name"] for column in inspect(connection).get_columns("exam_correction_pdfs")
-        }
-        if "unidentified_pages_confirmed" not in scan_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE exam_correction_pdfs ADD COLUMN unidentified_pages_confirmed BOOLEAN NOT NULL DEFAULT 0"
-            )
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     app.extensions["correction_engine"] = engine
     app.extensions["correction_session_factory"] = Session
@@ -836,9 +845,13 @@ def create_app(database_url=None):
                     QuestionCorrection.synced_grade_revision < answer.grade_revision,
                 ).values(synced_grade_revision=answer.grade_revision))
                 if result.rowcount:
-                    session.execute(update(ExamPublication).where(
-                        ExamPublication.exam_id == answer.exam_id,
-                    ).values(last_synced_at=current_utc_time()))
+                    incident = session.get(SheetIncident, (answer.exam_id, answer.sheet_id))
+                    if incident is not None:
+                        incident.last_synced_at = current_utc_time()
+                    else:
+                        session.execute(update(ExamPublication).where(
+                            ExamPublication.exam_id == answer.exam_id,
+                        ).values(last_synced_at=current_utc_time()))
         except OperationalError:
             app.logger.warning("Could not record grade delivery for answer %d", answer.id)
             return HTTPStatus.SERVICE_UNAVAILABLE
@@ -977,31 +990,107 @@ def create_app(database_url=None):
             return redirect(url_for("assignments_success"))
         return render_assignments(exams, selected_exam=selected_exam, professors=professors, error=error_message)
 
-    @app.post("/results/publication")
+    def completed_sheet_ids(session, exam_id, sheet_id=None):
+        query = select(
+            QuestionCorrection.sheet_id, QuestionCorrection.question_number,
+            QuestionCorrection.evaluated, QuestionCorrection.grade_revision,
+            QuestionCorrection.synced_grade_revision,
+        ).where(QuestionCorrection.exam_id == exam_id)
+        if sheet_id is not None:
+            query = query.where(QuestionCorrection.sheet_id == sheet_id)
+        rows = session.execute(query).all()
+        questions = defaultdict(dict)
+        for sheet_id, number, evaluated, revision, synced in rows:
+            questions[sheet_id][number] = evaluated and revision > 0 and synced >= revision
+        return {sheet_id for sheet_id, values in questions.items()
+                if set(values) == set(QUESTION_NUMBERS) and all(values.values())}
+
+    def render_publication(exam_id, attendance, closed, error=None, status=200):
+        with Session() as session:
+            publication = session.get(ExamPublication, exam_id)
+            incidents = {incident.sheet_id: incident for incident in session.scalars(
+                select(SheetIncident).where(SheetIncident.exam_id == exam_id)
+            )}
+            completed = completed_sheet_ids(session, exam_id)
+        delivered = attendance if attendance is not None else set()
+        return render_template(
+            "publication.html", exam_id=exam_id, closed=closed, delivered=sorted(delivered),
+            completed=completed, incidents=incidents, publication=publication,
+            error=error or (get_error_message("presence_unavailable") if attendance is None else None),
+        ), 503 if attendance is None else status
+
+    @app.route("/results/publication", methods=["GET", "POST"])
     def schedule_results_publication():
         exams = load_exam_options(app.config["ADMIN_URL"])
         if exams is None:
             return render_assignments(exams, error=get_error_message("exam_list_unavailable"), status=503)
         try:
-            exam_id = positive_identifier(request.form.get("exam_id"), "invalid_exam_id")
+            exam_id = positive_identifier((request.args if request.method == "GET" else request.form).get("exam_id"), "invalid_exam_id")
             if str(exam_id) not in exams:
                 raise ValueError("exam_not_scheduled")
         except ValueError as error:
-            return render_assignments(
-                exams, error=get_error_message(str(error)), status=400,
-            )
+            return render_assignments(exams, error=get_error_message(str(error)), status=400)
+
+        try:
+            closing = datetime.fromisoformat(exams[str(exam_id)]["close_attendance_date"])
+            if closing.utcoffset() is None:
+                raise ValueError
+            closing = closing.astimezone(timezone.utc).replace(tzinfo=None)
+        except (ValueError, TypeError):
+            return render_assignments(exams, selected_exam=str(exam_id), error=get_error_message("presence_unavailable"), status=503)
+
+        action = request.form.get("action", "schedule")
+        if request.method == "GET" or action != "schedule":
+            closed = current_utc_time() >= closing
+            attendance = load_delivered_sheets(app, exam_id)
+            if request.method == "GET" or attendance is None:
+                return render_publication(exam_id, attendance, closed)
+            try:
+                sheet_id = positive_identifier(request.form.get("sheet_id"), "invalid_sheet_id")
+                if not closed or sheet_id not in attendance:
+                    raise ValueError("invalid_incident")
+                with Session.begin() as session:
+                    begin_sqlite_write(session)
+                    if session.get(ExamPublication, exam_id) is not None:
+                        raise ValueError("publication_locked")
+                    incident = session.get(SheetIncident, (exam_id, sheet_id))
+                    if action == "remove_incident":
+                        if incident is not None:
+                            session.delete(incident)
+                    elif action == "record_incident":
+                        reason = request.form.get("reason")
+                        if reason not in ("lost", "damaged", "incomplete") or sheet_id in completed_sheet_ids(session, exam_id):
+                            raise ValueError("invalid_incident")
+                        if incident is None:
+                            session.add(SheetIncident(exam_id=exam_id, sheet_id=sheet_id, reason=reason))
+                        else:
+                            incident.reason = reason
+                    else:
+                        raise ValueError("invalid_incident")
+            except ValueError as error:
+                return render_publication(exam_id, attendance, closed, get_error_message(str(error)), 422)
+            return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
 
         release_value = request.form.get("release_at", "").strip()
         release_at = parse_local_release_time(release_value) if release_value else None
         if release_value and (release_at is None or release_at <= current_utc_time()):
             return render_assignments(
-                exams, selected_exam=str(exam_id),
-                error=get_error_message("publication_date_invalid"), status=422,
+                exams, selected_exam=str(exam_id), error=get_error_message("publication_date_invalid"), status=422,
             )
+        delivered = set()
+        if release_at is not None:
+            if current_utc_time() < closing:
+                return render_assignments(
+                    exams, selected_exam=str(exam_id), error=get_error_message("attendance_not_closed"), status=422,
+                )
+            delivered = load_delivered_sheets(app, exam_id)
+            if delivered is None:
+                return render_assignments(
+                    exams, selected_exam=str(exam_id), error=get_error_message("presence_unavailable"), status=503,
+                )
 
-        session_factory = app.extensions["correction_session_factory"]
         try:
-            with session_factory.begin() as session:
+            with Session.begin() as session:
                 begin_sqlite_write(session)
                 now = current_utc_time()
                 if release_at is not None and release_at <= now:
@@ -1010,42 +1099,16 @@ def create_app(database_url=None):
                 if existing is not None and existing.release_at <= now:
                     raise ValueError("publication_locked")
                 if release_at is not None:
-                    scans = session.scalars(
-                        select(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)
-                    ).all()
+                    scans = session.scalars(select(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)).all()
                     if any(scan.review_issues and not scan.unidentified_pages_confirmed for scan in scans):
                         raise ValueError("publication_unidentified_pages")
-                    rows = session.execute(
-                        select(
-                            QuestionCorrection.sheet_id,
-                            QuestionCorrection.question_number,
-                            QuestionCorrection.evaluated,
-                            QuestionCorrection.grade_revision,
-                            QuestionCorrection.synced_grade_revision,
-                        )
-                        .join(
-                            ExamCorrectionPdf,
-                            QuestionCorrection.exam_correction_pdf_id == ExamCorrectionPdf.id,
-                        )
-                        .where(ExamCorrectionPdf.exam_id == exam_id)
-                    ).all()
-                    questions_by_sheet = defaultdict(dict)
-                    for sheet_id, question_number, evaluated, revision, synced_revision in rows:
-                        questions_by_sheet[sheet_id][question_number] = (
-                            evaluated and revision > 0 and synced_revision >= revision
-                        )
-                    scanned_sheet_ids = set(session.scalars(
-                        select(ScannedSheet.sheet_id)
-                        .join(
-                            ExamCorrectionPdf,
-                            ScannedSheet.exam_correction_pdf_id == ExamCorrectionPdf.id,
-                        )
-                        .where(ExamCorrectionPdf.exam_id == exam_id)
+                    completed = completed_sheet_ids(session, exam_id)
+                    incidents = set(session.scalars(select(SheetIncident.sheet_id).where(SheetIncident.exam_id == exam_id)))
+                    scanned = set(session.scalars(
+                        select(ScannedSheet.sheet_id).join(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)
                     ))
-                    if not questions_by_sheet or any(
-                        set(questions) != set(QUESTION_NUMBERS) or not all(questions.values())
-                        for questions in questions_by_sheet.values()
-                    ) or not scanned_sheet_ids.issubset(questions_by_sheet):
+                    known = set(session.scalars(select(QuestionCorrection.sheet_id).where(QuestionCorrection.exam_id == exam_id)))
+                    if not delivered or not (delivered | scanned | known).issubset(completed | incidents):
                         raise ValueError("publication_requires_complete_grades")
                     if existing is None:
                         session.add(ExamPublication(exam_id=exam_id, release_at=release_at))
@@ -1057,7 +1120,6 @@ def create_app(database_url=None):
             return render_assignments(
                 exams, selected_exam=str(exam_id), error=get_error_message(str(error)), status=422,
             )
-
         return redirect(url_for("assignments", exam_id=exam_id, publication_updated=1), code=303)
 
     def render_assignments(exams, selected_exam=None, professors=(), error=None, success=None, status=200,
@@ -1111,6 +1173,13 @@ def create_app(database_url=None):
             error=error, success=success, publication_at=publication_at,
         ), status
 
+    def review_items(session, request_id):
+        return session.execute(
+            correction_query(QuestionReview, assigned_professor)
+            .join(QuestionReview, QuestionReview.question_correction_id == QuestionCorrection.id)
+            .where(QuestionReview.review_request_id == request_id)
+        ).all()
+
     @app.route("/reviews", methods=["GET", "POST"])
     def reviews():
         exams = load_exam_options(app.config["ADMIN_URL"])
@@ -1122,95 +1191,36 @@ def create_app(database_url=None):
         error_message = None
         if request.method == "POST":
             try:
-                request_id = positive_identifier(
-                    request.form.get("review_request_id"), "invalid_review_request",
-                )
-            except ValueError:
-                request_id = None
-                error_message = "O pedido de revisão indicado não é válido."
-            if request_id is not None:
+                request_id = positive_identifier(request.form.get("review_request_id"), "invalid_review_request")
+                reviewer_id = positive_identifier(request.form.get("reviewer_id"), "invalid_professor_id")
                 with Session() as session:
                     review_request = session.get(ReviewRequest, request_id)
-                    items = session.execute(
-                        select(QuestionReview, QuestionCorrection, assigned_professor)
-                        .join(
-                            QuestionCorrection,
-                            QuestionReview.question_correction_id == QuestionCorrection.id,
-                        )
-                        .outerjoin(ProfessorAssignment, (
-                            (ProfessorAssignment.exam_id == QuestionCorrection.exam_id)
-                            & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
-                        ))
-                        .where(QuestionReview.review_request_id == request_id)
-                        .order_by(QuestionCorrection.question_number)
-                    ).all()
-                if (
-                    review_request is None
-                    or review_request.status not in ("requested", "assigned")
-                    or any(review.grade is not None for review, _, _ in items)
-                    or len(items) != 4
-                ):
-                    error_message = get_error_message("review_already_started")
-                else:
-                    exam = exams.get(str(review_request.exam_id))
-                    professors = (
-                        load_professor_options(app, exam["course_id"])
-                        if exam is not None else None
-                    )
-                    if professors is None:
-                        error_message = get_error_message("professor_list_unavailable")
-                    else:
-                        eligible_ids = {row["professor_id"] for row in professors}
-                        selected_reviewers = {}
-                        for review, answer, original_professor_id in items:
-                            try:
-                                professor_id = positive_identifier(
-                                    request.form.get(f"reviewer_{answer.question_number}"),
-                                    "invalid_professor_id",
-                                )
-                            except ValueError:
-                                error_message = get_error_message("review_assignment_invalid")
-                                break
-                            if (
-                                str(professor_id) not in eligible_ids
-                                or professor_id == original_professor_id
-                            ):
-                                error_message = get_error_message("review_assignment_invalid")
-                                break
-                            selected_reviewers[review.id] = professor_id
-                        if error_message is None:
-                            try:
-                                with Session.begin() as session:
-                                    begin_sqlite_write(session)
-                                    current_request = session.get(ReviewRequest, request_id)
-                                    current_items = session.execute(
-                                        select(QuestionReview, QuestionCorrection, assigned_professor)
-                                        .join(
-                                            QuestionCorrection,
-                                            QuestionReview.question_correction_id == QuestionCorrection.id,
-                                        )
-                                        .outerjoin(ProfessorAssignment, (
-                                            (ProfessorAssignment.exam_id == QuestionCorrection.exam_id)
-                                            & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
-                                        ))
-                                        .where(QuestionReview.review_request_id == request_id)
-                                    ).all()
-                                    if (
-                                        current_request is None
-                                        or current_request.status not in ("requested", "assigned")
-                                        or any(review.grade is not None for review, _, _ in current_items)
-                                    ):
-                                        raise ValueError("review_already_started")
-                                    for review, answer, original_professor_id in current_items:
-                                        professor_id = selected_reviewers.get(review.id)
-                                        if professor_id is None or professor_id == original_professor_id:
-                                            raise ValueError("review_assignment_invalid")
-                                        review.reviewer_id = professor_id
-                                    current_request.status = "assigned"
-                            except ValueError as error:
-                                error_message = get_error_message(str(error))
-                            else:
-                                return redirect(url_for("reviews", assigned=1), code=303)
+                if review_request is None or review_request.status not in ("requested", "assigned"):
+                    raise ValueError("review_already_started")
+                exam = exams.get(str(review_request.exam_id))
+                professors = load_professor_options(app, exam["course_id"]) if exam else None
+                if professors is None:
+                    raise ValueError("professor_list_unavailable")
+                if str(reviewer_id) not in {professor["professor_id"] for professor in professors}:
+                    raise ValueError("review_assignment_invalid")
+
+                with Session.begin() as session:
+                    begin_sqlite_write(session)
+                    review_request = session.get(ReviewRequest, request_id)
+                    items = review_items(session, request_id)
+                    if (
+                        review_request is None or review_request.status not in ("requested", "assigned")
+                        or len(items) != 4 or any(review.grade is not None for review, _ in items)
+                    ):
+                        raise ValueError("review_already_started")
+                    if reviewer_id in {owner for _, owner in items} or any(owner is None for _, owner in items):
+                        raise ValueError("review_assignment_invalid")
+                    review_request.reviewer_id = reviewer_id
+                    review_request.status = "assigned"
+            except ValueError as error:
+                error_message = get_error_message(str(error))
+            else:
+                return redirect(url_for("reviews", assigned=1), code=303)
 
         with Session() as session:
             review_requests = session.scalars(
@@ -1226,46 +1236,24 @@ def create_app(database_url=None):
                     if course_id not in professors_by_course:
                         professors_by_course[course_id] = load_professor_options(app, course_id)
                     professors = professors_by_course[course_id] or []
-                items = session.execute(
-                    select(QuestionReview, QuestionCorrection, assigned_professor)
-                    .join(
-                        QuestionCorrection,
-                        QuestionReview.question_correction_id == QuestionCorrection.id,
-                    )
-                    .outerjoin(ProfessorAssignment, (
-                        (ProfessorAssignment.exam_id == QuestionCorrection.exam_id)
-                        & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
-                    ))
-                    .where(QuestionReview.review_request_id == review_request.id)
-                    .order_by(QuestionCorrection.question_number)
-                ).all()
+                items = review_items(session, review_request.id)
+                original_ids = {str(owner) for _, owner in items}
                 request_rows.append({
                     "id": review_request.id,
                     "exam_id": review_request.exam_id,
                     "sheet_id": review_request.sheet_id,
-                    "student_id": review_request.student_id,
+                    "reviewer_id": review_request.reviewer_id,
                     "status": review_request.status,
                     "requested_at": review_request.requested_at.strftime("%d/%m/%Y %H:%M UTC"),
                     "assignable": review_request.status in ("requested", "assigned")
-                    and not any(review.grade is not None for review, _, _ in items),
-                    "questions": [
-                        {
-                            "number": answer.question_number,
-                            "reviewer_id": review.reviewer_id,
-                            "original_professor_id": original_professor_id,
-                            "eligible_professors": [
-                                professor for professor in professors
-                                if professor["professor_id"] != str(original_professor_id)
-                            ],
-                        }
-                        for review, answer, original_professor_id in items
+                    and len(items) == 4 and not any(review.grade is not None for review, _ in items),
+                    "eligible_professors": [
+                        professor for professor in professors if professor["professor_id"] not in original_ids
                     ],
                 })
         return render_template(
-            "reviews.html",
-            review_requests=request_rows,
-            error=error_message,
-            success="Os revisores foram atribuídos." if request.args.get("assigned") == "1" else None,
+            "reviews.html", review_requests=request_rows, error=error_message,
+            success="O professor relator foi atribuído." if request.args.get("assigned") == "1" else None,
         )
 
     @app.get("/assignments/success")
@@ -1292,7 +1280,10 @@ def create_app(database_url=None):
         with Session.begin() as session:
             begin_sqlite_write(session)
             if session.get(ExamPublication, exam_id) is not None:
-                raise ValueError("publication_scan_locked")
+                incident_ids = set(session.scalars(select(SheetIncident.sheet_id).where(SheetIncident.exam_id == exam_id)))
+                recoverable = incident_ids - completed_sheet_ids(session, exam_id)
+                if page_issues or not sheets or any(sheet.sheet_id not in recoverable for sheet in sheets):
+                    raise ValueError("publication_scan_locked")
             existing_scan_id = session.scalar(existing_scan_query)
             if existing_scan_id is not None:
                 return existing_scan_id, True
@@ -1327,9 +1318,6 @@ def create_app(database_url=None):
         if request.method == "POST":
             try:
                 exam_id = positive_identifier(request.form.get("exam_id"), "invalid_exam_id")
-                with Session() as session:
-                    if session.get(ExamPublication, exam_id) is not None:
-                        raise ValueError("publication_scan_locked")
                 upload = request.files.get("file")
                 if upload is None or not upload.filename:
                     raise ValueError("missing_pdf")
@@ -1475,20 +1463,10 @@ def create_app(database_url=None):
         limit = load_question_max_grade(app.config["ADMIN_URL"], answer.exam_id, answer.question_number)
         grade_percentage = None
         if answer.evaluated and limit is not None:
-            if answer.grade_percentage is not None:
-                grade_percentage = format(answer.grade_percentage, ".15g")
-            else:
-                grade_percentage = format(
-                    Decimal(str(answer.grade)) * Decimal(100) / limit, ".15g",
-                )
+            grade_percentage = format(answer.grade_percentage, ".15g")
         error_message = None
         if limit is None:
             error_message = get_error_message("grade_limit_unavailable")
-        elif request.method == "POST":
-            with Session() as session:
-                publication = session.get(ExamPublication, answer.exam_id)
-            if publication is not None and publication.release_at <= current_utc_time():
-                error_message = get_error_message("published_grade_locked")
         if request.method == "POST" and error_message is None:
             with Session.begin() as session:
                 begin_sqlite_write(session)
@@ -1501,7 +1479,10 @@ def create_app(database_url=None):
                     abort(404)
                 answer, source, owner_id = row
                 publication = session.get(ExamPublication, answer.exam_id)
-                if publication is not None and publication.release_at <= current_utc_time():
+                incident = session.get(SheetIncident, (answer.exam_id, answer.sheet_id))
+                if publication is not None and publication.release_at <= current_utc_time() and (
+                    incident is None or answer.sheet_id in completed_sheet_ids(session, answer.exam_id, answer.sheet_id)
+                ):
                     error_message = get_error_message("published_grade_locked")
                 else:
                     error_message = apply_answer_grade(
@@ -1539,7 +1520,7 @@ def create_app(database_url=None):
                 .join(ReviewRequest, QuestionReview.review_request_id == ReviewRequest.id)
                 .join(QuestionCorrection, QuestionReview.question_correction_id == QuestionCorrection.id)
                 .where(
-                    QuestionReview.reviewer_id == g.professor_id,
+                    ReviewRequest.reviewer_id == g.professor_id,
                     ReviewRequest.status.in_(("assigned", "in_progress", "awaiting_sync")),
                 )
                 .order_by(ReviewRequest.requested_at, ReviewRequest.exam_id, ReviewRequest.sheet_id,
@@ -1568,7 +1549,7 @@ def create_app(database_url=None):
         if row is None:
             abort(404)
         review, review_request, answer, source = row
-        if review.reviewer_id != g.professor_id:
+        if review_request.reviewer_id != g.professor_id:
             abort(404)
         if saved and (
             review_request.status != "completed"
@@ -1588,7 +1569,7 @@ def create_app(database_url=None):
                     abort(404)
                 review, review_request, answer, source = current
                 if (
-                    review.reviewer_id != g.professor_id
+                    review_request.reviewer_id != g.professor_id
                     or review_request.status not in ("assigned", "in_progress")
                 ):
                     error_message = get_error_message("review_grade_locked")
@@ -1608,7 +1589,22 @@ def create_app(database_url=None):
                             )
                         ).all()
                         if len(review_rows) == 4 and all(item.grade is not None for item in review_rows):
-                            review_request.status = "awaiting_sync"
+                            rows = session.execute(
+                                select(QuestionReview, QuestionCorrection)
+                                .join(QuestionCorrection, QuestionReview.question_correction_id == QuestionCorrection.id)
+                                .options(undefer(QuestionCorrection.page_pdf_file))
+                                .where(QuestionReview.review_request_id == review_request.id)
+                                .order_by(QuestionCorrection.question_number)
+                            ).all()
+                            overrides = {original.question_number: (item.grade, item.comment) for item, original in rows}
+                            try:
+                                review_request.review_pdf_file = build_student_correction_pdf(
+                                    [original for _, original in rows], overrides,
+                                )
+                            except CorrectionPdfError:
+                                error_message = "Não foi possível preparar o PDF da revisão. Verifica os comentários e tenta novamente."
+                            else:
+                                review_request.status = "awaiting_sync"
 
         if request.method == "POST" and error_message is None:
             if review_request.status == "awaiting_sync":
@@ -1668,9 +1664,9 @@ def create_app(database_url=None):
             with Session() as session:
                 query = select(QuestionCorrection).join(
                     QuestionReview, QuestionReview.question_correction_id == QuestionCorrection.id,
-                ).options(undefer(page_file)).where(
+                ).join(ReviewRequest, QuestionReview.review_request_id == ReviewRequest.id).options(undefer(page_file)).where(
                     QuestionReview.id == review_id,
-                    QuestionReview.reviewer_id == g.professor_id,
+                    ReviewRequest.reviewer_id == g.professor_id,
                 )
                 answer = session.scalar(query)
                 if answer is None:
@@ -1716,6 +1712,10 @@ def create_app(database_url=None):
         pending = select(QuestionCorrection.id).where(
             QuestionCorrection.exam_id == ExamPublication.exam_id,
             pending_grade_revision,
+            ~select(SheetIncident.sheet_id).where(
+                SheetIncident.exam_id == QuestionCorrection.exam_id,
+                SheetIncident.sheet_id == QuestionCorrection.sheet_id,
+            ).exists(),
         ).exists()
         row = session.execute(select(
             ExamPublication.release_at, ExamPublication.last_synced_at,
@@ -1728,6 +1728,17 @@ def create_app(database_url=None):
             return None
         published_at = max(row.release_at, row.last_synced_at or row.release_at)
         return published_at if published_at <= now else None
+
+    def sheet_publication_time(session, publication, sheet_id, now):
+        published_at = effective_publication_time(session, publication, now)
+        if published_at is None:
+            return None
+        incident = session.get(SheetIncident, (publication.exam_id, sheet_id))
+        if incident is None:
+            return published_at
+        if sheet_id not in completed_sheet_ids(session, publication.exam_id, sheet_id):
+            return None
+        return max(published_at, incident.last_synced_at or published_at)
 
     @app.get("/internal/exams/<int:exam_id>/release-state")
     def student_release_state(exam_id):
@@ -1744,20 +1755,23 @@ def create_app(database_url=None):
         with Session() as session:
             publication = session.get(ExamPublication, exam_id)
             published_at = effective_publication_time(session, publication, now)
+            sheet_published_at = published_at
             review_request = None
             review_ready = False
             if sheet_id is not None:
+                sheet_published_at = sheet_publication_time(session, publication, sheet_id, now)
                 review_request = session.scalar(select(ReviewRequest).where(
                     ReviewRequest.exam_id == exam_id,
                     ReviewRequest.sheet_id == sheet_id,
                 ))
                 review_ready = review_answers_ready(session, exam_id, sheet_id)
 
-        release_at = published_at or (publication.release_at if publication is not None else None)
-        deadline = published_at + timedelta(days=7) if published_at is not None else None
+        release_at = sheet_published_at or published_at or (publication.release_at if publication is not None else None)
+        deadline = sheet_published_at + timedelta(days=7) if sheet_published_at is not None else None
         published = published_at is not None
         return jsonify(
             published=published,
+            unavailable=bool(published and sheet_published_at is None),
             release_at=release_at.isoformat() + "Z" if release_at is not None else None,
             review_deadline=deadline.isoformat() + "Z" if deadline is not None else None,
             review_open=bool(published and deadline is not None and now <= deadline),
@@ -1773,12 +1787,7 @@ def create_app(database_url=None):
     def create_student_review_request(exam_id, sheet_id):
         if not all(0 < identifier <= 2**63 - 1 for identifier in (exam_id, sheet_id)):
             return jsonify(error="invalid_request"), 400
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict) or payload.keys() != {"student_id"}:
-            return jsonify(error="invalid_request"), 400
-        try:
-            student_id = positive_identifier(payload["student_id"], "invalid_student_id")
-        except ValueError:
+        if request.get_data():
             return jsonify(error="invalid_request"), 400
 
         session_factory = app.extensions["correction_session_factory"]
@@ -1787,7 +1796,7 @@ def create_app(database_url=None):
             with session_factory.begin() as session:
                 begin_sqlite_write(session)
                 publication = session.get(ExamPublication, exam_id)
-                published_at = effective_publication_time(session, publication, now)
+                published_at = sheet_publication_time(session, publication, sheet_id, now)
                 if (
                     published_at is None
                     or now > published_at + timedelta(days=7)
@@ -1803,7 +1812,6 @@ def create_app(database_url=None):
                 review_request = ReviewRequest(
                     exam_id=exam_id,
                     sheet_id=sheet_id,
-                    student_id=student_id,
                     status="requested",
                     requested_at=now,
                 )
@@ -1835,51 +1843,33 @@ def create_app(database_url=None):
     def student_correction_pdf(exam_id, sheet_id):
         if not 0 < exam_id <= 2**63 - 1 or not 0 < sheet_id <= 2**63 - 1:
             abort(400)
+        version = request.args.get("version", "original")
+        if version not in ("original", "review") or set(request.args) - {"version"}:
+            abort(400)
         with Session() as session:
-            answers = session.scalars(
-                select(QuestionCorrection)
-                .options(undefer(QuestionCorrection.page_pdf_file))
-                .where(
-                    QuestionCorrection.exam_id == exam_id,
-                    QuestionCorrection.sheet_id == sheet_id,
-                )
-                .order_by(QuestionCorrection.question_number)
-            ).all()
-            review_request = session.scalar(select(ReviewRequest).where(
-                ReviewRequest.exam_id == exam_id,
-                ReviewRequest.sheet_id == sheet_id,
-            ))
-            review_overrides = {}
-            if review_request is not None and review_request.status == "completed":
-                review_rows = session.execute(
-                    select(QuestionCorrection.question_number, QuestionReview.grade, QuestionReview.comment)
-                    .join(
-                        QuestionReview,
-                        QuestionReview.question_correction_id == QuestionCorrection.id,
-                    )
-                    .where(QuestionReview.review_request_id == review_request.id)
+            if version == "review":
+                review = session.scalar(select(ReviewRequest).where(
+                    ReviewRequest.exam_id == exam_id, ReviewRequest.sheet_id == sheet_id,
+                ))
+                if review is None or review.status not in ("awaiting_sync", "completed") or not review.review_pdf_file:
+                    abort(409)
+                contents = review.review_pdf_file
+            else:
+                answers = session.scalars(
+                    select(QuestionCorrection).options(undefer(QuestionCorrection.page_pdf_file))
+                    .where(QuestionCorrection.exam_id == exam_id, QuestionCorrection.sheet_id == sheet_id)
+                    .order_by(QuestionCorrection.question_number)
                 ).all()
-                review_overrides = {
-                    question_number: (grade, comment)
-                    for question_number, grade, comment in review_rows
-                }
-        if [answer.question_number for answer in answers] != [1, 2, 3, 4]:
-            abort(404)
-        if any(
-            not answer.evaluated
-            or answer.grade is None
-            or answer.synced_grade_revision < answer.grade_revision
-            for answer in answers
-        ):
-            abort(409)
-        try:
-            contents = build_student_correction_pdf(answers, review_overrides)
-        except CorrectionPdfError as error:
-            app.logger.warning(
-                "Could not build the student resolution for exam %d, sheet %d: %s",
-                exam_id, sheet_id, error,
-            )
-            abort(422 if str(error) == "comment_does_not_fit" else 503)
+                if [answer.question_number for answer in answers] != [1, 2, 3, 4]:
+                    abort(404)
+                if any(not answer.evaluated or answer.synced_grade_revision < answer.grade_revision for answer in answers):
+                    abort(409)
+                try:
+                    contents = build_student_correction_pdf(answers)
+                except CorrectionPdfError as error:
+                    app.logger.warning("Could not build the student resolution for exam %d, sheet %d: %s",
+                                       exam_id, sheet_id, error)
+                    abort(422 if str(error) == "comment_does_not_fit" else 503)
         response = send_file(
             BytesIO(contents),
             mimetype="application/pdf",

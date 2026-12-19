@@ -3,7 +3,7 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -104,14 +104,14 @@ class DeliveryValidationTests(unittest.TestCase):
     def test_valid_delivery_returns_an_unsaved_attendance_record(self):
         replies = [
             self.reply({"student_id": "17"}),
-            self.reply({"enrolled": True}),
+            self.reply({"enrolled": True, "exam_date": "2020-01-01T10:00:00+00:00", "close_attendance_date": "2099-01-01T12:00:00+00:00"}),
             self.reply({"exam_id": "42", "sheet_id": "702", "course_id": "7"}),
         ]
         with (
             patch.object(ep_app.service_http, "open", side_effect=replies) as send,
             patch.object(ep_app, "record_service_event") as record_event,
         ):
-            attendance = ep_app.validate_delivery("42", "01234567", "702:7")
+            attendance, starts_at, closes_at = ep_app.validate_delivery("42", "01234567", "702:7")
 
         record_event.assert_has_calls([
             call("proxy", "POST", "/internal/user/students/resolve"),
@@ -222,7 +222,7 @@ class DeliveryValidationTests(unittest.TestCase):
             (URLError("Connection refused"), 503, "admin_unavailable"),
         )
         for sheet_reply, status, code in cases:
-            replies = [self.reply({"student_id": "17"}), self.reply({"enrolled": True}), sheet_reply]
+            replies = [self.reply({"student_id": "17"}), self.reply({"enrolled": True, "exam_date": "2020-01-01T10:00:00+00:00", "close_attendance_date": "2099-01-01T12:00:00+00:00"}), sheet_reply]
             with self.subTest(code=code), patch.object(ep_app.service_http, "open", side_effect=replies):
                 with self.assertRaisesRegex(ep_app.DeliveryValidationError, code) as rejected:
                     ep_app.validate_delivery("42", "01234567", "702:7")
@@ -245,8 +245,12 @@ class AttendancePersistenceTests(unittest.TestCase):
             civil_id_number=civil_id_number,
         )
 
+    def save(self, attendance):
+        now = datetime.now(timezone.utc)
+        return ep_app.save_attendance(attendance, now-timedelta(hours=1), now+timedelta(hours=1))
+
     def test_internal_presence_lookup_requires_credentials_and_returns_only_the_sheet(self):
-        ep_app.save_attendance(self.attendance())
+        self.save(self.attendance())
         route = "/internal/exams/42/students/17/presence"
         with patch.dict(ep_app.app.config, {"EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret"}):
             unauthorized = ep_app.app.test_client().get(route)
@@ -266,7 +270,7 @@ class AttendancePersistenceTests(unittest.TestCase):
             self.assertEqual(missing.get_json(), {"error": "presence_not_found"})
 
     def test_repeated_delivery_returns_the_original_record(self):
-        status, stored = ep_app.save_attendance(self.attendance())
+        status, stored = self.save(self.attendance())
         self.assertEqual(status, 201)
         self.assertIsNotNone(stored.registered_at)
         self.assertEqual(stored.civil_id_number, "01234567")
@@ -275,7 +279,7 @@ class AttendancePersistenceTests(unittest.TestCase):
         with self.sessions.begin() as session:
             session.get(ep_app.StudentExamAttendance, (42, 17)).registered_at = original_time
 
-        status, repeated = ep_app.save_attendance(self.attendance())
+        status, repeated = self.save(self.attendance())
         self.assertEqual(status, 200)
         self.assertEqual(repeated.registered_at, original_time)
         with self.sessions() as session:
@@ -300,7 +304,9 @@ class AttendancePersistenceTests(unittest.TestCase):
         client = ep_app.app.test_client()
         headers = {"Authorization": "Bearer test-proxy-secret"}
         payload = {"exam_id": "42", "civil_id_number": "01234567", "qr": "702:7"}
-        deliveries = (self.attendance(), self.attendance(), self.attendance(sheet_id=703))
+        now = datetime.now(timezone.utc)
+        deliveries = tuple((item, now-timedelta(hours=1), now+timedelta(hours=1))
+                           for item in (self.attendance(), self.attendance(), self.attendance(sheet_id=703)))
         with (
             patch.dict(ep_app.app.config, {"EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret"}),
             patch.object(ep_app, "validate_delivery", side_effect=deliveries),
@@ -321,20 +327,38 @@ class AttendancePersistenceTests(unittest.TestCase):
         self.assertEqual(conflict.get_json(), {"error": "student_already_has_sheet"})
 
     def test_conflicts_keep_the_original_assignment(self):
-        ep_app.save_attendance(self.attendance())
+        self.save(self.attendance())
         for attendance, code in (
             (self.attendance(sheet_id=703), "student_already_has_sheet"),
             (self.attendance(student_id=18, civil_id_number="02345678"), "sheet_already_assigned"),
             (self.attendance(exam_id=43), "sheet_already_assigned"),
         ):
             with self.subTest(code=code), self.assertRaisesRegex(ep_app.DeliveryValidationError, code) as conflict:
-                ep_app.save_attendance(attendance)
+                self.save(attendance)
             self.assertEqual(conflict.exception.status, 409)
 
         with self.sessions() as session:
             records = session.scalars(select(ep_app.StudentExamAttendance)).all()
             self.assertEqual([(row.exam_id, row.student_id, row.sheet_id) for row in records], [(42, 17, 702)])
-        self.assertEqual(ep_app.save_attendance(self.attendance(exam_id=43, sheet_id=703))[0], 201)
+        self.assertEqual(self.save(self.attendance(exam_id=43, sheet_id=703))[0], 201)
+
+    def test_attendance_deadline_and_delivered_sheets(self):
+        now = datetime.now(timezone.utc)
+        self.save(self.attendance())
+        client = ep_app.app.test_client()
+        path = "/internal/exams/42/delivered-sheets"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+        with patch.dict(ep_app.app.config, {"EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret"}):
+            self.assertEqual(client.get(path).status_code, 403)
+            self.assertEqual(client.get(path, headers=headers).json, {"sheet_ids": ["702"]})
+            self.assertEqual(ep_app.save_attendance(self.attendance(), now-timedelta(hours=3), now-timedelta(hours=1))[0], 200)
+            for start, close, reason in (
+                (now+timedelta(hours=1), now+timedelta(hours=3), "attendance_not_started"),
+                (now-timedelta(hours=3), now-timedelta(hours=1), "attendance_closed"),
+            ):
+                with self.assertRaisesRegex(ep_app.DeliveryValidationError, reason):
+                    ep_app.save_attendance(self.attendance(student_id=18, sheet_id=703, civil_id_number="02345678"), start, close)
+            self.assertEqual(client.get(path, headers=headers).json, {"sheet_ids": ["702"]})
 
     def test_concurrent_retries_and_conflicting_assignments_create_one_record_each(self):
         def persist_together(deliveries):
@@ -343,7 +367,7 @@ class AttendancePersistenceTests(unittest.TestCase):
             def save(delivery):
                 start.wait(timeout=5)
                 try:
-                    return ep_app.save_attendance(delivery)[0]
+                    return self.save(delivery)[0]
                 except ep_app.DeliveryValidationError as error:
                     return error.status
 

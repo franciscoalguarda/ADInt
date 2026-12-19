@@ -18,12 +18,13 @@
   {% endif %}
   {% if selected_exam in (exams or {}) %}
   <h3>Publicação dos resultados</h3>
+  <p><a href="{{ url_for('schedule_results_publication', exam_id=selected_exam) }}">Cadernos entregues e ocorrências</a></p>
   {% if publication_at %}
     <p>Publicação agendada para <time>{{ publication_at|replace("T", " ") }}</time>.</p>
   {% else %}
     <p>Ainda não há uma data de publicação agendada; os resultados não são visíveis aos alunos.</p>
   {% endif %}
-  <p>A publicação só pode ser agendada quando todas as respostas estiverem corrigidas e sincronizadas. A hora usa o fuso local do servidor; deixa o campo vazio para cancelar uma publicação ainda futura.</p>
+  <p>Após o fim do prazo de registo de presenças, confirma que cada caderno entregue está corrigido e sincronizado ou tem uma ocorrência registada. A hora usa o fuso local do servidor; deixa o campo vazio para cancelar uma publicação ainda futura.</p>
   <form method="post" action="{{ url_for('schedule_results_publication') }}">
     <input type="hidden" name="exam_id" value="{{ selected_exam }}">
     <label>Data e hora de publicação

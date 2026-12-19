@@ -49,6 +49,8 @@
           <td>
             {% if exam.status == "not_present" %}
               Sem presença registada
+            {% elif exam.status == "unavailable" %}
+              Resultado indisponível
             {% elif exam.status == "unpublished" %}
               Resultados ainda não publicados
               {% if exam.release_display %}

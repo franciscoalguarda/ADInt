@@ -31,8 +31,8 @@ aceita as assinaturas durante 60 segundos.
 | `/grades/retry` | POST | D11. Reenviar as notas pendentes a partir do painel de administração. |
 | `/assignments` | GET, POST | AD_4. Listar a carga de correção, distribuir respostas automaticamente ou atribuir manualmente uma questão. |
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
-| `/results/publication` | POST | Agendar, alterar ou cancelar a publicação das notas de um exame. |
-| `/reviews` | GET, POST | Consultar pedidos e atribuir cada questão a um professor revisor. |
+| `/results/publication` | GET, POST | Consultar entregas, registar ocorrências e agendar a publicação. |
+| `/reviews` | GET, POST | Consultar pedidos e atribuir cada caderno a um professor relator. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
 | `/answers/<id>/correct` | GET, POST | PR_2: visualizar a resposta e guardar ou editar a correção. |
@@ -149,38 +149,40 @@ As rotas normais das listagens não apresentam mensagens de sucesso.
 
 ## Publicação e revisão de notas
 
-Na página de atribuições, o administrador escolhe a data e hora de publicação
-para o exame. A data introduzida é interpretada no fuso horário local do
-servidor e guardada em UTC. Só é aceite uma data futura e só se todos os
-cadernos identificados tiverem as quatro respostas corrigidas e sincronizadas
-com o Grades. Para digitalizações com páginas não identificadas, o administrador
-tem ainda de confirmar expressamente que analisou e resolveu essas ocorrências.
-Esta confirmação não importa nem corrige respostas automaticamente e preserva
-o relatório original.
-Antes da publicação, o administrador pode alterar a data ou cancelar o
-agendamento deixando o campo vazio. Quando a data chega, as correções normais
-ficam bloqueadas e novas digitalizações para o exame não são aceites.
+Na página de atribuições, abre **Cadernos entregues e ocorrências**. O Exam Presence
+devolve os IDs dos cadernos entregues. O Correction espera pelo prazo de presenças
+estabelecido no Admin antes do agendamento. Novas entregas após o prazo são
+recusadas; reenvios idênticos continuam a ser aceites.
 
-Se, na data agendada, alguma nota estiver pendente de sincronização, a
-publicação de todo o exame é adiada até à confirmação do último envio pendente.
-O Grades não apresenta a classificação nem disponibiliza o PDF antes da
-publicação efetiva. A partir dessa publicação, cada aluno pode pedir uma revisão do seu
-caderno durante sete dias; só é permitido um pedido por aluno e exame. O pedido
-é associado à entrega confirmada do próprio aluno, não a um `sheet_id` escolhido
-pelo navegador.
+A consulta usa `CORRECTION_EXAM_PRESENCE_URL` (por omissão `http://127.0.0.1:5005`)
+e a credencial interna do Exam Presence, disponível localmente através do Proxy.
 
-O administrador atribui manualmente cada uma das quatro questões a um professor
-que não tenha corrigido originalmente essa questão. O segundo corretor recebe a
-página anonimizada e não vê a nota nem o comentário original. As avaliações
-originais permanecem em `QuestionCorrection`; as segundas avaliações são
-guardadas separadamente em `QuestionReview`, juntamente com o ID do revisor.
-Só depois de todas as quatro questões estarem revistas é que o Correction envia
-as novas notas numa operação em lote para
-`PUT /internal/exams/{exam_id}/sheets/{sheet_id}/review` no Grades. O Grades
-atualiza as quatro notas na mesma transação e marca-as como revistas. Se a
-sincronização falhar, o pedido fica pendente e o administrador pode repeti-la
-no painel do Correction. Quando termina, o resultado e o PDF do aluno usam as
-notas e comentários da revisão e apresentam o estado «Nota de revisão».
+Para agendar uma data futura, todos os cadernos entregues e identificados na
+digitalização devem estar corrigidos e sincronizados ou ter uma ocorrência
+registada pelo administrador (extraviado, danificado ou incompleto). As páginas
+não identificadas exigem confirmação de análise. O agendamento pode ser alterado
+ou cancelado antes da data e é guardado em UTC.
+
+A publicação é adiada enquanto faltarem confirmações das notas dos cadernos
+regulares. Os cadernos com ocorrência por resolver apresentam apenas
+«Resultado indisponível» ao aluno. Podem ser digitalizados posteriormente,
+corrigidos e sincronizados, mantendo a data de publicação dos restantes. O prazo
+de sete dias desse aluno conta desde a publicação efetiva do seu próprio resultado.
+
+O Grades confirma inscrição e presença antes de pedir revisão do caderno. O
+Correction guarda o pedido pelo par exame/caderno e atribui um professor relator
+da disciplina, diferente dos quatro corretores originais do caderno. O relator
+revê as quatro questões em páginas anonimizadas. As notas e comentários originais
+ficam em QuestionCorrection e os revistos em QuestionReview.
+
+Quando as quatro questões estão revistas, o Correction prepara e guarda o PDF
+revisto em ReviewRequest e envia as notas por PUT
+`/internal/exams/{exam_id}/sheets/{sheet_id}/review`. O Grades atualiza as quatro
+notas e marca-as como revistas na mesma transação. Por essa marca escolhe
+`version=original` ou `version=review` no pedido interno do PDF. Uma confirmação
+HTTP perdida deixa o envio disponível para repetir, e o PDF da revisão já está
+pronto para ser servido. Se o PDF revisto não puder ser preparado, o relator
+pode corrigir os comentários antes do envio.
 
 ## Processamento e correção
 
@@ -232,7 +234,7 @@ intervalo e registos inexistentes devolvem 404.
 | Ficheiro | Conteúdo |
 | --- | --- |
 | `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` agrupa as páginas pelas questões e recolhe problemas de identificação. |
-| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`, `ExamPublication`, `ReviewRequest` e `QuestionReview`: atribuições, resultados, pedidos e avaliações de revisão. |
+| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`, `ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`: atribuições, resultados, ocorrências, pedidos e avaliações de revisão. |
 | `templates/` | Formulários, listagens e visualização das respostas. |
 
 `CORRECTION_DATABASE_URL` permite alterar a ligação à base de dados.

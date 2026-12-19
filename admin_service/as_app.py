@@ -4,7 +4,7 @@ import json
 import os
 import re
 from base64 import b64encode
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, Inexact, localcontext
 from hashlib import sha256
 from http.client import HTTPException as HTTPClientError
@@ -138,6 +138,11 @@ def serialize_exam(exam):
     }
 
 
+def serialize_exam_schedule(exam):
+    return dict(serialize_exam(exam), end_date=exam.end_date.replace(tzinfo=EXAM_TIME_ZONE).isoformat(),
+                close_attendance_date=exam.close_attendance_date.replace(tzinfo=EXAM_TIME_ZONE).isoformat())
+
+
 def get_admin_proxy_secret():
     configured_secret = current_app.config["ADMIN_PROXY_SECRET"]
     if configured_secret:
@@ -232,6 +237,7 @@ def get_error_message(reason, **details):
         "invalid_course": "Seleciona uma disciplina do catálogo.",
         "course_catalog_unavailable": "O catálogo de disciplinas está indisponível. Tenta novamente.",
         "invalid_exam_date": "Indica uma data e hora válidas para o exame.",
+        "invalid_exam_times": "Indica uma duração positiva e uma tolerância não negativa, ou datas válidas em que o fim seja posterior ao início e o fecho das presenças igual ou posterior ao fim.",
         "past_exam_date": "Escolhe uma data e hora futuras para o exame.",
         "invalid_enrollment_deadline": "Indica uma data e hora válidas para o fecho das inscrições.",
         "enrollment_deadline_not_before_exam": "O prazo de inscrição tem de ser anterior ao início do exame.",
@@ -361,6 +367,32 @@ def parse_exam_datetime(value, reason):
     if first_offset != second_offset:
         raise ValueError("ambiguous_exam_time")
     return local_time
+
+
+def parse_exam_times(form, starts_at):
+    try:
+        mode = form.get("time_mode")
+        if mode == "duration":
+            duration = int(form.get("duration_minutes", ""))
+            tolerance = int(form.get("attendance_tolerance_minutes", ""))
+            if duration <= 0 or tolerance < 0:
+                raise ValueError
+            start_utc = starts_at.replace(tzinfo=EXAM_TIME_ZONE).astimezone(timezone.utc)
+            end_utc = start_utc + timedelta(minutes=duration)
+            end = end_utc.astimezone(EXAM_TIME_ZONE).replace(tzinfo=None)
+            closing = (end_utc + timedelta(minutes=tolerance)).astimezone(EXAM_TIME_ZONE).replace(tzinfo=None)
+            end = parse_exam_datetime(end.isoformat(timespec="minutes"), "invalid_exam_times")
+            closing = parse_exam_datetime(closing.isoformat(timespec="minutes"), "invalid_exam_times")
+        elif mode == "dates":
+            end = parse_exam_datetime(form.get("end_date", ""), "invalid_exam_times")
+            closing = parse_exam_datetime(form.get("close_attendance_date", ""), "invalid_exam_times")
+        else:
+            raise ValueError
+        if not starts_at < end <= closing:
+            raise ValueError
+    except (ValueError, OverflowError) as error:
+        raise ValueError("invalid_exam_times") from error
+    return end, closing
 
 
 def parse_positive_grade(form, field, error):
@@ -493,12 +525,14 @@ def create_app(database_url=None, printing_rpc_url=None):
                 deadline = parse_exam_datetime(deadline_value, "invalid_enrollment_deadline")
                 if deadline >= starts_at:
                     raise ValueError("enrollment_deadline_not_before_exam")
+                end_date, close_attendance_date = parse_exam_times(request.form, starts_at)
                 grades = parse_exam_grades(request.form)
 
                 session_factory = current_app.extensions["admin_session_factory"]
                 with session_factory.begin() as session:
                     session.add(Exam(date=starts_at, course_id=course_id, course=courses[course_id],
-                                     enrollment_deadline=deadline, **grades))
+                                     enrollment_deadline=deadline, end_date=end_date,
+                                     close_attendance_date=close_attendance_date, **grades))
             except ValueError as error:
                 error_message = get_error_message(str(error))
             else:
@@ -520,7 +554,7 @@ def create_app(database_url=None, printing_rpc_url=None):
 
     @app.get("/internal/exams")
     def list_internal_exams():
-        return jsonify([serialize_exam(exam) for exam in load_exams()])
+        return jsonify([serialize_exam_schedule(exam) for exam in load_exams()])
 
     @app.get("/internal/exams/<exam_id>")
     def get_internal_exam(exam_id):
@@ -534,7 +568,7 @@ def create_app(database_url=None, printing_rpc_url=None):
             if exam is None:
                 return jsonify(error="exam_not_found"), 404
             return jsonify(
-                **serialize_exam(exam),
+                **serialize_exam_schedule(exam),
                 max_grade=float(exam.max_grade),
                 question_max_grades={
                     str(number): getattr(exam, field)
@@ -596,14 +630,16 @@ def create_app(database_url=None, printing_rpc_url=None):
             Enrollment.exam_id == Exam.id,
             Enrollment.student_id == student_id,
         ).exists()
-        query = select(enrollment_exists).select_from(Exam).where(Exam.id == exam_id)
+        query = select(enrollment_exists, Exam.date, Exam.close_attendance_date).where(Exam.id == exam_id)
         session_factory = current_app.extensions["admin_session_factory"]
         with session_factory() as session:
-            enrolled = session.scalar(query)
+            row = session.execute(query).one_or_none()
 
-        if enrolled is None:
+        if row is None:
             return jsonify(error="exam_not_found"), 404
-        return jsonify(enrolled=enrolled)
+        enrolled, start, closing = row
+        return jsonify(enrolled=enrolled, exam_date=start.replace(tzinfo=EXAM_TIME_ZONE).isoformat(),
+                       close_attendance_date=closing.replace(tzinfo=EXAM_TIME_ZONE).isoformat())
 
     @app.get("/internal/exams/<int(signed=True):exam_id>/sheets/<int(signed=True):sheet_id>")
     def validate_internal_sheet(exam_id, sheet_id):

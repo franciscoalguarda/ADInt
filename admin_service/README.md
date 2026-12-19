@@ -89,8 +89,7 @@ Uma prova de 200 pontos com distribuição personalizada pode devolver o seguint
 
 Para a pergunta 2, a chave `"2"` indica o limite de 60 pontos. Um exame
 inexistente ou um ID inválido devolve HTTP 404 com `{"error":"exam_not_found"}`.
-A listagem `GET /internal/exams` continua a fornecer apenas a identificação,
-a data e a disciplina de cada exame.
+A listagem `GET /internal/exams` fornece a identificação, as datas de início, fim e fecho de presenças e a disciplina de cada exame.
 
 ## Páginas e endpoints
 
@@ -245,3 +244,5 @@ Também cobrem o fecho das inscrições ao minuto, a impressão após o exame e 
 independência das inscrições face ao Printing. Os testes de integração entre
 Admin e Printing estão em `printing_service/test_admin_printing.py` e são
 executados com os testes do Printing Service.
+
+No agendamento, o administrador escolhe duração e tolerância em minutos ou datas e horas diretas. A tabela Exam guarda date, end_date e close_attendance_date, pela ordem date < end_date <= close_attendance_date. A consulta de inscrição devolve o início e o prazo de presenças ao Exam Presence.

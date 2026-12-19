@@ -79,6 +79,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post("/exams/schedule", data={
             "course_id": "7", "date": f"{self.exam_date.isoformat()}T10:00",
             "enrollment_deadline": f"{self.exam_date.isoformat()}T09:00",
+            "time_mode": "duration", "duration_minutes": "120", "attendance_tolerance_minutes": "30",
         }).status_code, 302)
 
     def enroll(self, student_ids):

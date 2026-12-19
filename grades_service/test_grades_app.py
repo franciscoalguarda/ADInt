@@ -92,9 +92,10 @@ class GradesServiceTests(unittest.TestCase):
         return reply
 
     @staticmethod
-    def release_state_payload(*, published=True, review_available=False, review_status=None, reviewed=False):
+    def release_state_payload(*, published=True, review_available=False, review_status=None, reviewed=False, unavailable=False):
         return {
             "published": published,
+            "unavailable": unavailable,
             "release_at": "2026-01-01T00:00:00Z" if published else None,
             "review_deadline": "2026-01-08T00:00:00Z" if published else None,
             "review_open": published,
@@ -317,6 +318,35 @@ class GradesServiceTests(unittest.TestCase):
         self.assertNotIn("Abrir PDF", response.text)
         self.assertNotIn("Pedir revisão do exame", response.text)
 
+    def test_student_sees_only_generic_unavailable_status_and_reviewed_pdf_follows_grades(self):
+        self.save_sheet_grades(exam_id=42, sheet_id=702)
+        enrollment = {"exam_id": "42", "exam_date": "2030-07-15T09:00:00+01:00", "course_name": "Algorithms"}
+        unavailable = True
+
+        def service_call(url, *, headers):
+            if url.endswith("/enrollments"):
+                return 200, [enrollment]
+            if url.startswith("http://presence.test/"):
+                return 200, {"sheet_id": "702"}
+            return 200, self.release_state_payload(unavailable=unavailable, review_status="awaiting_sync")
+
+        with patch.object(grades_service, "request_service_json", side_effect=service_call):
+            response = self.client.get("/results", headers=self.student_headers())
+            self.assertIn("Resultado indisponível", response.text)
+            self.assertNotIn("Abrir PDF", response.text)
+            self.assertNotIn("13,5 pontos", response.text)
+            self.assertEqual(self.client.get("/results/42/resolution.pdf", headers=self.student_headers()).status_code, 409)
+            unavailable = False
+            self.assertEqual(self.client.put("/internal/exams/42/sheets/702/review", headers=self.headers,
+                json={"grades": [{"question_number": q, "grade": 10} for q in range(1, 5)]}).status_code, 204)
+            response = self.client.get("/results", headers=self.student_headers())
+            self.assertIn("40 pontos", response.text)
+            self.assertIn("Nota de revisão", response.text)
+            with patch.object(grades_service, "request_service_response", return_value=(200, "application/pdf", b"%PDF-review")) as pdf:
+                result = self.client.get("/results/42/resolution.pdf", headers=self.student_headers())
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(pdf.call_args.args[0].endswith("/correction.pdf?version=review"))
+
     def test_student_can_request_a_review_only_when_released_and_complete(self):
         self.save_sheet_grades(exam_id=42, sheet_id=702)
         enrollment = {
@@ -352,7 +382,7 @@ class GradesServiceTests(unittest.TestCase):
         )
         self.assertEqual(headers["Authorization"], "Bearer test-grades-secret")
         self.assertEqual(method, "POST")
-        self.assertEqual(data, b'{"student_id": "17"}')
+        self.assertEqual(data, b"")
 
     def test_student_results_reject_unsigned_sessions_and_report_service_failures(self):
         self.assertEqual(self.client.get("/results").status_code, 403)
@@ -410,7 +440,7 @@ class GradesServiceTests(unittest.TestCase):
 
         def correction(url, *, headers, accept):
             self.assertEqual(
-                url, "http://correction.test/internal/exams/42/sheets/702/correction.pdf",
+                url, "http://correction.test/internal/exams/42/sheets/702/correction.pdf?version=original",
             )
             self.assertEqual(headers, {"Authorization": "Bearer test-grades-secret"})
             self.assertEqual(accept, "application/pdf")

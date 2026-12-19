@@ -180,8 +180,8 @@ consultar e corrigir as respostas que lhe foram atribuídas.
 | --- | --- | --- |
 | `/` | GET | Resumo de digitalizações, respostas pendentes, progresso e atalhos de correção. |
 | `/assignments` | GET, POST | AD_4: atribuir manualmente uma questão ou distribuir respostas pelos professores. |
-| `/results/publication` | POST | Agendar, alterar ou cancelar a data de publicação dos resultados. |
-| `/reviews` | GET, POST | Consultar pedidos e atribuir cada questão a um professor revisor. |
+| `/results/publication` | GET, POST | Consultar entregas, registar ocorrências e agendar a publicação. |
+| `/reviews` | GET, POST | Consultar pedidos e atribuir cada caderno a um professor relator. |
 | `/grades/retry` | POST | Reenviar as notas pendentes ao Grades. |
 | `/assignments/success` | GET | Confirmar a atribuição de professor. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar uma digitalização. |
@@ -201,7 +201,7 @@ consultar e corrigir as respostas que lhe foram atribuídas.
 
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
 `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`,
-`ExamPublication`, `ReviewRequest` e `QuestionReview`.
+`ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`.
 
 ### Grades Service
 
@@ -251,6 +251,10 @@ sem criar ou alterar os ficheiros SQLite normais dos serviços.
 ```
 
 ## Limpar bases de dados, caches e PDFs gerados
+
+Quando o modelo de dados mudar durante o desenvolvimento, recriar as bases de dados
+e importar novamente as contas e as inscrições de teste. Os serviços criam as
+tabelas a partir dos modelos SQLAlchemy no arranque.
 
 Parar os serviços que serão limpos e executar, na raiz do projeto:
 

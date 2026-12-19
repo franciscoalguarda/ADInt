@@ -355,28 +355,20 @@ class UserServiceTests(unittest.TestCase):
             for connection in (first, second):
                 self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
 
-    def test_initialization_adds_course_tables_to_an_existing_database(self):
-        legacy_engine = create_engine("sqlite:///:memory:")
-        self.addCleanup(legacy_engine.dispose)
-        with legacy_engine.begin() as connection:
-            connection.exec_driver_sql(
-                "CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, "
-                "password VARCHAR NOT NULL)"
-            )
-            connection.exec_driver_sql(
-                "INSERT INTO users (id, name, password) VALUES (1, 'Legacy User', 'original-hash')"
-            )
-
-        user_service.initialize_database(legacy_engine)
-        with sessionmaker(bind=legacy_engine)() as session:
-            user = session.get(user_service.User, 1)
-            self.assertEqual(user.name, "Legacy User")
-            self.assertEqual(user.password, "original-hash")
-            self.assertEqual(user.course_memberships, [])
+    def test_initialization_creates_current_user_schema(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        user_service.initialize_database(engine)
+        schema = inspect(engine)
         self.assertEqual(
-            {column["name"] for column in inspect(legacy_engine).get_columns("users")},
+            {column["name"] for column in schema.get_columns("users")},
             {"id", "name", "password"},
         )
+        self.assertEqual(
+            {column["name"] for column in schema.get_columns("user_courses")},
+            {"user_id", "course_id"},
+        )
+        self.assertFalse(schema.has_table("sqlite_sequence"))
 
     def test_initialization_seeds_national_exam_courses_with_stable_ids(self):
         user_service.initialize_database(self.engine)
@@ -393,49 +385,6 @@ class UserServiceTests(unittest.TestCase):
         user_service.initialize_database(self.engine)
         with self.session_factory() as session:
             self.assertEqual(dict(session.execute(course_query).all()), courses)
-
-    def test_initialization_merges_course_associations_and_preserves_roles(self):
-        legacy_engine = create_engine("sqlite:///:memory:")
-        self.addCleanup(legacy_engine.dispose)
-        event.listen(legacy_engine, "connect", user_service.enable_foreign_keys)
-        with legacy_engine.begin() as connection:
-            connection.exec_driver_sql(
-                "CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, "
-                "password VARCHAR NOT NULL, course VARCHAR)"
-            )
-            user_service.Role.__table__.create(connection)
-            user_service.Course.__table__.create(connection)
-            user_service.Base.metadata.tables["user_roles"].create(connection)
-            connection.exec_driver_sql(
-                "CREATE TABLE user_courses (user_id INTEGER REFERENCES users(id), "
-                "course_id INTEGER REFERENCES courses(id), role_id INTEGER REFERENCES roles(id), "
-                "PRIMARY KEY (user_id, course_id, role_id), "
-                "FOREIGN KEY (user_id, role_id) REFERENCES user_roles (user_id, role_id) ON DELETE CASCADE)"
-            )
-            connection.exec_driver_sql(
-                "INSERT INTO users (id, name, password, course) VALUES (1, 'Student', 'hash', NULL)"
-            )
-            connection.exec_driver_sql("INSERT INTO roles (id, name) VALUES (1, 'Student'), (2, 'Professor')")
-            connection.exec_driver_sql("INSERT INTO user_roles (user_id, role_id) VALUES (1, 1), (1, 2)")
-            connection.exec_driver_sql("INSERT INTO courses (id, name) VALUES (5, 'Biologia'), (6, 'Matemática A')")
-            connection.exec_driver_sql(
-                "INSERT INTO user_courses (user_id, course_id, role_id) VALUES (1, 5, 1), (1, 5, 2), (1, 6, 2)"
-            )
-
-        user_service.initialize_database(legacy_engine)
-        user_service.initialize_database(legacy_engine)
-        with sessionmaker(bind=legacy_engine)() as session:
-            user = session.get(user_service.User, 1)
-            self.assertEqual({role.name for role in user.roles}, {"Student", "Professor"})
-            self.assertEqual({member.course_id for member in user.course_memberships}, {5, 6})
-        self.assertEqual(
-            {column["name"] for column in inspect(legacy_engine).get_columns("users")},
-            {"id", "name", "password"},
-        )
-        self.assertEqual(
-            {column["name"] for column in inspect(legacy_engine).get_columns("user_courses")},
-            {"user_id", "course_id"},
-        )
 
     def test_user_courses_support_multiple_courses_independently_of_roles(self):
         with self.session_factory.begin() as session:

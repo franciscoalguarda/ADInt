@@ -38,6 +38,19 @@ class ExamPublication(Base):
     last_synced_at = Column(DateTime, nullable=True)
 
 
+class SheetIncident(Base):
+    __tablename__ = "sheet_incidents"
+    __table_args__ = (
+        CheckConstraint("exam_id > 0 AND sheet_id > 0"),
+        CheckConstraint("reason IN ('lost', 'damaged', 'incomplete')"),
+    )
+
+    exam_id = Column(Integer, primary_key=True)
+    sheet_id = Column(Integer, primary_key=True)
+    reason = Column(String(16), nullable=False)
+    last_synced_at = Column(DateTime, nullable=True)
+
+
 class ExamCorrectionPdf(Base):
     __tablename__ = "exam_correction_pdfs"
     __table_args__ = (
@@ -88,8 +101,9 @@ class QuestionCorrection(Base):
         CheckConstraint(f"grade_revision BETWEEN 0 AND {MAX_GRADE_REVISION}"),
         CheckConstraint("synced_grade_revision BETWEEN 0 AND grade_revision"),
         CheckConstraint(
-            "(evaluated = 0 AND grade IS NULL AND grade_revision = 0) OR "
-            "(evaluated = 1 AND grade IS NOT NULL AND grade >= 0 AND grade_revision > 0)"
+            "(evaluated = 0 AND grade IS NULL AND grade_percentage IS NULL AND grade_revision = 0) OR "
+            "(evaluated = 1 AND grade IS NOT NULL AND grade >= 0 "
+            "AND grade_percentage IS NOT NULL AND grade_percentage BETWEEN 0 AND 100 AND grade_revision > 0)"
         ),
     )
 
@@ -114,7 +128,8 @@ class ReviewRequest(Base):
     __tablename__ = "review_requests"
     __table_args__ = (
         UniqueConstraint("exam_id", "sheet_id"),
-        CheckConstraint("exam_id > 0 AND sheet_id > 0 AND student_id > 0"),
+        CheckConstraint("exam_id > 0 AND sheet_id > 0"),
+        CheckConstraint("reviewer_id IS NULL OR reviewer_id > 0"),
         CheckConstraint(
             "status IN ('requested', 'assigned', 'in_progress', 'awaiting_sync', 'completed')"
         ),
@@ -123,17 +138,17 @@ class ReviewRequest(Base):
     id = Column(Integer, primary_key=True)
     exam_id = Column(Integer, nullable=False)
     sheet_id = Column(Integer, nullable=False)
-    student_id = Column(Integer, nullable=False)
+    reviewer_id = Column(Integer, nullable=True)
     status = Column(String(16), nullable=False, default="requested")
     requested_at = Column(DateTime, nullable=False)
     completed_at = Column(DateTime, nullable=True)
+    review_pdf_file = deferred(Column(LargeBinary, nullable=True))
 
 
 class QuestionReview(Base):
     __tablename__ = "question_reviews"
     __table_args__ = (
         UniqueConstraint("review_request_id", "question_correction_id"),
-        CheckConstraint("reviewer_id IS NULL OR reviewer_id > 0"),
         CheckConstraint("grade IS NULL OR grade >= 0"),
         CheckConstraint("grade_percentage IS NULL OR grade_percentage BETWEEN 0 AND 100"),
     )
@@ -145,7 +160,6 @@ class QuestionReview(Base):
     question_correction_id = Column(
         Integer, ForeignKey("question_corrections.id", ondelete="CASCADE"), nullable=False,
     )
-    reviewer_id = Column(Integer, nullable=True)
     grade = Column(Float, nullable=True)
     grade_percentage = Column(Float, nullable=True)
     comment = Column(Text, nullable=False, default="")

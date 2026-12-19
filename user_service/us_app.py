@@ -8,7 +8,7 @@ from secrets import compare_digest, token_hex
 from tempfile import gettempdir
 
 from flask import Flask, jsonify, redirect, render_template, request, url_for
-from sqlalchemy import case, create_engine, event, func, inspect, select
+from sqlalchemy import case, create_engine, event, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import joinedload, selectinload, sessionmaker
 from sqlalchemy.exc import IntegrityError
@@ -25,10 +25,6 @@ app = Flask(__name__)
 app.config["USER_PROXY_SECRET"] = os.environ.get("USER_PROXY_SECRET")
 
 DATABASE_FILE = path.join(path.dirname(path.abspath(__file__)), "users.sqlite")
-db_exists = False
-if path.exists(DATABASE_FILE):
-    db_exists = True
-    print("\t database already exists")
 
 engine = create_engine(os.environ.get("USER_DATABASE_URL", 'sqlite:///%s'%(DATABASE_FILE)), echo=False)
 
@@ -68,39 +64,12 @@ def enable_foreign_keys(connection, _):
 
 def initialize_database(database_engine):
     with database_engine.begin() as connection:
-        # Serialize the schema check and upgrade across SQLite processes.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(connection)
         connection.execute(
             insert(Course).on_conflict_do_nothing(index_elements=[Course.name]),
             [{"name": name} for name in NATIONAL_EXAM_COURSES],
         )
-        schema = inspect(connection)
-        columns = schema.get_columns("users")
-        if any(column["name"] == "course" for column in columns):
-            old_value = connection.exec_driver_sql(
-                "SELECT 1 FROM users WHERE trim(course) <> '' LIMIT 1"
-            ).scalar()
-            if old_value is None:
-                connection.exec_driver_sql("ALTER TABLE users DROP COLUMN course")
-        if any(column["name"] == "role_id" for column in schema.get_columns("user_courses")):
-            connection.exec_driver_sql("ALTER TABLE user_courses RENAME TO user_courses_old")
-            UserCourse.__table__.create(connection)
-            connection.exec_driver_sql(
-                "INSERT INTO user_courses (user_id, course_id) "
-                "SELECT DISTINCT user_id, course_id FROM user_courses_old"
-            )
-            connection.exec_driver_sql("DROP TABLE user_courses_old")
-
-        autoincrement_tables = set(connection.exec_driver_sql(
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND upper(sql) LIKE '% AUTOINCREMENT%'"
-        ).scalars())
-        remove_sequence = not autoincrement_tables and schema.has_table("sqlite_sequence")
-
-    if remove_sequence:
-        # SQLite removes the unused internal sequence table when rebuilding the file.
-        with database_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-            connection.exec_driver_sql("VACUUM")
 
 
 initialize_database(engine)

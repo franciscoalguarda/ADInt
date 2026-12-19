@@ -1,0 +1,42 @@
+{% extends 'layout.html' %}
+{% block content %}
+  <h2>Cadernos entregues — exame {{ exam_id }}</h2>
+  <p><a href="{{ url_for('assignments', exam_id=exam_id) }}">Voltar à publicação</a></p>
+  {% if not closed %}
+    <p>O prazo de registo de presenças ainda está aberto.</p>
+  {% else %}
+    <p>Registo de presenças encerrado.</p>
+  {% endif %}
+  <table>
+    <thead><tr><th>Caderno</th><th>Estado</th><th>Ocorrência</th></tr></thead>
+    <tbody>
+    {% for sheet in delivered %}
+      <tr>
+        <td>{{ sheet }}</td>
+        <td>{{ 'Corrigido e sincronizado' if sheet in completed else 'Por concluir' }}</td>
+        <td>
+          {% if sheet in incidents %}
+            {{ {'lost': 'Extraviado', 'damaged': 'Danificado', 'incomplete': 'Incompleto'}[incidents[sheet].reason] }}
+            {% if sheet in completed %}(resolvida){% endif %}
+          {% endif %}
+          {% if closed and not publication %}
+          <form method="post" action="{{ url_for('schedule_results_publication') }}">
+            <input type="hidden" name="exam_id" value="{{ exam_id }}">
+            <input type="hidden" name="sheet_id" value="{{ sheet }}">
+            {% if sheet not in completed %}
+              <select name="reason" aria-label="Motivo da ocorrência" required>
+                <option value="lost">Extraviado</option><option value="damaged">Danificado</option><option value="incomplete">Incompleto</option>
+              </select>
+              <button type="submit" name="action" value="record_incident">Registar ocorrência</button>
+            {% endif %}
+            {% if sheet in incidents %}
+              <button type="submit" name="action" value="remove_incident">Remover ocorrência</button>
+            {% endif %}
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}
