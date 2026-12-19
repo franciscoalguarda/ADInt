@@ -220,7 +220,10 @@ pode corrigir os comentários antes do envio.
   A deteção combina a página completa com regiões sobrepostas e deteção de
   códigos individuais, incluindo códigos repetidos que a análise global pode omitir.
 - A percentagem deve ser finita e estar entre 0 e 100. O Correction converte-a
-  para pontos usando a cotação da pergunta. O comentário é opcional. Guardar
+  para pontos usando a cotação da pergunta. O comentário é opcional e tem um
+  limite de 1000 caracteres e 10 linhas, na correção inicial e na revisão. O
+  formulário atualiza a contagem de caracteres durante a escrita. O Correction
+  verifica também se o texto cabe no PDF antes de guardar. Guardar
   uma percentagem, incluindo zero, marca a resposta como corrigida.
   Não se calcula a nota final do exame.
 

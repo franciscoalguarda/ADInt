@@ -1,0 +1,20 @@
+<label for="comment">{{ comment_label }}
+  <textarea id="comment" name="comment" rows="5" maxlength="{{ max_comment_characters }}" aria-describedby="comment-count comment-help"{% if maximum is none %} readonly{% endif %}>{{ comment_text }}</textarea>
+</label>
+<div style="display: flex; justify-content: space-between; gap: .75rem;">
+  <small id="comment-help">Máximo de {{ max_comment_lines }} linhas.</small>
+  <output id="comment-count" for="comment">{{ comment_text|length }}/{{ max_comment_characters }}</output>
+</div>
+<script>
+  const comment = document.getElementById("comment");
+  const commentCount = document.getElementById("comment-count");
+  function updateCommentCount() {
+    const characters = Array.from(comment.value).length;
+    const lines = comment.value.split("\n").length;
+    commentCount.value = `${characters}/{{ max_comment_characters }}`;
+    comment.setCustomValidity(characters > {{ max_comment_characters }} || lines > {{ max_comment_lines }}
+      ? "O comentário pode ter, no máximo, {{ max_comment_characters }} caracteres e {{ max_comment_lines }} linhas." : "");
+  }
+  comment.addEventListener("input", updateCommentCount);
+  updateCommentCount();
+</script>

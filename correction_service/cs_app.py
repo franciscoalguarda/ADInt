@@ -15,6 +15,7 @@ from pathlib import Path
 from secrets import compare_digest
 from tempfile import gettempdir
 from time import monotonic
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -165,6 +166,27 @@ def build_student_correction_pdf(answers, review_overrides=None):
         return output.tobytes(deflate=True)
     finally:
         output.close()
+
+
+MAX_COMMENT_CHARACTERS = 1000
+MAX_COMMENT_LINES = 10
+
+
+def validate_comment(answer, grade, comment, *, reviewed=False):
+    comment = comment.replace("\r\n", "\n").replace("\r", "\n")
+    if len(comment) > MAX_COMMENT_CHARACTERS or comment.count("\n") + 1 > MAX_COMMENT_LINES:
+        raise ValueError("invalid_comment")
+    comment = comment.strip()
+    candidate = SimpleNamespace(question_number=answer.question_number, grade=grade, comment=comment,
+                                page_pdf_file=answer.page_pdf_file)
+    overrides = {answer.question_number: (grade, comment)} if reviewed else None
+    try:
+        build_student_correction_pdf([candidate], overrides)
+    except CorrectionPdfError as error:
+        if str(error) == "comment_does_not_fit":
+            raise ValueError("comment_does_not_fit") from error
+        raise ValueError("comment_pdf_unavailable") from error
+    return comment
 
 
 def read_page_qr_codes(page, detector):
@@ -456,13 +478,17 @@ def apply_answer_grade(answer, grade_text, comment, limit):
     if parsed_grade is None:
         return get_error_message("invalid_grade")
     percentage, grade = parsed_grade
+    try:
+        comment = validate_comment(answer, grade, comment)
+    except ValueError as error:
+        return get_error_message(str(error))
     if percentage != answer.grade_percentage or grade != answer.grade:
         if answer.grade_revision >= MAX_GRADE_REVISION:
             return get_error_message("grade_revision_exhausted")
         answer.grade_revision += 1
     answer.grade = grade
     answer.grade_percentage = percentage
-    answer.comment = comment.strip()
+    answer.comment = comment
     answer.evaluated = True
     return None
 
@@ -695,6 +721,9 @@ def get_error_message(reason, **details):
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
         "invalid_grade": "A percentagem deve ser um número finito entre 0 e 100.",
+        "invalid_comment": "O comentário pode ter, no máximo, 1000 caracteres e 10 linhas.",
+        "comment_does_not_fit": "O comentário não cabe no espaço reservado no PDF. Reduz o texto e tenta novamente.",
+        "comment_pdf_unavailable": "Não foi possível verificar o comentário no PDF. Tenta novamente.",
         "grade_limit_unavailable": "Não foi possível confirmar a cotação desta pergunta. Tenta novamente.",
         "grade_revision_exhausted": "A nota atingiu o limite de revisões.",
         "publication_date_invalid": "Indica uma data e hora futuras válidas para a publicação.",
@@ -1498,6 +1527,7 @@ def create_app(database_url=None):
             maximum=format(limit.normalize(), "f") if limit is not None else None,
             grade_percentage=grade_percentage,
             owner_id=owner_id, error=error_message, professor_portal=True,
+            max_comment_characters=MAX_COMMENT_CHARACTERS, max_comment_lines=MAX_COMMENT_LINES,
             success="Correção guardada com sucesso." if saved else None,
         ), 503 if limit is None else 200
 
@@ -1579,9 +1609,14 @@ def create_app(database_url=None):
                         error_message = get_error_message("invalid_grade")
                     else:
                         percentage, grade = parsed_grade
+                        try:
+                            comment = validate_comment(answer, grade, request.form.get("comment", ""), reviewed=True)
+                        except ValueError as error:
+                            error_message = get_error_message(str(error))
+                    if error_message is None:
                         review.grade = grade
                         review.grade_percentage = percentage
-                        review.comment = request.form.get("comment", "").strip()
+                        review.comment = comment
                         review_request.status = "in_progress"
                         review_rows = session.scalars(
                             select(QuestionReview).where(
@@ -1634,6 +1669,7 @@ def create_app(database_url=None):
             source=source,
             maximum=format(limit.normalize(), "f") if limit is not None else None,
             grade_percentage=grade_percentage,
+            max_comment_characters=MAX_COMMENT_CHARACTERS, max_comment_lines=MAX_COMMENT_LINES,
             error=error_message,
             success="Revisão concluída e publicada." if saved else None,
             locked=locked,

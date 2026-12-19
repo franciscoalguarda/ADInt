@@ -27,9 +27,9 @@
       </div>
       <small id="grade-limit-help">{% if maximum is not none %}A cotação da pergunta é {{ maximum|replace('.', ',') }} pontos; a percentagem é convertida para essa escala.{% else %}A percentagem não pode ser convertida enquanto a cotação estiver indisponível.{% endif %}</small>
     </div>
-    <label>Comentários da correção
-      <textarea name="comment" rows="5"{% if maximum is none %} readonly{% endif %}>{{ request.form.get('comment', answer.comment) }}</textarea>
-    </label>
+    {% set comment_label = 'Comentários da correção' %}
+    {% set comment_text = request.form.get('comment', answer.comment) %}
+    {% include 'commentField.html' %}
     {% if maximum is not none %}
       <button type="submit">Guardar correção</button>
     {% elif request.method == 'POST' %}

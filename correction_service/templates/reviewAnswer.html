@@ -29,9 +29,9 @@
         <span>%</span>
       </div>
       <small id="grade-help">{% if maximum is not none %}A cotação da pergunta é {{ maximum|replace('.', ',') }} pontos.{% else %}Cotação indisponível.{% endif %}</small>
-      <label>Comentários da revisão
-        <textarea name="comment" rows="5"{% if maximum is none %} readonly{% endif %}>{{ request.form.get('comment', review.comment) }}</textarea>
-      </label>
+      {% set comment_label = 'Comentários da revisão' %}
+      {% set comment_text = request.form.get('comment', review.comment) %}
+      {% include 'commentField.html' %}
       {% if maximum is not none %}
         <button type="submit">Guardar revisão</button>
       {% endif %}

@@ -172,12 +172,15 @@ class CorrectionServiceTests(unittest.TestCase):
 
     def store_answers_for_distribution(self, exam_id, sheet_ids):
         sheet_ids = tuple(sheet_ids)
+        with pymupdf.open() as document:
+            document.new_page()
+            page_pdf = document.tobytes()
         with self.session_factory.begin() as session:
             session.add(ExamCorrectionPdf(
                 exam_id=exam_id, filename="scan.pdf", pdf_file=f"scan:{sheet_ids}".encode(),
                 corrections=[
                     QuestionCorrection(
-                        sheet_id=sheet_id, question_number=number, page_pdf_file=b"pdf", page_png_file=b"png",
+                        sheet_id=sheet_id, question_number=number, page_pdf_file=page_pdf, page_png_file=b"png",
                     )
                     for sheet_id in sheet_ids for number in range(1, 5)
                 ],
@@ -1566,6 +1569,32 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(answer.comment, "No points")
             self.assertEqual((answer.grade_revision, answer.synced_grade_revision), (1, 0))
 
+    def test_comment_limits_and_pdf_fit_are_checked_before_saving(self):
+        self.store_graded_sheet()
+        professor = self.professor_client(82001)
+        path = "/answers/1/correct"
+        valid = "\n".join(["W" * 99] * 9 + ["W" * 100])
+        self.assertEqual(len(valid), 1000)
+        response = professor.post(path, data={"grade": "50", "comment": valid}, follow_redirects=True)
+        self.assertIn("Correção guardada com sucesso", response.text)
+        self.assertIn("1000/1000", response.text)
+        self.assertIn('maxlength="1000"', response.text)
+        for invalid in ("X" * 1001, "\n".join(["X"] * 11)):
+            response = professor.post(path, data={"grade": "60", "comment": invalid})
+            self.assertIn("1000 caracteres e 10 linhas", response.text)
+            with self.session_factory() as session:
+                answer = session.get(QuestionCorrection, 1)
+                self.assertEqual((answer.grade, answer.comment), (20, valid))
+        with pymupdf.open() as document:
+            document.new_page(width=300, height=400)
+            small_page = document.tobytes()
+        with self.session_factory.begin() as session:
+            session.get(QuestionCorrection, 1).page_pdf_file = small_page
+        response = professor.post(path, data={"grade": "60", "comment": valid})
+        self.assertIn("não cabe no espaço reservado no PDF", response.text)
+        with self.session_factory() as session:
+            self.assertEqual(session.get(QuestionCorrection, 1).grade, 20)
+
     def test_grade_form_converts_percentages_using_the_assigned_question_cotation(self):
         professor = self.professor_client(82002)
         for exam_id, sheet_id, answer_id, maximum, expected_points, label in (
@@ -2428,6 +2457,11 @@ class CorrectionServiceTests(unittest.TestCase):
         blinded_page = reviewer.get(f"/review-answers/{review_ids[0]}/correct")
         self.assertEqual(blinded_page.status_code, 200)
         self.assertNotIn("Original", blinded_page.text)
+        for invalid in ("X" * 1001, "\n".join(["X"] * 11)):
+            response = reviewer.post(f"/review-answers/{review_ids[0]}/correct", data={"grade": "50", "comment": invalid})
+            self.assertIn("1000 caracteres e 10 linhas", response.text)
+            with self.session_factory() as session:
+                self.assertIsNone(session.get(QuestionReview, review_ids[0]).grade)
         for index, review_id in enumerate(review_ids, start=1):
             response = reviewer.post(
                 f"/review-answers/{review_id}/correct",
