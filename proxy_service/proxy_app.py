@@ -66,6 +66,7 @@ app.config.from_mapping(
     CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
     EXAM_PRESENCE_SERVICE_URL=os.environ.get("PROXY_EXAM_PRESENCE_SERVICE_URL", "http://127.0.0.1:5005"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
+    GRADES_SERVICE_URL=os.environ.get("PROXY_GRADES_SERVICE_URL", "http://127.0.0.1:5006"),
     LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
     LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
     SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
@@ -73,7 +74,7 @@ app.config.from_mapping(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_TTL_SECONDS=int(os.environ.get("PROXY_SESSION_TTL_SECONDS", "1800")),
 )
-for service in ("ADMIN", "CORRECTION", "USER"):
+for service in ("ADMIN", "CORRECTION", "EXAM_PRESENCE", "GRADES", "USER"):
     setting = f"{service}_PROXY_SECRET"
     app.config[setting] = load_proxy_secret(
         setting, app.config[f"{service}_SERVICE_URL"], f"{service.lower()}-proxy.key",
@@ -85,6 +86,7 @@ if app.config["SCAN_UPLOAD_TIMEOUT_SECONDS"] <= 0:
 
 SCAN_UPLOAD_LIMIT_MB = 50
 STUDENT_EXAMS_TOKEN_SALT = "admin.student-exams"
+STUDENT_RESULTS_TOKEN_SALT = "grades.student-results"
 CORRECTION_ADMIN_TOKEN_SALT = "correction.administrator"
 PROFESSOR_TOKEN_SALTS = {
     "list_pending_answers": "correction.pending-answers",
@@ -92,6 +94,10 @@ PROFESSOR_TOKEN_SALTS = {
     "view_answer_page": "correction.answer-page",
     "correct_answer": "correction.grade-answer",
     "answer_correction_success": "correction.grade-answer",
+    "list_review_answers": "correction.review-answers",
+    "view_review_answer_page": "correction.review-answer-page",
+    "correct_review_answer": "correction.review-grade-answer",
+    "review_answer_success": "correction.review-grade-answer",
 }
 INTERNAL_CLIENTS = {
     "list_user_courses": ("admin", "ADMIN_PROXY_SECRET"),
@@ -179,6 +185,7 @@ PORTAL_ROLES = {
             ("Inscrições de alunos", "list_enrollments"),
             ("Cadernos de resolução", "list_printed_exams"),
             ("Atribuir professores à correção", "assign_corrections"),
+            ("Pedidos de revisão", "list_review_requests"),
             ("Carregar digitalizações", "upload_scan"),
             ("Digitalizações e correções", "list_scans"),
         ),
@@ -193,6 +200,7 @@ PORTAL_ROLES = {
         "links": (
             ("Respostas por corrigir", "list_pending_answers"),
             ("Respostas corrigidas", "list_corrected_answers"),
+            ("Revisões por corrigir", "list_review_answers"),
         ),
     },
     "Exam invigilator": {
@@ -229,8 +237,11 @@ PORTAL_OPERATIONS = {
     "retry_grades": ("/correction/grades/retry", ("POST",), ("Administrator",)),
     "assign_corrections": ("/correction/assignments", ("GET", "POST"), ("Administrator",)),
     "assignments_success": ("/correction/assignments/success", ("GET",), ("Administrator",)),
+    "schedule_results_publication": ("/correction/results/publication", ("POST",), ("Administrator",)),
+    "list_review_requests": ("/correction/reviews", ("GET", "POST"), ("Administrator",)),
     "upload_scan": ("/correction/scans/upload", ("GET", "POST"), ("Administrator",)),
     "list_scans": ("/correction/scans", ("GET",), ("Administrator",)),
+    "confirm_scan_review": ("/correction/scans/<int:scan_id>/confirm-review", ("POST",), ("Administrator",)),
     "scans_success": ("/correction/scans/success", ("GET",), ("Administrator",)),
     "view_original_scan": ("/correction/scans/<int:scan_id>/original.pdf", ("GET",), ("Administrator",)),
     "scan_validation_csv": ("/correction/scans/<int:scan_id>/validation.csv", ("GET",), ("Administrator",)),
@@ -239,9 +250,14 @@ PORTAL_OPERATIONS = {
     "correct_answer": ("/correction/answers/<int:answer_id>/correct", ("GET", "POST"), ("Professor",)),
     "answer_correction_success": ("/correction/answers/<int:answer_id>/correct/success", ("GET",), ("Professor",)),
     "view_answer_page": ("/correction/answers/<int:answer_id>/page.<any(pdf,png):extension>", ("GET",), ("Professor",)),
+    "list_review_answers": ("/correction/review-answers", ("GET",), ("Professor",)),
+    "correct_review_answer": ("/correction/review-answers/<int:review_id>/correct", ("GET", "POST"), ("Professor",)),
+    "review_answer_success": ("/correction/review-answers/<int:review_id>/correct/success", ("GET",), ("Professor",)),
+    "view_review_answer_page": ("/correction/review-answers/<int:review_id>/page.<any(pdf,png):extension>", ("GET",), ("Professor",)),
     "student_exams": ("/my-exams", ("GET",), ("Student",)),
     "list_results": ("/grades/results", ("GET",), ("Student",)),
     "view_resolution": ("/grades/results/<int:exam_id>/resolution.pdf", ("GET",), ("Student",)),
+    "request_review": ("/grades/results/<int:exam_id>/review", ("POST",), ("Student",)),
 }
 
 FORWARDED_ROUTES = {
@@ -265,8 +281,11 @@ FORWARDED_ROUTES = {
     "retry_grades": ("correction", "/grades/retry"),
     "assign_corrections": ("correction", "/assignments"),
     "assignments_success": ("correction", "/assignments/success"),
+    "schedule_results_publication": ("correction", "/results/publication"),
+    "list_review_requests": ("correction", "/reviews"),
     "upload_scan": ("correction", "/scans/upload"),
     "list_scans": ("correction", "/scans"),
+    "confirm_scan_review": ("correction", "/scans/{scan_id}/confirm-review"),
     "scans_success": ("correction", "/scans/success"),
     "view_original_scan": ("correction", "/scans/{scan_id}/original.pdf"),
     "scan_validation_csv": ("correction", "/scans/{scan_id}/validation.csv"),
@@ -275,6 +294,13 @@ FORWARDED_ROUTES = {
     "view_answer_page": ("correction", "/answers/{answer_id}/page.{extension}"),
     "correct_answer": ("correction", "/answers/{answer_id}/correct"),
     "answer_correction_success": ("correction", "/answers/{answer_id}/correct/success"),
+    "list_review_answers": ("correction", "/review-answers"),
+    "correct_review_answer": ("correction", "/review-answers/{review_id}/correct"),
+    "review_answer_success": ("correction", "/review-answers/{review_id}/correct/success"),
+    "view_review_answer_page": ("correction", "/review-answers/{review_id}/page.{extension}"),
+    "list_results": ("grades", "/results"),
+    "view_resolution": ("grades", "/results/{exam_id}/resolution.pdf"),
+    "request_review": ("grades", "/results/{exam_id}/review"),
 }
 
 SERVICE_CONFIRMATIONS = {
@@ -283,12 +309,20 @@ SERVICE_CONFIRMATIONS = {
     "order_printing": "printing_order_success",
     "save_printed_exam": "save_pdf_success",
     "assign_corrections": "assignments_success",
+    "schedule_results_publication": "assign_corrections",
+    "list_review_requests": "list_review_requests",
+    "confirm_scan_review": "list_scans",
+    "request_review": "list_results",
+    "correct_review_answer": ("list_review_answers", "review_answer_success"),
     "upload_scan": "scans_success",
     "correct_answer": "answer_correction_success",
     "retry_grades": "correction_home",
 }
 
-FILE_ENDPOINTS = {"view_printed_exam", "view_original_scan", "view_answer_page", "scan_validation_csv"}
+FILE_ENDPOINTS = {
+    "view_printed_exam", "view_original_scan", "view_answer_page",
+    "view_resolution", "scan_validation_csv",
+}
 
 
 def authenticate(user_service_url, user_id, password):
@@ -771,17 +805,24 @@ def lookup_student_eligibility():
 
 
 def build_confirmation_redirect(upstream):
-    confirmation = SERVICE_CONFIRMATIONS.get(request.endpoint)
-    if confirmation is None or request.method != "POST" or upstream.status not in (302, 303):
+    confirmations = SERVICE_CONFIRMATIONS.get(request.endpoint)
+    if confirmations is None or request.method != "POST" or upstream.status not in (302, 303):
         abort(502)
 
-    route_values = {"answer_id": request.view_args["answer_id"]} if confirmation == "answer_correction_success" else {}
-    confirmation_url = url_for(confirmation, **route_values)
-    _, service_path = FORWARDED_ROUTES[confirmation]
+    if isinstance(confirmations, str):
+        confirmations = (confirmations,)
     location, separator, query = upstream.headers.get("Location", "").partition("?")
-    if location not in (confirmation_url, service_path.format(**route_values)):
-        abort(502)
-    return redirect(f"{confirmation_url}{separator}{query}", code=upstream.status)
+    for confirmation in confirmations:
+        route_values = {}
+        if confirmation == "answer_correction_success":
+            route_values["answer_id"] = request.view_args["answer_id"]
+        elif confirmation == "review_answer_success":
+            route_values["review_id"] = request.view_args["review_id"]
+        confirmation_url = url_for(confirmation, **route_values)
+        _, service_path = FORWARDED_ROUTES[confirmation]
+        if location in (confirmation_url, service_path.format(**route_values)):
+            return redirect(f"{confirmation_url}{separator}{query}", code=upstream.status)
+    abort(502)
 
 
 def stream_file(upstream):
@@ -840,6 +881,10 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
             secret = app.config["ADMIN_PROXY_SECRET"]
             salt = STUDENT_EXAMS_TOKEN_SALT
             missing_secret_message = "Não foi possível estabelecer a ligação autenticada ao serviço de administração."
+        elif request.endpoint in ("list_results", "view_resolution", "request_review"):
+            secret = app.config["GRADES_PROXY_SECRET"]
+            salt = STUDENT_RESULTS_TOKEN_SALT
+            missing_secret_message = "Não foi possível estabelecer a ligação autenticada ao serviço de notas."
         else:
             secret = app.config["CORRECTION_PROXY_SECRET"]
             salt = PROFESSOR_TOKEN_SALTS.get(request.endpoint, CORRECTION_ADMIN_TOKEN_SALT)
@@ -860,7 +905,12 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
                 headers[header] = request.headers[header]
     body = None
     # The assignment page can consult Admin and then User through the Proxy.
-    timeout = 12 if request.endpoint == "assign_corrections" else 5
+    timeout = {
+        "assign_corrections": 12,
+        "list_results": 30,
+        "view_resolution": 20,
+        "request_review": 15,
+    }.get(request.endpoint, 5)
     if request.method == "POST":
         if request.endpoint == "upload_scan":
             # Match the Correction Service request limit before reading the PDF.
@@ -875,7 +925,7 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         elif request.endpoint == "enroll_students":
             # Let the Admin complete its eligibility lookup and return the form on failure.
             timeout = 15
-        elif request.endpoint == "correct_answer":
+        elif request.endpoint in ("correct_answer", "correct_review_answer"):
             # Correction checks the limit with Admin before sending the grade to Grades.
             timeout = 12
         elif request.endpoint == "retry_grades":
@@ -924,7 +974,10 @@ def portal_operation(allowed_roles, **route_values):
     destination = FORWARDED_ROUTES.get(request.endpoint)
     if destination is not None:
         service, path = destination
-        needs_signed_user = service == "correction" or request.endpoint == "student_exams"
+        needs_signed_user = (
+            service == "correction"
+            or request.endpoint in ("student_exams", "list_results", "view_resolution", "request_review")
+        )
         return forward_service_request(
             service, path.format(**route_values),
             signed_user_id=user_id if needs_signed_user else None,
@@ -953,6 +1006,7 @@ def http_error(error):
         "admin": "administração",
         "printing": "impressão",
         "correction": "correção",
+        "grades": "notas",
         "exam-presence": "presenças",
     }[service]
     messages = {

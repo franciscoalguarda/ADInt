@@ -8,6 +8,7 @@ import unittest
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier, Event, current_thread
 from unittest.mock import Mock, patch
@@ -25,12 +26,17 @@ with patch.dict(os.environ, {"CORRECTION_DATABASE_URL": "sqlite:///:memory:"}):
         from . import cs_app as correction_service
         from .correction_data import (
             ExamCorrectionPdf,
+            ExamPublication,
             ProfessorAssignment,
             QuestionCorrection,
+            QuestionReview,
+            ReviewRequest,
+            ScannedSheet,
         )
     else:
         import cs_app as correction_service
         from correction_data import ExamCorrectionPdf, ProfessorAssignment, QuestionCorrection
+        from correction_data import ExamPublication, QuestionReview, ReviewRequest, ScannedSheet
 
 
 class CorrectionServiceTests(unittest.TestCase):
@@ -114,6 +120,28 @@ class CorrectionServiceTests(unittest.TestCase):
         finally:
             app.extensions["correction_engine"].dispose()
 
+    def test_existing_scans_keep_review_issues_unconfirmed_after_migration(self):
+        database_path = Path(self.temp_dir.name) / "before-scan-confirmation.sqlite"
+        with closing(sqlite3.connect(database_path)) as connection:
+            connection.execute(
+                "CREATE TABLE exam_correction_pdfs (id INTEGER PRIMARY KEY, review_issues JSON NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO exam_correction_pdfs (id, review_issues) VALUES (?, ?)",
+                (1, '[{"reason":"missing_page_qr"}]'),
+            )
+            connection.commit()
+        app = correction_service.create_app(f"sqlite:///{database_path.as_posix()}")
+        try:
+            with closing(sqlite3.connect(database_path)) as connection:
+                row = connection.execute(
+                    "SELECT review_issues, unidentified_pages_confirmed FROM exam_correction_pdfs WHERE id = 1"
+                ).fetchone()
+            self.assertEqual(json.loads(row[0]), [{"reason": "missing_page_qr"}])
+            self.assertEqual(row[1], 0)
+        finally:
+            app.extensions["correction_engine"].dispose()
+
     def signed_client(self, salt=correction_service.ADMIN_TOKEN_SALT, user_id=1000, *, app=None):
         app = app or self.app
         token = URLSafeTimedSerializer(app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(user_id))
@@ -176,6 +204,169 @@ class CorrectionServiceTests(unittest.TestCase):
                     for sheet_id in sheet_ids for number in range(1, 5)
                 ],
             ))
+
+    def store_graded_sheet(self, exam_id=81001, sheet_id=41):
+        with self.session_factory.begin() as session:
+            session.add(ExamCorrectionPdf(
+                exam_id=exam_id,
+                filename="scan.pdf",
+                pdf_file=b"scan",
+                corrections=[
+                    QuestionCorrection(
+                        sheet_id=sheet_id,
+                        question_number=question,
+                        professor_id=82000 + question,
+                        page_pdf_file=b"pdf",
+                        page_png_file=b"png",
+                        evaluated=True,
+                        grade=10.0,
+                        grade_percentage=25.0,
+                        grade_revision=1,
+                        synced_grade_revision=1,
+                        comment="Original",
+                    )
+                    for question in range(1, 5)
+                ],
+            ))
+
+    def test_student_resolution_pdf_requires_all_synced_grades_and_includes_feedback(self):
+        source_pages = []
+        for question in range(1, 5):
+            with pymupdf.open() as document:
+                page = document.new_page(width=300, height=400)
+                page.insert_text((20, 35), f"Answer page Q{question}")
+                source_pages.append(document.tobytes())
+
+        with self.session_factory.begin() as session:
+            session.add(ExamCorrectionPdf(
+                exam_id=42,
+                filename="scan.pdf",
+                pdf_file=b"source",
+                corrections=[
+                    QuestionCorrection(
+                        sheet_id=702,
+                        question_number=question,
+                        page_pdf_file=source_pages[question - 1],
+                        page_png_file=b"png",
+                        evaluated=True,
+                        grade=question * 2.5,
+                        grade_revision=1,
+                        synced_grade_revision=1,
+                        comment=f"Comentário da questão {question}",
+                    )
+                    for question in range(1, 5)
+                ],
+            ))
+
+        route = "/internal/exams/42/sheets/702/correction.pdf"
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        unauthorized = self.app.test_client().get(route)
+        self.assertEqual(unauthorized.status_code, 403)
+
+        response = self.app.test_client().get(
+            route, headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with pymupdf.open(stream=response.data, filetype="pdf") as document:
+            self.assertEqual(document.page_count, 4)
+            for question, page in enumerate(document, start=1):
+                text = page.get_text().replace("\u00a0", " ")
+                self.assertIn(f"Answer page Q{question}", text)
+                self.assertIn(f"Comentário da questão {question}", text)
+                self.assertIn("Classificação:", text)
+
+        with self.session_factory.begin() as session:
+            answer = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 42,
+                QuestionCorrection.sheet_id == 702,
+                QuestionCorrection.question_number == 4,
+            ))
+            answer.synced_grade_revision = 0
+        incomplete_sync = self.app.test_client().get(
+            route, headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(incomplete_sync.status_code, 409)
+
+        with self.session_factory.begin() as session:
+            answer = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 42,
+                QuestionCorrection.sheet_id == 702,
+                QuestionCorrection.question_number == 4,
+            ))
+            answer.synced_grade_revision = answer.grade_revision
+            answer.comment = "Comentário demasiado longo. " * 1000
+        oversized_comment = self.app.test_client().get(
+            route, headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(oversized_comment.status_code, 422)
+
+    def test_student_resolution_pdf_uses_reviewed_grades_and_comments(self):
+        source_pages = []
+        for question in range(1, 5):
+            with pymupdf.open() as document:
+                page = document.new_page(width=300, height=400)
+                page.insert_text((20, 35), f"Answer page Q{question}")
+                source_pages.append(document.tobytes())
+
+        with self.session_factory.begin() as session:
+            source = ExamCorrectionPdf(
+                exam_id=42,
+                filename="scan.pdf",
+                pdf_file=b"source",
+                corrections=[
+                    QuestionCorrection(
+                        sheet_id=702,
+                        question_number=question,
+                        page_pdf_file=source_pages[question - 1],
+                        page_png_file=b"png",
+                        evaluated=True,
+                        grade=5.0,
+                        grade_revision=1,
+                        synced_grade_revision=1,
+                        comment=f"Original comment Q{question}",
+                    )
+                    for question in range(1, 5)
+                ],
+            )
+            session.add(source)
+            session.flush()
+            review_request = ReviewRequest(
+                exam_id=42,
+                sheet_id=702,
+                student_id=9001,
+                status="completed",
+                requested_at=correction_service.current_utc_time(),
+                completed_at=correction_service.current_utc_time(),
+            )
+            session.add(review_request)
+            session.flush()
+            session.add_all(
+                QuestionReview(
+                    review_request_id=review_request.id,
+                    question_correction_id=answer.id,
+                    reviewer_id=82005,
+                    grade=20.0 + answer.question_number,
+                    comment=f"Reviewed comment Q{answer.question_number}",
+                )
+                for answer in source.corrections
+            )
+
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        response = self.app.test_client().get(
+            "/internal/exams/42/sheets/702/correction.pdf",
+            headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(response.status_code, 200)
+        with pymupdf.open(stream=response.data, filetype="pdf") as document:
+            self.assertEqual(document.page_count, 4)
+            for question, page in enumerate(document, start=1):
+                text = page.get_text().replace("\u00a0", " ")
+                self.assertIn(f"Classificação da revisão: {20 + question} pontos", text)
+                self.assertIn(f"Reviewed comment Q{question}", text)
+                self.assertNotIn("Original comment", text)
+                self.assertNotIn("Classificação: 5 pontos", text)
 
     def test_internal_answer_lists_only_show_the_signed_professors_work(self):
         secret = "test-correction-secret"
@@ -1948,6 +2139,346 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(professor.post(
             f"/answers/{identifier}/correct", data={"grade": "10"}
         ).status_code, 303)
+
+    def test_publication_requires_all_grades_synced_and_schedules_future_release(self):
+        self.store_graded_sheet()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        future_local = datetime.now().astimezone() + timedelta(days=1)
+        response = self.client.post("/results/publication", data={
+            "exam_id": "81001",
+            "release_at": future_local.strftime("%Y-%m-%dT%H:%M"),
+        })
+        self.assertEqual(response.status_code, 303)
+        with self.session_factory() as session:
+            publication = session.get(ExamPublication, 81001)
+            self.assertIsNotNone(publication)
+            self.assertGreater(publication.release_at, correction_service.current_utc_time())
+
+        state = self.app.test_client().get(
+            "/internal/exams/81001/release-state?sheet_id=41",
+            headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(state.status_code, 200)
+        self.assertFalse(state.json["published"])
+        self.assertFalse(state.json["review_available"])
+
+    def test_publication_rejects_incomplete_answers_and_blocks_edits_after_release(self):
+        self.store_answers_for_distribution(81001, [41])
+        future_local = datetime.now().astimezone() + timedelta(days=1)
+        response = self.client.post("/results/publication", data={
+            "exam_id": "81001",
+            "release_at": future_local.strftime("%Y-%m-%dT%H:%M"),
+        })
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("todas as respostas", response.text)
+
+        self.store_graded_sheet(exam_id=81002, sheet_id=42)
+        with self.session_factory.begin() as session:
+            session.add(ExamPublication(
+                exam_id=81002,
+                release_at=correction_service.current_utc_time() - timedelta(minutes=1),
+            ))
+        professor = self.professor_client(82001)
+        response = professor.post("/answers/5/correct", data={"grade": "50"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("usa o processo de revisão", response.text)
+        self.grade_delivery.assert_not_called()
+        with self.session_factory() as session:
+            answer = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81002,
+                QuestionCorrection.sheet_id == 42,
+                QuestionCorrection.question_number == 1,
+            ))
+            self.assertEqual(answer.grade, 10.0)
+
+    def test_publication_requires_incomplete_scanned_sheets_to_be_corrected(self):
+        self.store_graded_sheet()
+        with self.session_factory.begin() as session:
+            source = ExamCorrectionPdf(
+                exam_id=81001, filename="incomplete.pdf", pdf_file=b"incomplete",
+                needs_review=True,
+                review_issues=[{"reason": "missing_page_qr", "details": {"pdf_page": 1}}],
+                sheets=[ScannedSheet(sheet_id=42, ready=False, review_issues=[])],
+            )
+            session.add(source)
+            session.flush()
+            scan_id = source.id
+        future_local = datetime.now().astimezone() + timedelta(days=1)
+        data = {"exam_id": "81001", "release_at": future_local.strftime("%Y-%m-%dT%H:%M")}
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 422)
+        self.assertEqual(self.client.post(f"/scans/{scan_id}/confirm-review").status_code, 303)
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 422)
+
+        with self.session_factory.begin() as session:
+            session.add(ExamCorrectionPdf(
+                exam_id=81001, filename="rescanned.pdf", pdf_file=b"rescanned",
+                corrections=[
+                    QuestionCorrection(
+                        sheet_id=42, question_number=number, professor_id=82000 + number,
+                        page_pdf_file=b"pdf", page_png_file=b"png", evaluated=True,
+                        grade=10, grade_revision=1, synced_grade_revision=1,
+                    )
+                    for number in range(1, 5)
+                ],
+            ))
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
+
+    def test_publication_requires_admin_confirmation_for_unidentified_scan_pages(self):
+        self.store_graded_sheet()
+        with self.session_factory.begin() as session:
+            source = ExamCorrectionPdf(
+                exam_id=81001, filename="unknown.pdf", pdf_file=b"unknown",
+                needs_review=True,
+                review_issues=[{"reason": "missing_page_qr", "details": {"pdf_page": 1}}],
+            )
+            session.add(source)
+            session.flush()
+            scan_id = source.id
+        data = {
+            "exam_id": "81001",
+            "release_at": (datetime.now().astimezone() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"),
+        }
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 422)
+        self.assertIn("Confirmar análise", self.client.get("/scans").text)
+        self.assertEqual(self.professor_client().post(f"/scans/{scan_id}/confirm-review").status_code, 403)
+        self.assertEqual(self.client.post("/scans/999/confirm-review").status_code, 404)
+        self.assertEqual(self.client.post(f"/scans/{scan_id}/confirm-review").status_code, 303)
+        with self.session_factory() as session:
+            self.assertTrue(session.get(ExamCorrectionPdf, scan_id).unidentified_pages_confirmed)
+        self.assertIn("Análise das páginas não identificadas confirmada", self.client.get("/scans?review_confirmed=1").text)
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
+
+    def test_publication_date_must_still_be_future_after_acquiring_write_lock(self):
+        self.store_graded_sheet()
+        release_value = (datetime.now().astimezone() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")
+        release_at = correction_service.parse_local_release_time(release_value)
+        with patch.object(correction_service, "current_utc_time", side_effect=[
+            release_at - timedelta(seconds=1), release_at + timedelta(seconds=1),
+        ]):
+            response = self.client.post("/results/publication", data={
+                "exam_id": "81001", "release_at": release_value,
+            })
+        self.assertEqual(response.status_code, 422)
+        with self.session_factory() as session:
+            self.assertIsNone(session.get(ExamPublication, 81001))
+
+    def test_pending_grade_delays_the_whole_exam_and_review_deadline(self):
+        self.store_graded_sheet()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        future_local = datetime.now().astimezone() + timedelta(days=1)
+        response = self.client.post("/results/publication", data={
+            "exam_id": "81001",
+            "release_at": future_local.strftime("%Y-%m-%dT%H:%M"),
+        })
+        self.assertEqual(response.status_code, 303)
+        with self.session_factory() as session:
+            release_at = session.get(ExamPublication, 81001).release_at
+
+        self.grade_delivery.side_effect = TimeoutError
+        with patch.object(correction_service, "current_utc_time", return_value=release_at - timedelta(minutes=1)):
+            response = self.professor_client(82001).post(
+                "/answers/1/correct", data={"grade": "50", "comment": "Atualizada"},
+                follow_redirects=True,
+            )
+        self.assertIn("Nota pendente de envio", response.text)
+
+        internal = self.app.test_client()
+        headers = {"Authorization": "Bearer test-grades-secret"}
+        after_release = release_at + timedelta(hours=2)
+        with patch.object(correction_service, "current_utc_time", return_value=after_release):
+            for sheet_id in (41, 42):
+                state = internal.get(f"/internal/exams/81001/release-state?sheet_id={sheet_id}", headers=headers)
+                self.assertFalse(state.json["published"])
+            request = internal.post(
+                "/internal/exams/81001/sheets/41/review-request",
+                json={"student_id": "9001"}, headers=headers,
+            )
+            self.assertEqual(request.status_code, 409)
+
+        def accepted_delivery(outgoing, **kwargs):
+            response = io.BytesIO()
+            response.status = 204
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        self.grade_delivery.side_effect = accepted_delivery
+        with patch.object(correction_service, "current_utc_time", return_value=after_release):
+            self.assertEqual(self.client.post("/grades/retry").status_code, 303)
+            state = internal.get("/internal/exams/81001/release-state?sheet_id=41", headers=headers)
+            self.assertTrue(state.json["published"])
+            self.assertEqual(state.json["review_deadline"], (after_release + timedelta(days=7)).isoformat() + "Z")
+            request = internal.post(
+                "/internal/exams/81001/sheets/41/review-request",
+                json={"student_id": "9001"}, headers=headers,
+            )
+            self.assertEqual(request.status_code, 201)
+
+    def test_publication_waits_for_every_pending_grade(self):
+        self.store_graded_sheet()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        release_at = correction_service.current_utc_time() - timedelta(hours=1)
+        with self.session_factory.begin() as session:
+            session.add(ExamPublication(
+                exam_id=81001, release_at=release_at, last_synced_at=release_at - timedelta(hours=1),
+            ))
+        internal = self.app.test_client()
+        headers = {"Authorization": "Bearer test-grades-secret"}
+        state = internal.get("/internal/exams/81001/release-state", headers=headers)
+        self.assertEqual(state.json["release_at"], release_at.isoformat() + "Z")
+
+        with self.session_factory.begin() as session:
+            for answer_id in (1, 2):
+                session.get(QuestionCorrection, answer_id).grade_revision += 1
+
+        def accepted_delivery(outgoing, **kwargs):
+            response = io.BytesIO()
+            response.status = 204
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        def partial_delivery(outgoing, **kwargs):
+            if "/questions/2/" in outgoing.full_url:
+                raise TimeoutError
+            return accepted_delivery(outgoing, **kwargs)
+
+        self.grade_delivery.side_effect = partial_delivery
+        first_sync = release_at + timedelta(minutes=10)
+        with patch.object(correction_service, "current_utc_time", return_value=first_sync):
+            self.client.post("/grades/retry")
+            state = internal.get("/internal/exams/81001/release-state", headers=headers)
+            self.assertFalse(state.json["published"])
+
+        self.grade_delivery.side_effect = accepted_delivery
+        final_sync = release_at + timedelta(minutes=20)
+        with patch.object(correction_service, "current_utc_time", return_value=final_sync):
+            self.client.post("/grades/retry")
+            state = internal.get("/internal/exams/81001/release-state", headers=headers)
+            self.assertTrue(state.json["published"])
+            self.assertEqual(state.json["release_at"], final_sync.isoformat() + "Z")
+            self.assertEqual(state.json["review_deadline"], (final_sync + timedelta(days=7)).isoformat() + "Z")
+
+    def test_review_request_requires_published_complete_sheet_and_is_single_use(self):
+        self.store_graded_sheet()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        request_path = "/internal/exams/81001/sheets/41/review-request"
+        payload = {"student_id": "9001"}
+        internal = self.app.test_client()
+        headers = {"Authorization": "Bearer test-grades-secret"}
+
+        self.assertEqual(internal.post(request_path, json=payload).status_code, 403)
+        with self.session_factory.begin() as session:
+            session.add(ExamPublication(
+                exam_id=81001,
+                release_at=correction_service.current_utc_time() + timedelta(minutes=1),
+            ))
+        self.assertEqual(internal.post(request_path, json=payload, headers=headers).status_code, 409)
+
+        with self.session_factory.begin() as session:
+            publication = session.get(ExamPublication, 81001)
+            publication.release_at = correction_service.current_utc_time() - timedelta(hours=1)
+        created = internal.post(request_path, json=payload, headers=headers)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json["status"], "requested")
+        self.assertEqual(internal.post(request_path, json=payload, headers=headers).status_code, 409)
+
+        with self.session_factory.begin() as session:
+            publication = session.get(ExamPublication, 81001)
+            publication.release_at = correction_service.current_utc_time() - timedelta(days=8)
+            session.delete(session.get(ReviewRequest, 1))
+        expired = internal.post(request_path, json=payload, headers=headers)
+        self.assertEqual(expired.status_code, 409)
+
+    def test_admin_assigns_other_reviewers_and_review_replaces_final_grade_only_after_all_questions(self):
+        self.store_graded_sheet()
+        self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
+        with self.session_factory.begin() as session:
+            session.add(ExamPublication(
+                exam_id=81001,
+                release_at=correction_service.current_utc_time() - timedelta(hours=1),
+            ))
+        internal = self.app.test_client()
+        created = internal.post(
+            "/internal/exams/81001/sheets/41/review-request",
+            json={"student_id": "9001"},
+            headers={"Authorization": "Bearer test-grades-secret"},
+        )
+        self.assertEqual(created.status_code, 201)
+        request_id = int(created.json["review_request_id"])
+
+        invalid_assignment = self.client.post("/reviews", data={
+            "review_request_id": str(request_id),
+            "reviewer_1": "82001",
+            "reviewer_2": "82005",
+            "reviewer_3": "82005",
+            "reviewer_4": "82005",
+        })
+        self.assertEqual(invalid_assignment.status_code, 200)
+        self.assertIn("diferente do corretor original", invalid_assignment.text)
+
+        assigned = self.client.post("/reviews", data={
+            "review_request_id": str(request_id),
+            "reviewer_1": "82005",
+            "reviewer_2": "82005",
+            "reviewer_3": "82005",
+            "reviewer_4": "82005",
+        })
+        self.assertEqual(assigned.status_code, 303)
+        with self.session_factory() as session:
+            review_ids = session.scalars(
+                select(QuestionReview.id)
+                .where(QuestionReview.review_request_id == request_id)
+                .order_by(QuestionReview.id)
+            ).all()
+
+        wrong_professor = self.professor_client(
+            82006, salt=correction_service.REVIEW_GRADE_ANSWER_TOKEN_SALT,
+        )
+        self.assertEqual(
+            wrong_professor.get(f"/review-answers/{review_ids[0]}/correct").status_code,
+            404,
+        )
+
+        def accepted_review_delivery(outgoing, **kwargs):
+            response = io.BytesIO()
+            response.status = 204
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        self.grade_delivery.side_effect = accepted_review_delivery
+        reviewer = self.professor_client(
+            82005, salt=correction_service.REVIEW_GRADE_ANSWER_TOKEN_SALT,
+        )
+        blinded_page = reviewer.get(f"/review-answers/{review_ids[0]}/correct")
+        self.assertEqual(blinded_page.status_code, 200)
+        self.assertNotIn("Original", blinded_page.text)
+        for index, review_id in enumerate(review_ids, start=1):
+            response = reviewer.post(
+                f"/review-answers/{review_id}/correct",
+                data={"grade": "50", "comment": f"Revisão Q{index}"},
+            )
+            self.assertEqual(response.status_code, 303)
+            if index < 4:
+                self.assertIn("/review-answers?saved=1", response.location)
+
+        with self.session_factory() as session:
+            review_request = session.get(ReviewRequest, request_id)
+            reviews = session.scalars(
+                select(QuestionReview)
+                .where(QuestionReview.review_request_id == request_id)
+                .order_by(QuestionReview.id)
+            ).all()
+            originals = session.scalars(
+                select(QuestionCorrection)
+                .where(QuestionCorrection.exam_id == 81001, QuestionCorrection.sheet_id == 41)
+                .order_by(QuestionCorrection.question_number)
+            ).all()
+        self.assertEqual(review_request.status, "completed")
+        self.assertEqual([row.grade for row in reviews], [20.0, 30.0, 15.0, 35.0])
+        self.assertEqual([row.grade for row in originals], [10.0, 10.0, 10.0, 10.0])
+        self.assertEqual(self.grade_delivery.call_count, 1)
+        final_page = reviewer.get(f"/review-answers/{review_ids[-1]}/correct/success")
+        self.assertEqual(final_page.status_code, 200)
+        self.assertIn("Revisão concluída", final_page.text)
 
 
 if __name__ == "__main__":

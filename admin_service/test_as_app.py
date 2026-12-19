@@ -209,6 +209,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(page.text.count("Português"), 1)
         self.assertIn("<h1>Área do aluno</h1>", page.text)
         self.assertIn("2030-07-15 09:00", page.text)
+        self.assertIn('href="/portal/grades/results">Consultar resultados</a>', page.text)
         self.assertIn('action="/portal/logout"', page.text)
         self.assertNotIn("Inscrições de alunos", page.text)
         self.assertNotIn("fomantic-ui", page.text)

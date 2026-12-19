@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resultados — Área do aluno</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 64rem; padding: 1.5rem; color: #17212b; }
+    header, nav { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    table { border-collapse: collapse; margin-top: 1.5rem; width: 100%; }
+    th, td { border-bottom: 1px solid #c8d0d8; padding: .8rem; text-align: left; vertical-align: top; }
+    th { background: #f2f5f7; }
+    a, button { color: #07599c; }
+    button { background: none; border: 0; cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }
+    @media (max-width: 42rem) {
+      body { padding: .8rem; }
+      th, td { padding: .55rem .35rem; }
+      table { font-size: .9rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Resultados</h1>
+    <form method="post" action="{{ portal_prefix }}/logout">
+      <button type="submit">Terminar sessão</button>
+    </form>
+  </header>
+  <p><a href="{{ portal_prefix }}/my-exams">Voltar às minhas provas</a></p>
+  {% if review_requested %}
+    <p role="status">O pedido de revisão foi registado.</p>
+  {% endif %}
+  {% if exams %}
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Disciplina</th>
+          <th scope="col">Data e hora</th>
+          <th scope="col">Classificação</th>
+          <th scope="col">Resolução</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for exam in exams %}
+        <tr>
+          <td>{{ exam.course_name }}</td>
+          <td><time>{{ exam.exam_date }}</time></td>
+          <td>
+            {% if exam.status == "not_present" %}
+              Sem presença registada
+            {% elif exam.status == "unpublished" %}
+              Resultados ainda não publicados
+              {% if exam.release_display %}
+                <br><small>Publicação prevista: {{ exam.release_display }} (pode ser adiada se existirem notas por sincronizar)</small>
+              {% endif %}
+            {% elif exam.status == "pending" %}
+              Correção pendente
+              {% if exam.missing_questions %}
+                <br><small>Por corrigir:
+                {% for question in exam.missing_questions %}Q{{ question }}{% if not loop.last %}, {% endif %}{% endfor %}
+                </small>
+              {% endif %}
+            {% else %}
+              {{ exam.grade_display }} pontos
+              {% if exam.reviewed %}
+                <br><strong>Nota de revisão</strong>
+              {% elif exam.review_status == "requested" %}
+                <br><small>Pedido de revisão registado.</small>
+              {% elif exam.review_status in ("assigned", "in_progress") %}
+                <br><small>Revisão em curso.</small>
+              {% elif exam.review_status == "awaiting_sync" %}
+                <br><small>Revisão concluída; atualização da nota pendente.</small>
+              {% elif not exam.review_open %}
+                <br><small>Prazo para pedir revisão encerrado.</small>
+              {% endif %}
+              {% if exam.review_available %}
+                <form method="post" action="{{ portal_prefix }}/grades/results/{{ exam.exam_id }}/review">
+                  <button type="submit">Pedir revisão do exame</button>
+                </form>
+              {% endif %}
+            {% endif %}
+          </td>
+          <td>
+            {% if exam.status == "complete" %}
+              <a href="{{ portal_prefix }}/grades/results/{{ exam.exam_id }}/resolution.pdf"
+                 target="_blank" rel="noopener">Abrir PDF</a>
+            {% else %}
+              —
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Ainda não estás inscrito em nenhuma prova.</p>
+  {% endif %}
+</body>
+</html>

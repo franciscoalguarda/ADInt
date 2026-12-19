@@ -1,8 +1,8 @@
 from hashlib import sha256
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Column, Float, ForeignKey, ForeignKeyConstraint, Integer, JSON, LargeBinary,
-    String, Text, UniqueConstraint,
+    Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, JSON,
+    LargeBinary, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base, deferred, relationship
 
@@ -29,6 +29,15 @@ class ProfessorAssignment(Base):
     question_number = Column(Integer, nullable=False)
 
 
+class ExamPublication(Base):
+    __tablename__ = "exam_publications"
+    __table_args__ = (CheckConstraint("exam_id > 0"),)
+
+    exam_id = Column(Integer, primary_key=True)
+    release_at = Column(DateTime, nullable=False)
+    last_synced_at = Column(DateTime, nullable=True)
+
+
 class ExamCorrectionPdf(Base):
     __tablename__ = "exam_correction_pdfs"
     __table_args__ = (
@@ -44,6 +53,7 @@ class ExamCorrectionPdf(Base):
     pdf_sha256 = Column(String(64), nullable=False, default=get_pdf_sha256)
     needs_review = Column(Boolean, nullable=False, default=False)
     review_issues = Column(JSON, nullable=False, default=list)
+    unidentified_pages_confirmed = Column(Boolean, nullable=False, default=False, server_default="0")
     sheets = relationship(
         "ScannedSheet", order_by="ScannedSheet.sheet_id", cascade="all, delete-orphan",
     )
@@ -98,3 +108,44 @@ class QuestionCorrection(Base):
     synced_grade_revision = Column(Integer, nullable=False, default=0)
     comment = Column(Text, nullable=False, default="")
     source = relationship("ExamCorrectionPdf", back_populates="corrections")
+
+
+class ReviewRequest(Base):
+    __tablename__ = "review_requests"
+    __table_args__ = (
+        UniqueConstraint("exam_id", "sheet_id"),
+        CheckConstraint("exam_id > 0 AND sheet_id > 0 AND student_id > 0"),
+        CheckConstraint(
+            "status IN ('requested', 'assigned', 'in_progress', 'awaiting_sync', 'completed')"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    exam_id = Column(Integer, nullable=False)
+    sheet_id = Column(Integer, nullable=False)
+    student_id = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default="requested")
+    requested_at = Column(DateTime, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class QuestionReview(Base):
+    __tablename__ = "question_reviews"
+    __table_args__ = (
+        UniqueConstraint("review_request_id", "question_correction_id"),
+        CheckConstraint("reviewer_id IS NULL OR reviewer_id > 0"),
+        CheckConstraint("grade IS NULL OR grade >= 0"),
+        CheckConstraint("grade_percentage IS NULL OR grade_percentage BETWEEN 0 AND 100"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    review_request_id = Column(
+        Integer, ForeignKey("review_requests.id", ondelete="CASCADE"), nullable=False,
+    )
+    question_correction_id = Column(
+        Integer, ForeignKey("question_corrections.id", ondelete="CASCADE"), nullable=False,
+    )
+    reviewer_id = Column(Integer, nullable=True)
+    grade = Column(Float, nullable=True)
+    grade_percentage = Column(Float, nullable=True)
+    comment = Column(Text, nullable=False, default="")

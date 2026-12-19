@@ -29,9 +29,11 @@
       <a href="{{ request.script_root.removesuffix('/correction') }}/">Voltar ao portal</a>
       <a href="{{ url_for('pending_answers') }}">Respostas por corrigir</a>
       <a href="{{ url_for('corrected_answers') }}">Respostas corrigidas</a>
+      <a href="{{ url_for('list_review_answers') }}">Revisões por corrigir</a>
       {% else %}
       <a href="{{ url_for('index') }}">Início</a>
       <a href="{{ url_for('assignments') }}">Atribuição de professores</a>
+      <a href="{{ url_for('reviews') }}">Pedidos de revisão</a>
       <a href="{{ url_for('upload_scan') }}">Carregar digitalização</a>
       <a href="{{ url_for('scans') }}">Digitalizações e correções</a>
       {% endif %}

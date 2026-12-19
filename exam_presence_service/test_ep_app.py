@@ -245,6 +245,26 @@ class AttendancePersistenceTests(unittest.TestCase):
             civil_id_number=civil_id_number,
         )
 
+    def test_internal_presence_lookup_requires_credentials_and_returns_only_the_sheet(self):
+        ep_app.save_attendance(self.attendance())
+        route = "/internal/exams/42/students/17/presence"
+        with patch.dict(ep_app.app.config, {"EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret"}):
+            unauthorized = ep_app.app.test_client().get(route)
+            self.assertEqual(unauthorized.status_code, 403)
+            self.assertEqual(unauthorized.headers["Cache-Control"], "no-store")
+
+            headers = {"Authorization": "Bearer test-proxy-secret"}
+            response = ep_app.app.test_client().get(route, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {"sheet_id": "702"})
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+            missing = ep_app.app.test_client().get(
+                "/internal/exams/42/students/18/presence", headers=headers,
+            )
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.get_json(), {"error": "presence_not_found"})
+
     def test_repeated_delivery_returns_the_original_record(self):
         status, stored = ep_app.save_attendance(self.attendance())
         self.assertEqual(status, 201)

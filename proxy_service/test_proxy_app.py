@@ -220,6 +220,164 @@ class ProxySessionTests(unittest.TestCase):
         signer = URLSafeTimedSerializer(secret, salt="admin.student-exams")
         self.assertEqual(signer.loads(token, max_age=60), "2001")
 
+    def test_student_results_and_resolution_are_forwarded_with_the_signed_session_identity(self):
+        self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+        html = io.BytesIO(b"<h1>Resultados</h1>")
+        html.status = 200
+        html.headers = {"Content-Type": "text/html; charset=utf-8"}
+        pdf = io.BytesIO(b"%PDF-student-resolution")
+        pdf.status = 200
+        pdf.headers = {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'inline; filename="resolucao-42.pdf"',
+        }
+        secret = "test-grades-proxy-secret"
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "GRADES_SERVICE_URL": "http://grades.example",
+                "GRADES_PROXY_SECRET": secret,
+            }),
+            patch.object(proxy_app.service_http, "open", side_effect=[html, pdf]) as fetch,
+        ):
+            results = self.client.get("/grades/results")
+            resolution = self.client.get(
+                "/grades/results/42/resolution.pdf?student_id=999&sheet_id=888",
+            )
+
+        self.assertEqual((results.status_code, results.data), (200, b"<h1>Resultados</h1>"))
+        self.assertEqual(resolution.status_code, 200)
+        self.assertEqual(resolution.data, b"%PDF-student-resolution")
+        self.assertEqual(resolution.mimetype, "application/pdf")
+        self.assertEqual(
+            resolution.headers["Content-Disposition"],
+            'inline; filename="resolucao-42.pdf"',
+        )
+        self.assertEqual(fetch.call_count, 2)
+
+        first_request, second_request = (item.args[0] for item in fetch.call_args_list)
+        self.assertEqual(first_request.full_url, "http://grades.example/results")
+        self.assertEqual(
+            second_request.full_url,
+            "http://grades.example/results/42/resolution.pdf?student_id=999&sheet_id=888",
+        )
+        for outgoing in (first_request, second_request):
+            token = outgoing.get_header("Authorization").removeprefix("Bearer ")
+            self.assertEqual(
+                URLSafeTimedSerializer(
+                    secret, salt="grades.student-results",
+                ).loads(token, max_age=60),
+                "2001",
+            )
+        self.assertEqual(second_request.get_header("Accept"), "application/pdf")
+
+    def test_student_review_request_is_forwarded_with_signed_grades_identity(self):
+        self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+        upstream = io.BytesIO(b'{"review_request_id":"81","status":"requested"}')
+        upstream.status = 201
+        upstream.headers = {"Content-Type": "application/json"}
+        secret = "test-grades-proxy-secret"
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "GRADES_SERVICE_URL": "http://grades.example",
+                "GRADES_PROXY_SECRET": secret,
+            }),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as fetch,
+        ):
+            response = self.client.post("/grades/results/42/review")
+
+        self.assertEqual(response.status_code, 201)
+        outgoing = fetch.call_args.args[0]
+        self.assertEqual(outgoing.full_url, "http://grades.example/results/42/review")
+        self.assertEqual(outgoing.get_method(), "POST")
+        token = outgoing.get_header("Authorization").removeprefix("Bearer ")
+        self.assertEqual(
+            URLSafeTimedSerializer(
+                secret, salt="grades.student-results",
+            ).loads(token, max_age=60),
+            "2001",
+        )
+
+    def test_administrator_schedules_results_release_with_signed_correction_identity(self):
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        upstream = io.BytesIO(b"")
+        upstream.status = 303
+        upstream.headers = {"Location": "/assignments?exam_id=42"}
+        secret = "test-correction-proxy-secret"
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {
+                "CORRECTION_SERVICE_URL": "http://correction.example",
+                "CORRECTION_PROXY_SECRET": secret,
+            }),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as fetch,
+        ):
+            response = self.client.post("/correction/results/publication", data={
+                "exam_id": "42",
+                "release_at": "2030-07-15T10:00",
+            })
+
+        self.assertEqual(response.status_code, 303)
+        outgoing = fetch.call_args.args[0]
+        self.assertEqual(outgoing.full_url, "http://correction.example/results/publication")
+        self.assertEqual(outgoing.get_method(), "POST")
+        token = outgoing.get_header("Authorization").removeprefix("Bearer ")
+        self.assertEqual(
+            URLSafeTimedSerializer(
+                secret, salt="correction.administrator",
+            ).loads(token, max_age=60),
+            "2001",
+        )
+
+    def test_review_success_redirects_are_forwarded_to_the_portal(self):
+        cases = (
+            ("Student", "/grades/results/42/review", "/results?review_requested=1",
+             "/grades/results?review_requested=1"),
+            ("Administrator", "/correction/reviews", "/reviews?assigned=1",
+             "/correction/reviews?assigned=1"),
+            ("Administrator", "/correction/scans/7/confirm-review", "/scans?review_confirmed=1",
+             "/correction/scans?review_confirmed=1"),
+            ("Professor", "/correction/review-answers/7/correct", "/review-answers?saved=1",
+             "/correction/review-answers?saved=1"),
+            ("Professor", "/correction/review-answers/7/correct", "/review-answers/7/correct/success",
+             "/correction/review-answers/7/correct/success"),
+        )
+        for role, path, location, expected in cases:
+            with self.subTest(role=role, location=location):
+                client = proxy_app.app.test_client()
+                self.assertEqual(self.login(client, roles=(role,)).status_code, 303)
+                upstream = io.BytesIO(b"")
+                upstream.status = 303
+                upstream.headers = {"Location": location}
+                with (
+                    patch.object(proxy_app, "time", return_value=10_001),
+                    patch.dict(proxy_app.app.config, {"GRADES_PROXY_SECRET": "test-grades-secret"}),
+                    patch.object(proxy_app.service_http, "open", return_value=upstream),
+                ):
+                    response = client.post(path)
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(response.location, expected)
+
+    def test_scan_review_confirmation_rejects_other_roles_and_unexpected_redirects(self):
+        professor = proxy_app.app.test_client()
+        self.assertEqual(self.login(professor, roles=("Professor",)).status_code, 303)
+        with patch.object(proxy_app, "time", return_value=10_001):
+            self.assertEqual(professor.post("/correction/scans/7/confirm-review").status_code, 403)
+
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        for location in ("https://attacker.example/scans", "//attacker.example/scans", "/reviews"):
+            with self.subTest(location=location):
+                upstream = io.BytesIO(b"")
+                upstream.status = 303
+                upstream.headers = {"Location": location}
+                with (
+                    patch.object(proxy_app, "time", return_value=10_001),
+                    patch.object(proxy_app.service_http, "open", return_value=upstream),
+                ):
+                    response = self.client.post("/correction/scans/7/confirm-review")
+                self.assertEqual(response.status_code, 502)
+
     def test_forwarded_requests_log_the_authenticated_user_and_safe_paths(self):
         self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
         events = []
@@ -383,14 +541,32 @@ class ProxySessionTests(unittest.TestCase):
             ("GET", "/admin/dashboard", {"Administrator"}),
             ("GET", "/grades/results/42/resolution.pdf", {"Student"}),
         )
-        for role in ("Administrator", "Student", "Professor", "Exam invigilator"):
-            client = proxy_app.app.test_client()
-            self.assertEqual(self.login(client, roles=(role,)).status_code, 303)
-            with patch.object(proxy_app, "time", return_value=10_001):
-                for method, path, allowed_roles in cases:
-                    with self.subTest(role=role, method=method, path=path):
-                        response = client.open(path, method=method)
-                        self.assertEqual(response.status_code, 501 if role in allowed_roles else 403)
+
+        def pdf_response(*args, **kwargs):
+            response = io.BytesIO(b"%PDF-test")
+            response.status = 200
+            response.headers = {"Content-Type": "application/pdf"}
+            return response
+
+        with (
+            patch.dict(proxy_app.app.config, {
+                "GRADES_SERVICE_URL": "http://grades.test",
+                "GRADES_PROXY_SECRET": "test-grades-proxy-secret",
+            }),
+            patch.object(proxy_app.service_http, "open", side_effect=pdf_response),
+        ):
+            for role in ("Administrator", "Student", "Professor", "Exam invigilator"):
+                client = proxy_app.app.test_client()
+                self.assertEqual(self.login(client, roles=(role,)).status_code, 303)
+                with patch.object(proxy_app, "time", return_value=10_001):
+                    for method, path, allowed_roles in cases:
+                        with self.subTest(role=role, method=method, path=path):
+                            response = client.open(path, method=method)
+                            expected = (
+                                200 if path.startswith("/grades/") and role in allowed_roles
+                                else 501 if role in allowed_roles else 403
+                            )
+                            self.assertEqual(response.status_code, expected)
 
     def test_portal_operations_check_the_selected_role_not_all_assigned_roles(self):
         self.assertEqual(self.login(self.client).status_code, 303)

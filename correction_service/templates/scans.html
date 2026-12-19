@@ -30,6 +30,14 @@
               A rever · {{ problem_count(report) }}
               {% if source.review_issues %}
                 <p>Todas as respostas aguardam a identificação das páginas com problemas de leitura.</p>
+                {% if source.unidentified_pages_confirmed %}
+                  <p>Análise das páginas não identificadas confirmada pela administração.</p>
+                {% else %}
+                  <form method="post" action="{{ url_for('confirm_scan_review', scan_id=source.id) }}">
+                    <p>Depois de analisar o original e resolver as páginas não identificadas, confirma a análise para permitir o agendamento dos resultados. Esta confirmação não corrige nem importa respostas automaticamente.</p>
+                    <button type="submit">Confirmar análise</button>
+                  </form>
+                {% endif %}
               {% endif %}
               <details>
                 <summary>Ver problemas{% if report.issue_count > report.preview|length %} ({{ report.preview|length }} de {{ report.issue_count }}){% endif %}</summary>

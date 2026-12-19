@@ -2,9 +2,11 @@ import json
 import os
 import re
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from secrets import compare_digest
+from tempfile import gettempdir
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -30,13 +32,31 @@ IDENTIFIER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 COVER_QR_PATTERN = re.compile(rf"({IDENTIFIER_PATTERN.pattern}):({IDENTIFIER_PATTERN.pattern})")
 CIVIL_ID_PATTERN = re.compile(rf"[0-9]{{{CIVIL_ID_LENGTH}}}")
 DATABASE_FILE = Path(__file__).resolve().with_name("exam_presence.sqlite")
+
+
+def load_proxy_secret():
+    if configured_secret := os.environ.get("EXAM_PRESENCE_PROXY_SECRET"):
+        return configured_secret
+    proxy_url = os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000")
+    if urlsplit(proxy_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+
+    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
+    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
+    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "exam-presence-proxy.key"
+    try:
+        return secret_file.read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 app.config.from_mapping(
     DATABASE_URL=os.environ.get("EXAM_PRESENCE_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
     PROXY_URL=os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000"),
     ADMIN_URL=os.environ.get("EXAM_PRESENCE_ADMIN_URL", "http://127.0.0.1:5002"),
     LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
     LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
-    EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
+    EXAM_PRESENCE_PROXY_SECRET=load_proxy_secret(),
 )
 
 engine = create_engine(app.config["DATABASE_URL"])
@@ -231,10 +251,14 @@ def save_attendance(attendance):
 def proxy_access_error():
     secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
     if not secret:
-        return jsonify(error="presence_unavailable"), 503
+        response = jsonify(error="presence_unavailable")
+        response.headers["Cache-Control"] = "no-store"
+        return response, 503
     authorization = request.headers.get("Authorization", "")
     if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
-        return jsonify(error="forbidden"), 403
+        response = jsonify(error="forbidden")
+        response.headers["Cache-Control"] = "no-store"
+        return response, 403
 
 
 def load_exam_options():
@@ -312,6 +336,31 @@ def register_presence():
     )
     response.headers["Cache-Control"] = "no-store"
     return response, status
+
+
+@app.get(
+    "/internal/exams/<int(signed=True):exam_id>/students/"
+    "<int(signed=True):student_id>/presence"
+)
+def get_internal_presence(exam_id, student_id):
+    if error := proxy_access_error():
+        return error
+
+    if not all(1 <= identifier <= MAX_IDENTIFIER for identifier in (exam_id, student_id)):
+        response = jsonify(error="invalid_request")
+        response.headers["Cache-Control"] = "no-store"
+        return response, 400
+
+    with Session() as session:
+        attendance = session.get(StudentExamAttendance, (exam_id, student_id))
+    if attendance is None:
+        response = jsonify(error="presence_not_found")
+        response.headers["Cache-Control"] = "no-store"
+        return response, 404
+
+    response = jsonify(sheet_id=str(attendance.sheet_id))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 if __name__ == "__main__":

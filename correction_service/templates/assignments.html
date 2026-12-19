@@ -17,6 +17,20 @@
   <p>Ainda não há professores associados a esta disciplina.</p>
   {% endif %}
   {% if selected_exam in (exams or {}) %}
+  <h3>Publicação dos resultados</h3>
+  {% if publication_at %}
+    <p>Publicação agendada para <time>{{ publication_at|replace("T", " ") }}</time>.</p>
+  {% else %}
+    <p>Ainda não há uma data de publicação agendada; os resultados não são visíveis aos alunos.</p>
+  {% endif %}
+  <p>A publicação só pode ser agendada quando todas as respostas estiverem corrigidas e sincronizadas. A hora usa o fuso local do servidor; deixa o campo vazio para cancelar uma publicação ainda futura.</p>
+  <form method="post" action="{{ url_for('schedule_results_publication') }}">
+    <input type="hidden" name="exam_id" value="{{ selected_exam }}">
+    <label>Data e hora de publicação
+      <input type="datetime-local" name="release_at" value="{{ publication_at or '' }}">
+    </label>
+    <button type="submit">Guardar data de publicação</button>
+  </form>
   <h3>Distribuição automática</h3>
   <p>Cada professor corrige uma única questão neste exame. Se faltarem professores, as restantes respostas ficam por atribuir.</p>
   {% if unassigned_count %}

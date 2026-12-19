@@ -1,6 +1,7 @@
 # Grades Service
 
-Serviço Flask da D10 para armazenar notas por exame, caderno e questão.
+Serviço Flask para armazenar notas por exame, caderno e questão e apresentar
+os resultados dos alunos (D10–D13).
 Usa uma base de dados SQLite própria, criada automaticamente em
 `grades.sqlite`; não acede à base de dados do Correction.
 
@@ -18,12 +19,19 @@ define `GRADES_DATABASE_URL` antes de o iniciar.
 
 ## Autenticação
 
-A rota interna só aceita pedidos autenticados do Correction através de
-`Authorization: Bearer <segredo>`. Numa execução local, o Grades cria uma chave
-aleatória no diretório temporário e o Correction lê-a a partir da mesma cópia
-do projeto. Para serviços em máquinas distintas, configura o mesmo
-`GRADES_CORRECTION_SECRET` nos dois serviços. Se a chave estiver indisponível,
-o endpoint responde `503`. Uma credencial ausente ou incorreta recebe `403`.
+As rotas D10 e D12 só aceitam pedidos do Correction com
+`Authorization: Bearer <GRADES_CORRECTION_SECRET>`. O Grades cria essa chave no
+diretório temporário local e o Correction lê-a na mesma cópia do projeto.
+Numa instalação distribuída, configura o mesmo segredo nos dois serviços.
+
+As páginas D13 exigem uma identidade de aluno assinada pelo Proxy com
+`GRADES_PROXY_SECRET`. Para listar as inscrições, o Grades usa
+`ADMIN_PROXY_SECRET`; para resolver o caderno entregue, usa
+`EXAM_PRESENCE_PROXY_SECRET`. Em execução local, o Proxy cria essas credenciais.
+Em máquinas distintas, configura cada segredo partilhado nos serviços indicados
+nos [contratos](../docs/contratos_servicos_parte2.md). Os endereços dos serviços
+podem ser definidos por `GRADES_ADMIN_URL`, `GRADES_EXAM_PRESENCE_URL` e
+`GRADES_CORRECTION_URL`.
 
 ## API D10
 
@@ -52,7 +60,71 @@ string decimal positiva de 64 bits. A chave persistida é
 | Segredo não configurado | `503` com `{"error":"service_unavailable"}` |
 
 O serviço serializa gravações SQLite e aplica a comparação e atualização na
-mesma transação. As estatísticas e os resultados pertencem a tarefas posteriores.
+mesma transação.
+
+## Cálculo do resultado por caderno (D12)
+
+`GET /internal/exams/{exam_id}/sheets/{sheet_id}/result`
+
+A rota exige a mesma credencial `GRADES_CORRECTION_SECRET`. Devolve sempre o
+estado calculado a partir das notas mais recentes guardadas para o caderno:
+
+- Se faltar uma ou mais perguntas, devolve `status: "pending"`, a lista
+  `missing_questions` e `total_grade: null`.
+- Quando Q1–Q4 existem, devolve `status: "complete"`, uma lista
+  `missing_questions` vazia e `total_grade` igual à soma das quatro notas.
+  Uma nota zero conta como avaliada.
+
+A soma é calculada a cada consulta, sem guardar um total derivado. Assim, uma
+nova revisão de qualquer pergunta atualiza o resultado automaticamente. Um
+total não representável como número finito devolve `422 grade_total_overflow`.
+IDs fora do intervalo devolvem `400 invalid_request`; credenciais inválidas
+devolvem `403`, e falta da credencial configurada devolve `503`.
+
+O cálculo está implementado em D12. Para consultar resultados, o Grades lista
+todas as inscrições devolvidas pelo Admin, associa cada exame à presença
+confirmada no Exam Presence e mostra a classificação apenas quando tem as quatro
+notas. Sem presença, indica que não há entrega registada; com correção
+incompleta, indica as questões em falta.
+
+## Resultados do aluno (D13)
+
+`GET /results` apresenta as provas inscritas do aluno identificado pelo token
+assinado do Proxy. O navegador não escolhe o `student_id` nem o `sheet_id`.
+O resultado e o botão «Abrir PDF» só aparecem depois da publicação efetiva
+no Correction e quando Q1–Q4 estão guardadas no Grades. A publicação é adiada
+para todo o exame enquanto houver notas por sincronizar. Dentro dos
+sete dias após a publicação efetiva, o aluno pode pedir uma revisão do seu caderno se
+as quatro correções estiverem disponíveis e ainda não existir um pedido.
+Enquanto a revisão decorre, as notas publicadas continuam visíveis.
+
+`GET /results/{exam_id}/resolution.pdf` volta a confirmar a inscrição e a
+resolver a entrega pelo par `(exam_id, student_id)` no Exam Presence. Rejeita
+`student_id` ou `sheet_id` na query string com `400 invalid_query`; um exame
+não inscrito ou sem presença não dá acesso a um PDF. Antes de pedir a resolução
+ao Correction, confirma que as quatro notas estão disponíveis.
+
+O Correction devolve quatro páginas, uma por questão, com a página anonimizada
+e a classificação e o comentário do professor numa coluna lateral. O PDF só é
+servido depois de as quatro correções estarem avaliadas e sincronizadas com o
+Grades. Os dados privados não são guardados em cache.
+
+Quando a revisão está concluída, as quatro notas novas substituem as anteriores
+no Grades numa única transação. Cada nota fica marcada como revista, o total é
+recalculado com esses valores e o resultado identifica «Nota de revisão». O PDF
+passa a apresentar a classificação e o comentário do segundo corretor.
+
+### Gravação atómica de uma revisão
+
+`PUT /internal/exams/{exam_id}/sheets/{sheet_id}/review`
+
+Exige `GRADES_CORRECTION_SECRET` e um objeto JSON com uma lista `grades` que
+contenha exatamente uma nota não negativa e finita para cada questão de 1 a 4.
+O Grades só aceita o lote se as quatro notas originais já existirem. A primeira
+gravação incrementa a revisão de cada questão e marca as quatro como revistas
+na mesma transação. Repetir um lote idêntico já aplicado devolve `204`; notas
+incompletas dão `409 grades_incomplete` e um lote diferente após uma revisão
+concluída dá `409 review_conflict`.
 
 ## Testes
 

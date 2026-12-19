@@ -20,14 +20,14 @@ python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r log_service\requirements.txt
 ```
 
-Antes de iniciar o Proxy e o Exam Presence, gerar uma chave local **uma só vez**
-e copiar o valor apresentado para as duas janelas de PowerShell.
+Antes de iniciar o Proxy, o Exam Presence e o Grades, gerar uma chave local
+**uma só vez** e copiar o valor apresentado para as três janelas de PowerShell.
 
 ```powershell
 .\venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Em cada uma dessas duas janelas, substituir o texto entre aspas pelo mesmo valor.
+Em cada uma dessas três janelas, substituir o texto entre aspas pelo mesmo valor.
 Esta variável é válida apenas para a sessão atual.
 
 ```powershell
@@ -43,11 +43,12 @@ $env:LOG_SERVICE_SECRET = "colar aqui a chave gerada"
 ```
 
 Na mesma cópia local do projeto, o Proxy cria as credenciais de ligação ao
-User, ao Admin e ao Correction. O Grades cria a que partilha com o Correction.
-Para outras instalações, consultar os [contratos entre serviços](docs/contratos_servicos_parte2.md).
+User, ao Admin, ao Correction, ao Exam Presence e ao Grades. O Grades cria a
+que partilha com o Correction. Para outras instalações, consultar os
+[contratos entre serviços](docs/contratos_servicos_parte2.md).
 
 Executar cada comando numa janela diferente a partir da raiz do projeto.
-Usar as duas janelas configuradas acima para o Proxy e o Exam Presence.
+Usar as três janelas configuradas acima para o Proxy, o Exam Presence e o Grades.
 
 ```powershell
 .\venv\Scripts\python.exe proxy_service\proxy_app.py
@@ -83,7 +84,7 @@ O Proxy autentica o utilizador em `/login` através do User, guarda a sessão e
 verifica a função ativa em cada pedido. As tabelas seguintes usam os caminhos
 internos dos serviços. No portal, as páginas de gestão usam os prefixos
 `/admin`, `/printing` e `/correction`. O aluno consulta as suas inscrições em
-`/my-exams`.
+`/my-exams` e os resultados e resoluções em `/grades/results`.
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
 aluno e lê o QR da capa. O pedido `POST /exam-presence/api/presences` valida a
@@ -179,14 +180,19 @@ consultar e corrigir as respostas que lhe foram atribuídas.
 | --- | --- | --- |
 | `/` | GET | Resumo de digitalizações, respostas pendentes, progresso e atalhos de correção. |
 | `/assignments` | GET, POST | AD_4: atribuir manualmente uma questão ou distribuir respostas pelos professores. |
+| `/results/publication` | POST | Agendar, alterar ou cancelar a data de publicação dos resultados. |
+| `/reviews` | GET, POST | Consultar pedidos e atribuir cada questão a um professor revisor. |
 | `/grades/retry` | POST | Reenviar as notas pendentes ao Grades. |
 | `/assignments/success` | GET | Confirmar a atribuição de professor. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar uma digitalização. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
 | `/answers/<id>/correct` | GET, POST | PR_2: consultar e guardar uma correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
+| `/review-answers` | GET | Listar questões de revisão atribuídas ao professor. |
+| `/review-answers/<id>/correct` | GET, POST | Guardar a segunda correção, sem mostrar a primeira nota/comentário. |
 | `/answers/<id>/correct/success` | GET | Confirmar a gravação de uma correção. |
 | `/scans` | GET | Consultar digitalizações, validações e respostas como administrador. |
+| `/scans/<id>/confirm-review` | POST | Confirmar a análise das páginas não identificadas de uma digitalização. |
 | `/scans/success` | GET | Confirmar o upload e apresentar as digitalizações. |
 | `/answers/<id>/page.pdf` | GET | Consultar a página processada em PDF. |
 | `/answers/<id>/page.png` | GET | Consultar a imagem processada. |
@@ -194,16 +200,24 @@ consultar e corrigir as respostas que lhe foram atribuídas.
 | `/scans/<id>/validation.csv` | GET | Descarregar o relatório completo da validação. |
 
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
-`ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet` e `QuestionCorrection`.
+`ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`,
+`ExamPublication`, `ReviewRequest` e `QuestionReview`.
 
 ### Grades Service
 
 Depois de guardar a correção localmente, o Correction envia a nota e a revisão
 ao Grades por `PUT /internal/exams/<exam_id>/sheets/<sheet_id>/questions/<question_number>/grade`.
-O Grades mantém a revisão mais recente de cada questão. Se o envio falhar,
+O Grades mantém a revisão mais recente de cada questão e calcula o total do
+caderno apenas quando já recebeu as quatro perguntas, contando zero como nota.
+Se o envio falhar,
 a nota fica pendente e o administrador pode repetir o envio no painel do
 Correction. Consultar o [guia do Grades](grades_service/README.md) para os
 detalhes da credencial `GRADES_CORRECTION_SECRET` e dos erros da API.
+Os resultados ficam ocultos até à publicação efetiva, que é adiada para todo
+o exame enquanto houver notas por sincronizar. O aluno pode pedir uma revisão
+durante sete dias a contar da publicação efetiva; um segundo professor corrige cada questão
+sem ver a nota original. Depois das quatro novas notas sincronizarem, o Grades
+atualiza o total e identifica o resultado como «Nota de revisão».
 
 ### Log Service
 
@@ -266,8 +280,11 @@ Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
 
 ## Estado da Parte 2
 
-A sincronização das notas por questão está implementada até à D11. Continuam por
-implementar o cálculo da classificação por caderno (D12), a página de resultados
-e o PDF do aluno (D13) e o dashboard (E01/E02). F02 (registo de entradas e
+A sincronização das notas, o cálculo da classificação por caderno, a página
+de resultados e o PDF do aluno estão implementados. O percurso integrado desde
+a impressão e o registo da entrega até à publicação e revisão foi testado com
+dados de teste e páginas rasterizadas; não foi usado um scanner físico.
+Continua por implementar o dashboard (E01/E02).
+F02 (registo de entradas e
 saídas do Proxy) está implementado, conforme o
 [plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx).

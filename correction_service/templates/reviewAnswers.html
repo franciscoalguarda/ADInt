@@ -1,0 +1,23 @@
+{% extends 'layout.html' %}
+{% block content %}
+  <h2>Revisões por corrigir</h2>
+  {% if saved %}<p class="success" role="status">A avaliação foi guardada.</p>{% endif %}
+  {% if rows %}
+    <table>
+      <thead><tr><th>Exame</th><th>Caderno</th><th>Questão</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        {% for review, review_request, answer in rows %}
+          <tr>
+            <td>{{ review_request.exam_id }}</td>
+            <td>{{ review_request.sheet_id }}</td>
+            <td>Q{{ answer.question_number }}</td>
+            <td>{% if review_request.status == 'awaiting_sync' %}A aguardar sincronização{% elif review.grade is not none %}Avaliação guardada{% else %}Por rever{% endif %}</td>
+            <td><a href="{{ url_for('correct_review_answer', review_id=review.id) }}">Abrir revisão</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>Não tens revisões atribuídas.</p>
+  {% endif %}
+{% endblock %}

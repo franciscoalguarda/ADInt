@@ -31,17 +31,25 @@ aceita as assinaturas durante 60 segundos.
 | `/grades/retry` | POST | D11. Reenviar as notas pendentes a partir do painel de administração. |
 | `/assignments` | GET, POST | AD_4. Listar a carga de correção, distribuir respostas automaticamente ou atribuir manualmente uma questão. |
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
+| `/results/publication` | POST | Agendar, alterar ou cancelar a publicação das notas de um exame. |
+| `/reviews` | GET, POST | Consultar pedidos e atribuir cada questão a um professor revisor. |
 | `/scans/upload` | GET, POST | AD_5: carregar e processar um PDF. |
 | `/answers` | GET | PR_1: listar respostas por corrigir. |
 | `/answers/<id>/correct` | GET, POST | PR_2: visualizar a resposta e guardar ou editar a correção. |
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
 | `/answers/<id>/correct/success` | GET | Confirmar a gravação ao professor atribuído. |
+| `/review-answers` | GET | Listar questões de revisão atribuídas ao professor. |
+| `/review-answers/<id>/correct` | GET, POST | Consultar anonimamente e guardar a segunda correção. |
+| `/review-answers/<id>/page.pdf` ou `.png` | GET | Consultar a página anonimizada atribuída para revisão. |
 | `/scans` | GET | Consultar digitalizações e correções como administrador. |
 | `/scans/success?scan_id={id}` | GET | Confirmar o resultado da digitalização guardada. |
 | `/answers/<id>/page.pdf` | GET | Consultar a página processada em PDF. |
 | `/answers/<id>/page.png` | GET | Consultar a imagem processada. |
 | `/scans/<id>/original.pdf` | GET | Descarregar o PDF original. |
 | `/scans/<id>/validation.csv` | GET | Descarregar o relatório completo de validação como administrador. |
+| `/internal/exams/<exam_id>/release-state` | GET | Servir ao Grades o estado de publicação e revisão do exame/caderno. |
+| `/internal/exams/<exam_id>/sheets/<sheet_id>/review-request` | POST | Registar, a pedido do Grades, uma revisão do próprio aluno. |
+| `/internal/exams/<exam_id>/sheets/<sheet_id>/correction.pdf` | GET | Servir ao Grades as quatro respostas anonimizadas com as classificações e comentários finais. |
 
 A página inicial usa contagens reais da base de dados, calculadas por
 `get_correction_summary()`, e apresenta atalhos para as funcionalidades do serviço.
@@ -121,6 +129,13 @@ a credencial local automaticamente quando os dois serviços correm na mesma
 cópia do projeto. Numa instalação distribuída, configura o endereço do Grades
 e o mesmo `GRADES_CORRECTION_SECRET` nos dois serviços.
 
+A rota interna de resolução só aceita o Grades com `GRADES_CORRECTION_SECRET`.
+Confirma que as quatro questões foram avaliadas e que a revisão mais recente
+de cada nota foi sincronizada antes de devolver o PDF. Cada questão ocupa uma
+página, mantendo a resposta anonimizada e acrescentando a classificação e o
+comentário numa coluna lateral. Uma credencial inválida dá `403`; correções
+incompletas dão `409`; sem segredo configurado dá `503`.
+
 As mensagens seguem o padrão do User Service: `get_error_message()` traduz os
 códigos de erro num dicionário e o template recebe as variáveis `error` ou
 `success`, sem `flash()`, sessões Flask ou `SECRET_KEY`.
@@ -131,6 +146,41 @@ A confirmação do upload usa o ID da digitalização, por exemplo
 `/scans/success?scan_id=1`. O número de respostas é lido da base de dados.
 A confirmação permanece após atualizar e pode ser aberta diretamente pelo URL.
 As rotas normais das listagens não apresentam mensagens de sucesso.
+
+## Publicação e revisão de notas
+
+Na página de atribuições, o administrador escolhe a data e hora de publicação
+para o exame. A data introduzida é interpretada no fuso horário local do
+servidor e guardada em UTC. Só é aceite uma data futura e só se todos os
+cadernos identificados tiverem as quatro respostas corrigidas e sincronizadas
+com o Grades. Para digitalizações com páginas não identificadas, o administrador
+tem ainda de confirmar expressamente que analisou e resolveu essas ocorrências.
+Esta confirmação não importa nem corrige respostas automaticamente e preserva
+o relatório original.
+Antes da publicação, o administrador pode alterar a data ou cancelar o
+agendamento deixando o campo vazio. Quando a data chega, as correções normais
+ficam bloqueadas e novas digitalizações para o exame não são aceites.
+
+Se, na data agendada, alguma nota estiver pendente de sincronização, a
+publicação de todo o exame é adiada até à confirmação do último envio pendente.
+O Grades não apresenta a classificação nem disponibiliza o PDF antes da
+publicação efetiva. A partir dessa publicação, cada aluno pode pedir uma revisão do seu
+caderno durante sete dias; só é permitido um pedido por aluno e exame. O pedido
+é associado à entrega confirmada do próprio aluno, não a um `sheet_id` escolhido
+pelo navegador.
+
+O administrador atribui manualmente cada uma das quatro questões a um professor
+que não tenha corrigido originalmente essa questão. O segundo corretor recebe a
+página anonimizada e não vê a nota nem o comentário original. As avaliações
+originais permanecem em `QuestionCorrection`; as segundas avaliações são
+guardadas separadamente em `QuestionReview`, juntamente com o ID do revisor.
+Só depois de todas as quatro questões estarem revistas é que o Correction envia
+as novas notas numa operação em lote para
+`PUT /internal/exams/{exam_id}/sheets/{sheet_id}/review` no Grades. O Grades
+atualiza as quatro notas na mesma transação e marca-as como revistas. Se a
+sincronização falhar, o pedido fica pendente e o administrador pode repeti-la
+no painel do Correction. Quando termina, o resultado e o PDF do aluno usam as
+notas e comentários da revisão e apresentam o estado «Nota de revisão».
 
 ## Processamento e correção
 
@@ -182,7 +232,7 @@ intervalo e registos inexistentes devolvem 404.
 | Ficheiro | Conteúdo |
 | --- | --- |
 | `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` agrupa as páginas pelas questões e recolhe problemas de identificação. |
-| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet` e `QuestionCorrection`: atribuições, PDFs originais, estado por caderno, respostas e correções. |
+| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`, `ExamPublication`, `ReviewRequest` e `QuestionReview`: atribuições, resultados, pedidos e avaliações de revisão. |
 | `templates/` | Formulários, listagens e visualização das respostas. |
 
 `CORRECTION_DATABASE_URL` permite alterar a ligação à base de dados.

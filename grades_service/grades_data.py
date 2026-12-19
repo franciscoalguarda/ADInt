@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, Float, Integer, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Column, Float, Integer, UniqueConstraint
 from sqlalchemy.orm import declarative_base
 
 
@@ -25,3 +25,4 @@ class QuestionGrade(Base):
     question_number = Column(Integer, nullable=False)
     grade = Column(Float, nullable=False)
     revision = Column(Integer, nullable=False)
+    reviewed = Column(Boolean, nullable=False, default=False)
