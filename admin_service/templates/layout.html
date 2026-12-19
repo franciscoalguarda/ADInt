@@ -10,6 +10,7 @@
       body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #20242a; }
       header, nav, main { margin-bottom: 1.5rem; }
       nav { display: flex; flex-wrap: wrap; gap: 1rem; border-bottom: 1px solid #ccd2da; padding-bottom: 1rem; }
+      .authorization-divider { border: 0; border-top: 1px solid #ccd2da; }
       a { color: #0759a5; }
       form { display: grid; gap: .8rem; max-width: 34rem; }
       label { display: grid; gap: .25rem; }
@@ -30,6 +31,7 @@
     {% block header %}
     <header><h1>Serviço de administração</h1></header>
     {% endblock %}
+    {% if show_navigation is not defined or show_navigation %}
     {% block navigation %}
     <nav aria-label="Navegação principal">
       <a href="{{ url_for('index') }}">Início</a>
@@ -39,9 +41,16 @@
       <a href="{{ url_for('list_enrollments') }}">Inscrições de alunos</a>
     </nav>
     {% endblock %}
+    {% else %}
+    <hr class="authorization-divider">
+    {% endif %}
     <main>
       {% if error %}
-        <p class="message error" role="alert">{{ error }}</p>
+        {% if show_navigation is defined and not show_navigation %}
+          <h2>{{ error }}</h2>
+        {% else %}
+          <p class="message error" role="alert">{{ error }}</p>
+        {% endif %}
       {% endif %}
       {% if success %}
         <p class="message success" role="status">{{ success }}</p>

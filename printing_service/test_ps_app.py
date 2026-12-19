@@ -125,6 +125,7 @@ class PrintingServiceTests(unittest.TestCase):
         response = self.client.get("/exams/12/pdf")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "application/pdf")
+
         self.assertTrue(response.data.startswith(b"%PDF-"))
         self.assertEqual(response.headers["Content-Disposition"], "inline; filename=exam_12.pdf")
         missing = self.client.get("/exams/999/pdf")

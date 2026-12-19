@@ -20,35 +20,12 @@ python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r log_service\requirements.txt
 ```
 
-Antes de iniciar o Proxy, o Exam Presence e o Grades, gerar uma chave local
-**uma só vez** e copiar o valor apresentado para as três janelas de PowerShell.
-
-```powershell
-.\venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
-```
-
-Em cada uma dessas três janelas, substituir o texto entre aspas pelo mesmo valor.
-Esta variável é válida apenas para a sessão atual.
-
-```powershell
-$env:EXAM_PRESENCE_PROXY_SECRET = "colar aqui a chave gerada"
-```
-
-Antes de iniciar o Log, o Proxy, o Admin e o Exam Presence, gerar outra chave
-local e copiar o mesmo valor para as quatro janelas:
-
-```powershell
-.\venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
-$env:LOG_SERVICE_SECRET = "colar aqui a chave gerada"
-```
-
-Na mesma cópia local do projeto, o Proxy cria as credenciais de ligação ao
-User, ao Admin, ao Correction, ao Exam Presence e ao Grades. O Grades cria a
-que partilha com o Correction. Para outras instalações, consultar os
-[contratos entre serviços](docs/contratos_servicos_parte2.md).
+Na mesma cópia local do projeto, as credenciais internas são geradas e
+reutilizadas automaticamente pelos serviços, incluindo o Log e o Exam Presence.
+Os serviços podem ser iniciados em qualquer ordem. Para instalações distribuídas,
+consultar os [contratos entre serviços](docs/contratos_servicos_parte2.md).
 
 Executar cada comando numa janela diferente a partir da raiz do projeto.
-Usar as três janelas configuradas acima para o Proxy, o Exam Presence e o Grades.
 
 ```powershell
 .\venv\Scripts\python.exe proxy_service\proxy_app.py
@@ -77,32 +54,48 @@ Usar as três janelas configuradas acima para o Proxy, o Exam Presence e o Grade
 O enunciado (§§1.4 e 2.8) define o Proxy como a entrada normal: os utilizadores
 acedem ao Proxy, que autentica, verifica o papel e encaminha os pedidos. Os
 serviços são internos; podem estar no mesmo computador ou distribuídos por
-servidores diferentes. Na execução local, todos os serviços escutam em
-`127.0.0.1`.
+servidores diferentes. O Proxy escuta por omissão em `0.0.0.0`, permitindo
+ligações pelo endereço local e pelo endereço IP do computador na rede. Os
+serviços internos escutam por omissão em `127.0.0.1`.
 
-Para testar um telemóvel ou outro computador na mesma rede, mantém os serviços
-no computador servidor e expõe apenas o Proxy na interface privada da LAN.
-Na janela do Proxy, define o IP privado desse computador antes de o iniciar:
+Para testar um telemóvel ou outro computador na mesma rede, inicia os serviços
+no computador servidor normalmente. Na janela do Proxy:
 
 ```powershell
-$env:PROXY_HOST = "192.168.1.20"
 .\venv\Scripts\python.exe proxy_service\proxy_app.py
 ```
 
-Substitui o exemplo pelo IP real do servidor e permite no firewall apenas o
+Usa `ipconfig` para obter o IPv4 do servidor e permite no firewall apenas o
 acesso dos dispositivos de teste à porta TCP `5000`. Não abras as portas dos
 outros serviços (`5001`–`5007`) aos utilizadores regulares; mantêm-se em
 `127.0.0.1`. A exceção prevista para o superutilizador é o User Service: se for
 necessário aceder-lhe remotamente, restringe a porta `5001` ao dispositivo
 desse utilizador. Se os serviços forem distribuídos por vários computadores,
 usa uma rede privada e regras de firewall que permitam apenas as chamadas entre
-serviços necessárias.
+serviços necessárias. Para configurar o endereço de escuta de cada serviço,
+define a variável correspondente antes de o iniciar:
 
-Quando o Proxy fica ligado apenas ao IP da LAN, configura também
-`ADMIN_PROXY_URL` e `EXAM_PRESENCE_PROXY_URL` com esse endereço nos serviços
-Admin e Exam Presence. Define `ADMIN_PROXY_SECRET` e
-`EXAM_PRESENCE_PROXY_SECRET` com as mesmas credenciais internas usadas pelo
-Proxy; sem isso, as chamadas de retorno desses serviços ao Proxy não funcionam.
+| Serviço | Variável | Endereço por omissão |
+| --- | --- | --- |
+| Proxy | `PROXY_HOST` | `0.0.0.0` |
+| User | `USER_HOST` | `127.0.0.1` |
+| Admin | `ADMIN_HOST` | `127.0.0.1` |
+| Printing | `PRINTING_HOST` | `127.0.0.1` |
+| Correction | `CORRECTION_HOST` | `127.0.0.1` |
+| Exam Presence | `EXAM_PRESENCE_HOST` | `127.0.0.1` |
+| Grades | `GRADES_HOST` | `127.0.0.1` |
+| Log | `LOG_HOST` | `127.0.0.1` |
+
+Numa instalação distribuída, usa o IP privado do computador do serviço e
+configura os URLs dos serviços chamadores e as credenciais partilhadas,
+conforme os [contratos](docs/contratos_servicos_parte2.md).
+
+Se escolheres ligar o Proxy exclusivamente ao IP da LAN através de `PROXY_HOST`,
+configura também `ADMIN_PROXY_URL`, `EXAM_PRESENCE_PROXY_URL` e
+`CORRECTION_PROXY_URL` com esse endereço nos respetivos serviços e partilha os
+segredos `ADMIN_PROXY_SECRET`, `EXAM_PRESENCE_PROXY_SECRET` e
+`CORRECTION_PROXY_SECRET` com o Proxy. Com a configuração predefinida, os
+serviços no mesmo PC continuam a usar os seus URLs locais.
 
 Usa apenas uma rede de teste confiável e isolada: esta configuração usa HTTP,
 pelo que credenciais e cookies de sessão não são cifrados em trânsito. Não
@@ -131,7 +124,7 @@ Administradores, professores, vigilantes e alunos entram pelo **[portal do Proxy
 O Proxy autentica o utilizador em `/login` através do User, guarda a sessão e
 verifica a função ativa em cada pedido. As tabelas seguintes usam os caminhos
 internos dos serviços. No portal, as páginas de gestão usam os prefixos
-`/admin`, `/printing` e `/correction`. O aluno consulta as suas inscrições em
+`/admin` e `/correction`. O aluno consulta as suas inscrições em
 `/my-exams` e os resultados e resoluções em `/grades/results`.
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
@@ -205,7 +198,9 @@ transporta os identificadores como texto decimal para suportar inteiros de
 contém `course_id` e `course_name`. O serviço gera um único PDF com cinco páginas
 por aluno. A capa usa `sheet_id:course_id` e as quatro questões usam
 `sheet_id:course_id:question_number`. A página web
-lista os exames impressos e disponibiliza os PDFs.
+lista os exames impressos e disponibiliza os PDFs. Esta página é de uso local
+no serviço de impressão (`http://127.0.0.1:5003`). O Admin comunica com o
+Printing exclusivamente por XML-RPC.
 Pedidos repetidos preservam as folhas e os QR codes existentes. Num novo pedido
 de impressão, novos alunos acrescentam cinco páginas cada um ao PDF; pedidos antigos não
 removem alunos já incluídos. O endpoint XML-RPC permite gerar e voltar a imprimir
@@ -284,13 +279,18 @@ atualiza o total e identifica o resultado como «Nota de revisão».
 Implementa F01 e os emissores de F03: recebe eventos autenticados em
 `POST /internal/events`, grava os cinco campos do §2.7 em SQLite e acrescenta
 uma linha JSONL a `log_service\events.log`. O `event_id` identifica o registo
-em ambos os destinos. F03 regista as consultas do Exam Presence ao Proxy e ao
-Admin e as chamadas XML-RPC do Admin ao Printing. F02 regista os pedidos
-recebidos pelo Proxy e as chamadas HTTP aos serviços de aplicação; o POST de
-envio ao próprio Log não é registado, evitando recursão. Os eventos omitem
-query strings, corpos, palavras-passe e cookies. Define `LOG_SERVICE_URL` e o
-mesmo `LOG_SERVICE_SECRET` no Log, no Exam Presence, no Admin e no Proxy. Se o
-Log estiver indisponível, os emissores avisam no log local e continuam a operação.
+em ambos os destinos. F03 regista as chamadas internas do Exam Presence, Admin,
+Correction e Grades, incluindo XML-RPC do Admin ao Printing. F02 regista os
+pedidos do navegador ao Proxy e as chamadas HTTP de saída do Proxy. Os pedidos
+internos autenticados ao Proxy são registados pelo serviço de origem. O POST de
+envio ao próprio Log fica excluído, evitando recursão. Os eventos omitem query
+strings, corpos, palavras-passe e cookies; identificadores de recursos conhecidos
+são registados separadamente. A credencial do Log é gerada automaticamente na mesma cópia local do projeto.
+O identificador do utilizador autenticado acompanha as chamadas necessárias
+através de um cabeçalho assinado para auditoria. As chamadas são registadas pelo
+cliente comum `log_service/log_client.py`, que deve acompanhar os serviços numa
+instalação distribuída. Se o Log estiver indisponível, os emissores avisam no log
+local e continuam a operação.
 Detalhes em [log_service/README.md](log_service/README.md).
 
 ## Testes
@@ -308,6 +308,16 @@ sem criar ou alterar os ficheiros SQLite normais dos serviços.
 .\venv\Scripts\python.exe -m unittest discover -s proxy_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s exam_presence_service -p "test*.py" -v
 .\venv\Scripts\python.exe -m unittest discover -s log_service -p "test*.py" -v
+```
+
+Os cenários de integração T01 e T02 iniciam os oito serviços em processos separados,
+com portas livres e bases temporárias, e percorrem o portal por HTTP. Simulam
+a digitalização por rasterização dos cadernos gerados e avançam o relógio dos
+serviços durante o ensaio. O T02 também interrompe e reinicia o Grades e o Log
+para verificar o comportamento perante falhas. Podem ser repetidos com:
+
+```powershell
+.\venv\Scripts\python.exe -m unittest integration_tests.test_t01 integration_tests.test_t02 -v
 ```
 
 ## Limpar bases de dados, caches e PDFs gerados
@@ -348,15 +358,19 @@ A sincronização das notas, o cálculo da classificação por caderno, a págin
 de resultados e o PDF do aluno estão implementados. O percurso integrado desde
 a impressão e o registo da entrega até à publicação e revisão foi testado com
 dados de teste e páginas rasterizadas; não foi usado um scanner físico. E01
-(contagens por exame), E02 (dashboard por exame) e F02 (registo de entradas e
-saídas do Proxy) estão implementados. O acesso móvel ao portal e o registo de
-presença pelo Proxy também foram validados.
+(contagens por exame), E02 (dashboard por exame), F02 (registo de entradas e
+saídas do Proxy) e F03 (registo das chamadas internas) estão implementados.
+O acesso móvel ao portal e o registo de presença pelo Proxy também foram
+validados. T01 passou com dois alunos, cinco professores e cadernos trocados,
+incluindo as duas revisões, o dashboard e a conferência dos eventos do Log.
+T02 passou com presenças, digitalizações e notas repetidas, QR de outro exame,
+caderno incompleto, recuperação da sincronização após interrupção do Grades,
+controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
+ensaios usam as bases temporárias e os serviços reais por HTTP.
 
 **Por concluir ou melhorar:** proteger diretamente as páginas dos serviços que
-ainda dependem do Proxy ou de proteção externa; completar F03, incluindo as
-chamadas diretas do Correction ao Admin e ao Grades e a identificação do
-utilizador nos eventos; decidir se o Log deve guardar eventos semânticos de
-alteração de notas; executar os cenários T01 e T02; e concluir o inventário
+ainda dependem do Proxy ou de proteção externa; decidir se o Log deve guardar eventos semânticos de
+alteração de notas; concluir o inventário
 técnico X01. A tabela de correções dos professores também continua a precisar
 de revisão visual. O teste com scanner físico não foi feito. A validação móvel
 usou o Proxy como única entrada de rede; não testámos serviços em computadores

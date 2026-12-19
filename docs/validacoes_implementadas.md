@@ -29,6 +29,8 @@ Nos formulários, um erro de dados é normalmente apresentado na própria págin
 | Validar o caderno por REST | `GET /internal/exams/<exam_id>/sheets/<sheet_id>` verifica os IDs, confirma que o exame existe e consulta o Printing. Devolve `400 invalid_sheet_id`, `404 exam_not_found` ou `404 sheet_not_found`, `422 sheet_exam_mismatch` para outro exame, `422 sheet_course_mismatch` para outra disciplina e `503 printing_unavailable` para falhas ou respostas incoerentes. Em caso de sucesso devolve `exam_id`, `sheet_id` e `course_id` em texto decimal. [Validação do caderno](../admin_service/as_app.py#L609) |
 | Pedir impressão | O exame tem de ter inscritos. O Admin distingue serviço indisponível, falha XML-RPC e resposta explícita `False`. Depois de uma resposta aceite, confirma se a lista de inscritos se manteve. Se mudou, volta a pedir a impressão com a lista atual, até três tentativas. [Pedido de impressão](../admin_service/as_app.py#L774) |
 
+As APIs internas de exames do Admin verificam a credencial antes de consultar a base de dados ou o Printing. A lista de exames e a validação de cadernos aceitam Exam Presence e Correction, a consulta de inscrição aceita Exam Presence e as cotações aceitam Correction. Pedidos sem uma credencial autorizada recebem `403` em JSON. As consultas das próprias provas do aluno mantêm a autorização assinada específica. [Proteção e testes](../admin_service/test_as_app.py)
+
 Para verificar a rejeição, carrega o [CSV com casos de elegibilidade](../admin_service/test_students_eligibility.csv) num exame de Matemática A depois de importar as contas de teste numa base vazia. A página apresenta quatro linhas com erros e o relatório identifica as linhas 3, 4, 6 e 7. A inscrição é recusada por inteiro. [Contrato da validação de contas](contratos_servicos_parte2.md#consultas-ao-user-através-do-proxy)
 
 ## User Service — Contas, CSV e identidade
@@ -179,7 +181,10 @@ A página `/dashboard` do Admin (exposta pelo Proxy em `/admin/dashboard`)
 apresenta uma linha por exame, ordenada pela data e pelo identificador,
 incluindo exames sem inscrições e sem atividade nos outros serviços. Mostra as
 cinco contagens E01; quando uma fonte falha, os campos
-respetivos mostram «Indisponível» e a coluna de fontes identifica o serviço. O
+respetivos mostram «Indisponível» e a coluna de fontes identifica o serviço.
+O Admin pede as contagens agrupadas por exame numa única chamada por fonte,
+fazendo no máximo três chamadas HTTP para todos os exames. O Proxy espera até
+30 segundos pela página. O
 teste `test_dashboard_lists_each_exam_and_marks_an_unavailable_source` compara
 as cinco contagens para um exame com valores conhecidos e outro sem dados e
 verifica separadamente a sinalização de uma fonte indisponível. [Dashboard e teste](../admin_service/test_as_app.py) · [Template](../admin_service/templates/examStatistics.html)
@@ -198,7 +203,7 @@ verifica separadamente a sinalização de uma fonte indisponível. [Dashboard e 
 
 ### Chamadas registadas pelos serviços (F03)
 
-O Exam Presence e o Admin enviam o evento antes de fazer a chamada correspondente. Assim, um evento indica uma tentativa de comunicação. Para confirmar o êxito da operação é preciso consultar o resultado do pedido original.
+Os serviços enviam o evento antes de fazer a chamada correspondente. Assim, um evento indica uma tentativa de comunicação. Para confirmar o êxito da operação é preciso consultar o resultado do pedido original.
 
 | Origem e destino | Operação | Valor de `resource` |
 | --- | --- | --- |
@@ -208,12 +213,21 @@ O Exam Presence e o Admin enviam o evento antes de fazer a chamada correspondent
 | Exam Presence → Admin | [Validar o caderno](../exam_presence_service/ep_app.py#L193) | Tipo `sheet` e ID do caderno |
 | Admin → Printing | [Consultar o caderno por XML-RPC](../admin_service/as_app.py#L624) | Tipo `sheet` e ID do caderno |
 | Admin → Printing | [Pedir a impressão por XML-RPC](../admin_service/as_app.py#L787) | Tipo `exam` e ID do exame |
+| Admin → Proxy | Consultar disciplinas, alunos e elegibilidade | Tipo `course` quando identificado |
+| Admin → Exam Presence, Correction e Grades | Consultar estatísticas agregadas do dashboard | `null` (consulta todos os exames) |
+| Correction → Admin | Consultar exames, validar cadernos e obter cotações | Tipo `exam` ou `sheet` quando identificado |
+| Correction → Proxy | Consultar professores elegíveis | Tipo `course` e ID da disciplina |
+| Correction → Exam Presence | Consultar cadernos entregues | Tipo `exam` e ID do exame |
+| Correction → Grades | Sincronizar uma nota ou as quatro notas revistas | Tipo `sheet` e ID do caderno |
+| Grades → Admin | Consultar inscrições do aluno | Tipo `student` e ID do aluno |
+| Grades → Exam Presence | Consultar a presença | Tipo `exam` e ID do exame |
+| Grades → Correction | Consultar publicação e PDF ou criar pedido de revisão | Tipo `exam` ou `sheet` conforme a operação |
 
-**Confirmação do registo.** Os dois serviços esperam `201` e um `event_id` em texto decimal. Se faltar o segredo, a comunicação falhar ou a confirmação for inválida, emitem um aviso local e prosseguem sem repetir o envio do evento. O envio ao próprio Log não gera outro evento. Os emissores omitem os parâmetros de consulta, o corpo do pedido e as credenciais. [Emissor do Exam Presence](../exam_presence_service/ep_app.py#L96) · [Emissor do Admin](../admin_service/as_app.py#L83) · [Teste do Exam Presence](../exam_presence_service/test_ep_app.py#L145) · [Teste do Admin](../admin_service/test_as_app.py#L852)
+**Confirmação do registo.** Os emissores usam o cliente comum que espera `201` e um `event_id` em texto decimal. Se faltar o segredo, a comunicação falhar ou a confirmação for inválida, emitem um aviso local e prosseguem sem repetir o envio do evento. O envio ao próprio Log fica excluído. Os eventos omitem os parâmetros de consulta, o corpo do pedido e as credenciais. [Cliente comum](../log_service/log_client.py)
 
-**Limitações atuais face ao §2.7 do [enunciado](../refs/26-27-projecto-p2.pdf).** Os emissores F03 do Admin e do Exam Presence enviam `null` no campo `user_id`. F02 regista os pedidos do navegador ao Proxy e as chamadas do Proxy aos serviços de aplicação (sem registar o próprio envio ao Log), mas as chamadas diretas do Correction ao Admin e ao Grades continuam fora do registo. [Contrato do Log](contratos_servicos_parte2.md#log)
+**Identificação do ator.** O Proxy usa o utilizador da sessão, o Correction e o Grades usam as autorizações assinadas das respetivas operações, e o Admin e o Exam Presence validam o cabeçalho `X-Log-Actor` assinado. O ator é propagado nas consultas internas em que é necessário. O Grades regista o aluno no Log sem transmitir a sua identidade ao Correction. Um ator desconhecido, um pedido anterior ao login ou uma assinatura de auditoria inválida sem outra identidade autenticada origina `user_id: null`. A identificação de auditoria não concede acesso a operações. [Contrato do Log](contratos_servicos_parte2.md#log)
 
-**Tempo de resposta.** O envio ao Log é síncrono e pode atrasar cada evento até cinco segundos. O Proxy regista a entrada antes de processar o pedido e cada chamada a outro serviço antes de a efetuar; se o Log falhar ou exceder o tempo limite, o Proxy emite um aviso e continua. O Log, por si só, não faz o Proxy devolver `503`, embora vários eventos possam aumentar a latência. [Emissor do Proxy](../proxy_service/proxy_app.py#L126) · [Emissor do Exam Presence](../exam_presence_service/ep_app.py#L96)
+**Tempo de resposta.** O envio ao Log é síncrono, com tempo limite de um segundo por tentativa. Se uma tentativa falhar, o serviço avisa e continua a operação, omitindo novas tentativas de log no mesmo pedido. Os eventos podem perder-se enquanto o Log estiver indisponível. [Cliente comum](../log_service/log_client.py)
 
 ## Validações do utilitário de limpeza
 

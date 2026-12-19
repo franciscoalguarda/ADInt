@@ -11,8 +11,10 @@ from sqlalchemy.orm import sessionmaker
 
 if __package__:
     from .log_data import Base, LogEvent
+    from .local_credentials import load_log_secret
 else:
     from log_data import Base, LogEvent
+    from local_credentials import load_log_secret
 
 
 MAX_IDENTIFIER = 2**63 - 1
@@ -101,7 +103,7 @@ def create_app(database_url=None, text_log_path=None):
             text_log_path
             or os.environ.get("LOG_TEXT_FILE", service_dir / "events.log")
         ),
-        LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
+        LOG_SERVICE_SECRET=load_log_secret(),
     )
     engine = create_engine(
         app.config["DATABASE_URL"],
@@ -184,4 +186,4 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5007)
+    app.run(host=os.environ.get("LOG_HOST", "127.0.0.1"), port=5007)

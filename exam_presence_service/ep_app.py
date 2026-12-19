@@ -1,14 +1,12 @@
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
-from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from secrets import compare_digest
-from tempfile import gettempdir
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, jsonify, render_template, request
@@ -17,6 +15,11 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.middleware.proxy_fix import ProxyFix
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from log_service.log_client import attach_actor, current_actor, record_event
+from log_service.local_credentials import load_local_secret, load_log_secret
 
 if __package__:
     from .exam_presence_data import CIVIL_ID_LENGTH, Base, StudentExamAttendance
@@ -35,19 +38,8 @@ DATABASE_FILE = Path(__file__).resolve().with_name("exam_presence.sqlite")
 
 
 def load_proxy_secret():
-    if configured_secret := os.environ.get("EXAM_PRESENCE_PROXY_SECRET"):
-        return configured_secret
     proxy_url = os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000")
-    if urlsplit(proxy_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
-        return None
-
-    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
-    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
-    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "exam-presence-proxy.key"
-    try:
-        return secret_file.read_text(encoding="ascii").strip() or None
-    except (OSError, UnicodeError):
-        return None
+    return load_local_secret("EXAM_PRESENCE_PROXY_SECRET", proxy_url, "exam-presence-proxy.key")
 
 
 app.config.from_mapping(
@@ -55,7 +47,7 @@ app.config.from_mapping(
     PROXY_URL=os.environ.get("EXAM_PRESENCE_PROXY_URL", "http://127.0.0.1:5000"),
     ADMIN_URL=os.environ.get("EXAM_PRESENCE_ADMIN_URL", "http://127.0.0.1:5002"),
     LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
-    LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
+    LOG_SERVICE_SECRET=load_log_secret(),
     EXAM_PRESENCE_PROXY_SECRET=load_proxy_secret(),
 )
 
@@ -101,6 +93,7 @@ def parse_cover_qr(payload):
 def request_json(url, accepted_statuses, *, headers=None, data=None):
     try:
         request = Request(url, data=data, headers={"Accept": "application/json", **(headers or {})})
+        attach_actor(app, request)
         try:
             response = service_http.open(request, timeout=5)
         except HTTPError as error:
@@ -114,31 +107,8 @@ def request_json(url, accepted_statuses, *, headers=None, data=None):
 
 
 def record_service_event(server, method, path, *, resource=None):
-    secret = app.config["LOG_SERVICE_SECRET"]
-    if not secret:
-        app.logger.warning("F03 event was not recorded: LOG_SERVICE_SECRET is not configured.")
-        return
-
-    payload = {
-        "client": "exam_presence",
-        "server": server,
-        "endpoint": {"method": method, "path": urlsplit(path).path},
-        "user_id": None,
-        "resource": resource,
-    }
-    log_url = f"{app.config['LOG_SERVICE_URL'].rstrip('/')}/internal/events"
-    status, response = request_json(
-        log_url,
-        {201, 400, 403, 503},
-        headers={
-            "Authorization": f"Bearer {secret}",
-            "Content-Type": "application/json",
-        },
-        data=json.dumps(payload).encode("utf-8"),
-    )
-    event_id = response.get("event_id") if isinstance(response, dict) else None
-    if status != 201 or not isinstance(event_id, str) or not event_id.isdecimal():
-        app.logger.warning("F03 event was not recorded (Log returned %s).", status)
+    record_event(app, "exam_presence", server, method, path,
+                 user_id=current_actor(app), resource=resource, opener=service_http.open)
 
 
 def resolve_student_id(civil_id_number):
@@ -169,9 +139,13 @@ def resolve_student_id(civil_id_number):
 
 
 def read_admin_data(path, expected_errors, *, resource=None):
+    secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
+    if not secret:
+        raise DeliveryValidationError("admin_unavailable", 503)
     admin_url = app.config["ADMIN_URL"].rstrip("/")
     record_service_event("admin", "GET", path, resource=resource)
-    status, payload = request_json(f"{admin_url}{path}", {200, *expected_errors.values()})
+    status, payload = request_json(f"{admin_url}{path}", {200, *expected_errors.values()},
+                                   headers={"Authorization": f"Bearer {secret}"})
     if isinstance(payload, dict):
         if status == 200:
             return payload
@@ -279,9 +253,12 @@ def proxy_access_error():
 
 
 def load_exam_options():
+    secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
+    if not secret:
+        raise ValueError("exam_list_unavailable")
     admin_url = app.config["ADMIN_URL"].rstrip("/")
     record_service_event("admin", "GET", "/internal/exams")
-    status, rows = request_json(f"{admin_url}/internal/exams", {200})
+    status, rows = request_json(f"{admin_url}/internal/exams", {200}, headers={"Authorization": f"Bearer {secret}"})
     if status != 200 or not isinstance(rows, list):
         raise ValueError("exam_list_unavailable")
 
@@ -312,7 +289,12 @@ def load_exam_options():
 @app.get("/")
 def index():
     if error := proxy_access_error():
-        return error
+        response, status = error
+        message = ("É necessária uma autorização válida do Proxy." if status == 403
+                   else "Falta configurar a ligação autenticada ao Proxy.")
+        response.set_data(render_template("authorizationError.html", message=message))
+        response.mimetype = "text/html"
+        return response, status
 
     portal_prefix = request.script_root.removesuffix("/exam-presence")
     can_switch_role = request.headers.get("X-Portal-Can-Switch-Role") == "1"
@@ -371,14 +353,20 @@ def delivered_sheets(exam_id):
     return response
 
 
+@app.get("/internal/exams/presence-stats")
 @app.get("/internal/exams/<int:exam_id>/presence-stats")
-def presence_stats(exam_id):
+def presence_stats(exam_id=None):
     if error := proxy_access_error():
         return error
-    if not 0 < exam_id <= MAX_IDENTIFIER or request.get_data():
+    if (exam_id is not None and not 0 < exam_id <= MAX_IDENTIFIER) or request.args or request.get_data():
         return jsonify(error="invalid_request"), 400
 
     with Session() as session:
+        if exam_id is None:
+            rows = session.execute(select(StudentExamAttendance.exam_id, func.count()).group_by(StudentExamAttendance.exam_id)).all()
+            response = jsonify({str(identifier): {"present_count": count} for identifier, count in rows})
+            response.headers["Cache-Control"] = "no-store"
+            return response
         present_count = session.scalar(
             select(func.count()).select_from(StudentExamAttendance).where(
                 StudentExamAttendance.exam_id == exam_id,
@@ -415,4 +403,4 @@ def get_internal_presence(exam_id, student_id):
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5005)
+    app.run(host=os.environ.get("EXAM_PRESENCE_HOST", "127.0.0.1"), port=5005)

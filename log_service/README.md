@@ -1,9 +1,9 @@
 # Log Service
 
 Implementa a API F01 para guardar eventos de acesso em SQLite e num ficheiro
-de texto. F03 envia para esta API as chamadas do Exam Presence ao Proxy e ao
-Admin e do Admin ao Printing. A instrumentação de entrada e saída própria do
-Proxy pertence a F02.
+de texto. F03 envia para esta API as chamadas internas do Exam Presence, Admin,
+Correction e Grades, incluindo a comunicação XML-RPC do Admin com o Printing.
+A instrumentação de entrada e saída própria do Proxy pertence a F02.
 
 ## Executar
 
@@ -17,14 +17,18 @@ Na raiz do projeto:
 O serviço escuta em <http://127.0.0.1:5007>. Por omissão, cria
 `log_service\log.sqlite` e acrescenta eventos a `log_service\events.log`.
 `LOG_DATABASE_URL` e `LOG_TEXT_FILE` permitem escolher outros destinos.
-Define `LOG_SERVICE_URL` e `LOG_SERVICE_SECRET` também no Exam Presence e no
-Admin. Se o Log estiver indisponível, esses serviços emitem um aviso local e
-continuam a operação; o evento não é tentado novamente.
+A credencial partilhada pelo Log e pelos serviços chamadores é gerada
+automaticamente na mesma cópia local do projeto. Para instalações em máquinas
+distintas, podem definir-se `LOG_SERVICE_URL` e `LOG_SERVICE_SECRET`. Os módulos
+`log_service/log_client.py` e `log_service/local_credentials.py` acompanham
+os serviços chamadores. Se o Log
+estiver indisponível, os serviços emitem um aviso local e continuam a operação.
+O envio tem um tempo limite de um segundo e, após uma falha, os restantes eventos
+do mesmo pedido no serviço são dispensados para limitar a latência.
 
 ## API F01
 
-`POST /internal/events` exige `Authorization: Bearer <segredo>`. Define
-`LOG_SERVICE_SECRET` no Log e nos serviços chamadores com o mesmo segredo.
+`POST /internal/events` exige `Authorization: Bearer <segredo>`. A credencial partilhada é obtida automaticamente em execução local.
 Sem segredo configurado, responde `503`; credenciais ausentes ou incorretas
 recebem `403`.
 
@@ -56,11 +60,15 @@ guardado na tabela `log_events` e na linha JSONL correspondente de `events.log`.
 Pedidos inválidos recebem `400`; uma falha ao gravar o ficheiro recebe `503` e
 a transação SQLite é revertida.
 
-F03 regista as chamadas Exam Presence → Proxy/Admin e Admin → Printing
-(`get_sheet_exam` e `print_exam`). O identificador do utilizador é `null`
-quando o chamador não o disponibiliza; o número civil nunca é incluído. O POST
-ao próprio Log é feito por um emissor explícito e não é instrumentado, evitando
-recursão.
+O Proxy obtém o identificador do utilizador da sessão autenticada. O Correction
+e o Grades usam os tokens de acesso existentes. Para os percursos do Admin e do
+Exam Presence e as consultas internas ao Proxy, o cabeçalho `X-Log-Actor`
+transporta o identificador assinado com `LOG_SERVICE_SECRET`, com validade de
+dez minutos. Este cabeçalho destina-se exclusivamente à auditoria. O Grades
+regista o identificador do aluno no Log sem o enviar ao Correction.
+O identificador do utilizador é `null` quando o ator é desconhecido, por exemplo
+antes da autenticação. O POST ao próprio Log fica excluído, evitando recursão.
+Os pedidos internos autenticados ao Proxy são registados pelo chamador, uma vez.
 
 ## Testes
 

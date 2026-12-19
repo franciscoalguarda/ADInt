@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-with patch.dict(os.environ, {"LOG_DATABASE_URL": "sqlite:///:memory:"}):
+with patch.dict(os.environ, {"LOG_DATABASE_URL": "sqlite:///:memory:", "LOG_SERVICE_SECRET": ""}):
     if __package__:
         from . import log_app as log_service
         from .log_data import LogEvent
@@ -17,6 +17,7 @@ with patch.dict(os.environ, {"LOG_DATABASE_URL": "sqlite:///:memory:"}):
 
 class LogServiceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"LOG_SERVICE_SECRET": ""}))
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
         self.log_path = root / "events.log"

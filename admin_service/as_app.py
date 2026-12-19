@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import sys
 from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, Inexact, localcontext
@@ -19,11 +20,17 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
+from secrets import compare_digest
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from log_service.log_client import attach_actor, current_actor, record_event
+from log_service.local_credentials import load_log_secret
 
 if __package__:
     from .admin_data import QUESTION_GRADE_FIELDS, Base, Enrollment, Exam
@@ -81,44 +88,8 @@ def printing_rpc_path():
 
 
 def record_service_event(server, method, path, *, resource=None):
-    secret = current_app.config["LOG_SERVICE_SECRET"]
-    if not secret:
-        current_app.logger.warning("F03 event was not recorded: LOG_SERVICE_SECRET is not configured.")
-        return
-
-    payload = {
-        "client": "admin",
-        "server": server,
-        "endpoint": {"method": method, "path": urlsplit(path).path},
-        "user_id": None,
-        "resource": resource,
-    }
-    log_url = f"{current_app.config['LOG_SERVICE_URL'].rstrip('/')}/internal/events"
-    log_request = Request(
-        log_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        },
-    )
-    log_request.add_unredirected_header("Authorization", f"Bearer {secret}")
-    try:
-        with urlopen(log_request, timeout=5) as response:
-            if response.status != 201:
-                current_app.logger.warning(
-                    "F03 event was not recorded (Log returned %s).", response.status
-                )
-                return
-            result = json.load(response)
-            event_id = result.get("event_id") if isinstance(result, dict) else None
-            if not isinstance(event_id, str) or not event_id.isdecimal():
-                current_app.logger.warning("F03 event was not recorded (invalid Log response).")
-    except HTTPError as error:
-        error.close()
-        current_app.logger.warning("F03 event was not recorded (Log returned %s).", error.code)
-    except (OSError, ValueError, HTTPClientError):
-        current_app.logger.warning("F03 event could not reach the Log Service.")
+    record_event(current_app, "admin", server, method, path,
+                 user_id=current_actor(current_app), resource=resource, opener=urlopen)
 
 
 def parse_wire_id(value):
@@ -166,7 +137,7 @@ def get_internal_service_secret(configured_secret, service_url, key_name):
         return None
 
 
-def request_internal_stats(source, service_url, path, key_name, expected_fields, *, token_salt=None):
+def request_internal_stats(source, service_url, path, key_name, expected_fields, *, token_salt=None, grouped=False):
     secret = get_internal_service_secret(
         current_app.config[key_name], service_url, {
             "EXAM_PRESENCE_PROXY_SECRET": "exam-presence-proxy.key",
@@ -186,6 +157,7 @@ def request_internal_stats(source, service_url, path, key_name, expected_fields,
         headers={"Accept": "application/json"},
     )
     outgoing.add_unredirected_header("Authorization", f"Bearer {authorization}")
+    record_service_event(source.lower().replace(" ", "_"), "GET", path)
     try:
         with urlopen(outgoing, timeout=5) as response:
             if response.status != 200 or response.geturl() != outgoing.full_url:
@@ -199,11 +171,13 @@ def request_internal_stats(source, service_url, path, key_name, expected_fields,
         current_app.logger.warning("E01 statistics unavailable from %s.", source)
         return None
 
-    if (
-        not isinstance(payload, dict)
-        or payload.keys() != set(expected_fields)
-        or any(type(payload[field]) is not int or payload[field] < 0 for field in expected_fields)
-    ):
+    def valid_counts(counts):
+        return (isinstance(counts, dict) and counts.keys() == set(expected_fields)
+                and all(type(counts[field]) is int and counts[field] >= 0 for field in expected_fields))
+
+    valid = (isinstance(payload, dict) and all(parse_wire_id(identifier) is not None and valid_counts(counts)
+             for identifier, counts in payload.items())) if grouped else valid_counts(payload)
+    if not valid:
         current_app.logger.warning("E01 statistics response from %s was invalid.", source)
         return None
     return payload
@@ -221,32 +195,41 @@ def load_exam_statistics(exam_id):
             select(func.count()).select_from(Enrollment).where(Enrollment.exam_id == exam_id)
         )
 
+    return combine_exam_statistics(exam_id, enrolled_count, *load_remote_statistics(exam_id))
+
+
+def load_remote_statistics(exam_id=None):
+    base = "/internal/exams" if exam_id is None else f"/internal/exams/{exam_id}"
+    grouped = exam_id is None
     exam_presence_url = current_app.config["EXAM_PRESENCE_URL"]
     correction_url = current_app.config["CORRECTION_URL"]
     grades_url = current_app.config["GRADES_URL"]
     presence = request_internal_stats(
         "Exam Presence",
         exam_presence_url,
-        f"/internal/exams/{exam_id}/presence-stats",
+        f"{base}/presence-stats",
         "EXAM_PRESENCE_PROXY_SECRET",
-        ("present_count",),
+        ("present_count",), grouped=grouped,
     )
     correction = request_internal_stats(
         "Correction",
         correction_url,
-        f"/internal/exams/{exam_id}/scan-stats",
+        f"{base}/scan-stats",
         "CORRECTION_PROXY_SECRET",
         ("complete_pdf_count", "missing_pages_pdf_count"),
-        token_salt="correction.administrator",
+        token_salt="correction.administrator", grouped=grouped,
     )
     grades = request_internal_stats(
         "Grades",
         grades_url,
-        f"/internal/exams/{exam_id}/grade-stats",
+        f"{base}/grade-stats",
         "GRADES_CORRECTION_SECRET",
-        ("corrected_sheet_count",),
+        ("corrected_sheet_count",), grouped=grouped,
     )
+    return presence, correction, grades
 
+
+def combine_exam_statistics(exam_id, enrolled_count, presence, correction, grades):
     unavailable_sources = [
         source for source, result in (
             ("exam_presence", presence),
@@ -265,7 +248,26 @@ def load_exam_statistics(exam_id):
     }
 
 
-def request_proxy_json(path, error_code, *, payload=None, timeout=5):
+def load_dashboard_statistics(exams):
+    if not exams:
+        return []
+    session_factory = current_app.extensions["admin_session_factory"]
+    with session_factory() as session:
+        enrolled = dict(session.execute(select(Enrollment.exam_id, func.count()).group_by(Enrollment.exam_id)).all())
+    presence, correction, grades = load_remote_statistics()
+
+    def counts(source, exam_id, empty):
+        return None if source is None else source.get(str(exam_id), empty)
+
+    return [{"exam": exam, "statistics": combine_exam_statistics(
+        exam.id, enrolled.get(exam.id, 0),
+        counts(presence, exam.id, {"present_count": 0}),
+        counts(correction, exam.id, {"complete_pdf_count": 0, "missing_pages_pdf_count": 0}),
+        counts(grades, exam.id, {"corrected_sheet_count": 0}),
+    )} for exam in exams]
+
+
+def request_proxy_json(path, error_code, *, payload=None, timeout=5, resource=None):
     proxy_url = current_app.config["PROXY_URL"].rstrip("/")
     secret = get_admin_proxy_secret()
     if not secret:
@@ -278,6 +280,8 @@ def request_proxy_json(path, error_code, *, payload=None, timeout=5):
     try:
         request_to_proxy = Request(f"{proxy_url}{path}", data=data, headers=headers)
         request_to_proxy.add_unredirected_header("Authorization", f"Bearer {secret}")
+        attach_actor(current_app, request_to_proxy)
+        record_service_event("proxy", request_to_proxy.get_method(), path, resource=resource)
         with urlopen(request_to_proxy, timeout=timeout) as response:
             if response.status != 200 or response.geturl() != request_to_proxy.full_url:
                 raise ValueError(error_code)
@@ -318,7 +322,7 @@ def load_course_student_ids(course_id):
 def load_student_eligibility(course_id, student_ids):
     rows = request_proxy_json("/internal/user/eligibility", "eligibility_unavailable", payload={
         "course_id": str(course_id), "role": "Student", "user_ids": [str(student_id) for student_id in student_ids],
-    }, timeout=8)
+    }, timeout=8, resource={"type": "course", "id": str(course_id)})
     if not isinstance(rows, list) or len(rows) != len(student_ids):
         raise ValueError("eligibility_unavailable")
 
@@ -572,7 +576,7 @@ def create_app(database_url=None, printing_rpc_url=None):
     app.config["LOG_SERVICE_URL"] = os.environ.get(
         "LOG_SERVICE_URL", "http://127.0.0.1:5007"
     )
-    app.config["LOG_SERVICE_SECRET"] = os.environ.get("LOG_SERVICE_SECRET")
+    app.config["LOG_SERVICE_SECRET"] = load_log_secret()
 
     # Create the service's own database and expose a session factory to each request.
     engine = create_engine(
@@ -592,6 +596,34 @@ def create_app(database_url=None, printing_rpc_url=None):
         bind=engine, expire_on_commit=False
     )
     app.extensions["admin_engine"] = engine
+
+    @app.before_request
+    def require_proxy_authorization_for_web_pages():
+        internal_callers = {
+            "list_internal_exams": ("EXAM_PRESENCE", "CORRECTION"),
+            "get_internal_exam": ("CORRECTION",),
+            "get_internal_enrollment": ("EXAM_PRESENCE",),
+            "validate_internal_sheet": ("EXAM_PRESENCE", "CORRECTION"),
+        }.get(request.endpoint)
+        if internal_callers is not None:
+            secrets = [get_internal_service_secret(
+                app.config[f"{service}_PROXY_SECRET"], app.config[f"{service}_URL"],
+                f"{service.lower().replace('_', '-')}-proxy.key",
+            ) for service in internal_callers]
+            authorization = request.headers.get("Authorization", "")
+            if not any(secrets):
+                return jsonify(error="service_unavailable"), 503
+            if not any(secret and compare_digest(authorization.encode(), f"Bearer {secret}".encode()) for secret in secrets):
+                return jsonify(error="forbidden"), 403
+            return
+        if request.path.startswith("/internal/") or request.method == "OPTIONS":
+            return
+        secret = get_admin_proxy_secret()
+        if not secret:
+            abort(503)
+        authorization = request.headers.get("Authorization", "")
+        if not compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+            abort(403)
 
     @app.template_filter("exam_schedule")
     def format_exam_schedule(exam):
@@ -619,10 +651,7 @@ def create_app(database_url=None, printing_rpc_url=None):
             exams = session.scalars(
                 select(Exam).order_by(Exam.date, Exam.id)
             ).all()
-        exam_statistics = [
-            {"exam": exam, "statistics": load_exam_statistics(exam.id)}
-            for exam in exams
-        ]
+        exam_statistics = load_dashboard_statistics(exams)
         return render_template(
             "examStatistics.html",
             exam_statistics=exam_statistics,
@@ -991,8 +1020,16 @@ def create_app(database_url=None, printing_rpc_url=None):
     @app.errorhandler(HTTPException)
     def http_error(error):
         response = error.get_response()
-        message = {405: "Método de pedido não permitido."}.get(error.code, "Ocorreu um erro ao processar o pedido.")
-        response.set_data(render_template("layout.html", error=message))
+        messages = {
+            403: "É necessária uma autorização válida do Proxy.",
+            405: "Método de pedido não permitido.",
+            503: "Falta configurar a ligação autenticada ao Proxy.",
+        }
+        message = messages.get(error.code, "Ocorreu um erro ao processar o pedido.")
+        response.set_data(render_template(
+            "layout.html", error=message, show_navigation=error.code not in (403, 503),
+        ))
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     return app
@@ -1004,4 +1041,4 @@ app = create_app()
 
 if __name__ == "__main__":
     # Run the Admin Service independently from the other project services.
-    app.run(host="127.0.0.1", port=5002, debug=True)
+    app.run(host=os.environ.get("ADMIN_HOST", "127.0.0.1"), port=5002)

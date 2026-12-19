@@ -13,8 +13,12 @@ Na raiz do projeto, com o ambiente virtual `venv`:
 .\venv\Scripts\python.exe printing_service\ps_app.py
 ```
 
-Abrir <http://127.0.0.1:5003>. O endpoint XML-RPC é `/RPC2`; o POST na raiz
-também é aceite por compatibilidade com o endereço predefinido no Admin.
+Abrir <http://127.0.0.1:5003> no computador do Printing Service para consultar
+os PDFs de impressão. O Admin comunica com este serviço exclusivamente por
+XML-RPC e o Proxy não encaminha as suas páginas.
+
+O endpoint XML-RPC é `/RPC2`; o POST na raiz também é aceite por compatibilidade
+com o endereço predefinido no Admin.
 É utilizada a extensão `Flask-XML-RPC-Reloaded`, compatível com Python 3.
 
 ## Páginas e comunicação

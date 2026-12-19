@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 with patch.dict(os.environ, {
     "PROXY_DATABASE_URL": "sqlite:///:memory:",
+    "LOG_SERVICE_SECRET": "",
     "PROXY_SESSION_TTL_SECONDS": "1800",
     "ADMIN_PROXY_SECRET": "test-admin-secret",
     "USER_PROXY_SECRET": "test-user-secret",
@@ -425,10 +426,12 @@ class ProxySessionTests(unittest.TestCase):
             patch.object(proxy_app, "urlopen", side_effect=log_event),
             patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
         ):
-            response = self.client.get("/my-exams?private-query=value")
+            response = self.client.get("/my-exams?private-query=value", headers={"X-Log-Actor": "forged"})
 
         self.assertEqual((response.status_code, response.data), (200, html))
         self.assertEqual(forward.call_count, 1)
+        token = forward.call_args.args[0].get_header("X-log-actor")
+        self.assertEqual(URLSafeTimedSerializer("test-log-secret", salt="log.actor").loads(token), "2001")
         self.assertEqual(events, [
             {
                 "client": "browser",
@@ -445,6 +448,48 @@ class ProxySessionTests(unittest.TestCase):
                 "resource": None,
             },
         ])
+
+    def test_internal_lookup_preserves_actor_and_logs_resource_without_duplicate_ingress(self):
+        actor = URLSafeTimedSerializer("test-log-secret", salt="log.actor").dumps("2001")
+        upstream = io.BytesIO(b'[{"professor_id":"82001","name":"Professor"}]')
+        upstream.status = 200
+        log_reply = io.BytesIO(b'{"event_id":"1"}')
+        log_reply.status = 201
+        with (
+            patch.dict(proxy_app.app.config, {"LOG_SERVICE_SECRET": "test-log-secret"}),
+            patch.object(proxy_app, "urlopen", return_value=log_reply) as log,
+            patch.object(proxy_app.service_http, "open", return_value=upstream),
+        ):
+            response = self.client.get("/internal/user/professors?course_id=7", headers={
+                "Authorization": "Bearer test-correction-secret", "X-Log-Actor": actor,
+            })
+        self.assertEqual(response.status_code, 200)
+        log.assert_called_once()
+        self.assertEqual(json.loads(log.call_args.args[0].data), {
+            "client": "proxy", "server": "user",
+            "endpoint": {"method": "GET", "path": "/internal/professors"},
+            "user_id": "2001", "resource": {"type": "course", "id": "7"},
+        })
+
+    def test_unknown_route_and_wrong_method_keep_the_authenticated_actor_in_the_log(self):
+        self.assertEqual(self.login(self.client, roles=("Student",)).status_code, 303)
+        events = []
+
+        def capture(outgoing, timeout):
+            events.append(json.loads(outgoing.data))
+            response = io.BytesIO(b'{"event_id":"1"}')
+            response.status = 201
+            return response
+
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {"LOG_SERVICE_SECRET": "test-log-secret"}),
+            patch.object(proxy_app, "urlopen", side_effect=capture),
+        ):
+            self.assertEqual(self.client.get("/correction/internal/exams/42/sheets/701/correction.pdf").status_code, 404)
+            self.assertEqual(self.client.get("/logout").status_code, 405)
+        self.assertEqual([event["user_id"] for event in events], ["2001", "2001"])
+        self.assertEqual(events[0]["resource"], {"type": "sheet", "id": "701"})
 
     def test_student_exams_requires_an_active_student_session(self):
         with patch.object(proxy_app.service_http, "open") as fetch:
@@ -760,6 +805,7 @@ class ProxySessionTests(unittest.TestCase):
         with (
             patch.object(proxy_app, "time", return_value=10_001),
             patch.dict(proxy_app.app.config, {"ADMIN_SERVICE_URL": "http://admin.example:5002"}),
+            patch.dict(proxy_app.app.config, {"ADMIN_PROXY_SECRET": "admin-proxy-secret"}),
             patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
         ):
             response = self.client.get("/admin/dashboard")
@@ -770,7 +816,9 @@ class ProxySessionTests(unittest.TestCase):
         upstream_request = forward.call_args.args[0]
         self.assertEqual(upstream_request.full_url, "http://admin.example:5002/dashboard")
         self.assertEqual(upstream_request.get_method(), "GET")
+        self.assertEqual(forward.call_args.kwargs["timeout"], 30)
         self.assertEqual(upstream_request.get_header("X-forwarded-prefix"), "/admin")
+        self.assertEqual(upstream_request.get_header("Authorization"), "Bearer admin-proxy-secret")
 
     def test_administrator_can_open_exam_list_through_portal(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
@@ -864,10 +912,6 @@ class ProxySessionTests(unittest.TestCase):
             ("GET", "/admin/enrollments/success?count=1"),
             ("POST", "/admin/exams/42/order-printing"),
             ("GET", "/admin/exams/printing/success"),
-            ("GET", "/printing/exams"),
-            ("GET", "/printing/exams/42/pdf"),
-            ("POST", "/printing/exams/42/pdf/save"),
-            ("GET", "/printing/exams/pdf/saved"),
             ("GET", "/correction/"),
             ("POST", "/correction/grades/retry"),
             ("GET", "/correction/assignments"),
@@ -1056,76 +1100,27 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(confirmation_call.args[0].get_method(), "GET")
         self.assertEqual(confirmation_call.kwargs["timeout"], 5)
 
-    def test_administrator_can_save_pdf_copy_and_follow_confirmation(self):
-        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
-        printing_url = "http://printing.example"
-        public_confirmation = "/printing/exams/pdf/saved"
-        saved = HTTPError(
-            f"{printing_url}/exams/42/pdf/save", 302, "Found", {"Location": public_confirmation}, None,
+    def test_printing_pages_are_not_exposed_through_the_proxy(self):
+        routes = (
+            ("GET", "/printing/"),
+            ("GET", "/printing/exams"),
+            ("GET", "/printing/exams/42/pdf"),
+            ("POST", "/printing/exams/42/pdf/save"),
+            ("GET", "/printing/exams/pdf/saved"),
+            ("POST", "/printing/RPC2"),
         )
-        confirmation = io.BytesIO("PDF guardado na pasta de saída.".encode("utf-8"))
-        confirmation.status = 200
-        confirmation.headers = {"Content-Type": "text/html; charset=utf-8"}
+        with patch.object(proxy_app.service_http, "open") as forward:
+            for method, path in routes:
+                self.assertEqual(self.client.open(path, method=method).status_code, 404)
 
-        with (
-            patch.object(proxy_app, "time", return_value=10_001),
-            patch.dict(proxy_app.app.config, {"PRINTING_SERVICE_URL": printing_url}),
-            patch.object(proxy_app.service_http, "open", side_effect=[saved, confirmation]) as forward,
-        ):
-            result = self.client.post("/printing/exams/42/pdf/save", follow_redirects=True)
+            self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+            with patch.object(proxy_app, "time", return_value=10_001):
+                self.assertNotIn(b'href="/printing/exams"', self.client.get("/").data)
+                for method, path in routes:
+                    self.assertEqual(self.client.open(path, method=method).status_code, 404)
+            forward.assert_not_called()
 
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.request.path, public_confirmation)
-        self.assertEqual(result.history[0].headers["Location"], public_confirmation)
-        self.assertIn("PDF guardado na pasta de saída.", result.text)
-        requests = [call.args[0] for call in forward.call_args_list]
-        self.assertEqual(
-            [(upstream.get_method(), upstream.full_url) for upstream in requests],
-            [("POST", f"{printing_url}/exams/42/pdf/save"), ("GET", f"{printing_url}/exams/pdf/saved")],
-        )
-
-    def test_administrator_can_find_and_open_printed_exam_pdf(self):
-        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
-        printing_url = "http://printing.example:5003"
-        pdf_path = "/printing/exams/42/pdf"
-        contents = b"%PDF-1.7\n" + bytes(range(256)) * 300
-        listing = io.BytesIO(f'<a href="{pdf_path}">Abrir PDF</a>'.encode())
-        listing.status = 200
-        listing.headers = {"Content-Type": "text/html; charset=utf-8"}
-        pdf = io.BytesIO(contents)
-        pdf.status = 200
-        pdf.headers = {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": "inline; filename=exam_42.pdf",
-            "Content-Length": str(len(contents)),
-        }
-
-        with (
-            patch.object(proxy_app, "time", return_value=10_001),
-            patch.dict(proxy_app.app.config, {"PRINTING_SERVICE_URL": printing_url}),
-            patch.object(proxy_app.service_http, "open", side_effect=[listing, pdf]) as forward,
-        ):
-            self.assertIn(b'href="/printing/exams"', self.client.get("/").data)
-            self.assertIn(f'href="{pdf_path}"'.encode(), self.client.get("/printing/exams").data)
-            with self.client.get(pdf_path) as response:
-                self.assertEqual(response.status_code, 200)
-                self.assertTrue(response.is_streamed)
-                self.assertEqual(response.data, contents)
-                self.assertEqual(response.mimetype, "application/pdf")
-                self.assertEqual(response.headers["Content-Disposition"], "inline; filename=exam_42.pdf")
-                self.assertEqual(response.content_length, len(contents))
-                self.assertEqual(response.headers["Cache-Control"], "no-store")
-
-        requests = [call.args[0] for call in forward.call_args_list]
-        self.assertEqual([upstream.full_url for upstream in requests], [
-            f"{printing_url}/exams", f"{printing_url}/exams/42/pdf",
-        ])
-        self.assertEqual(requests[0].get_header("X-forwarded-prefix"), "/printing")
-        self.assertEqual(requests[1].get_header("Accept"), "application/pdf")
-        self.assertIsNone(requests[1].get_header("Cookie"))
-        self.assertTrue(pdf.closed)
-
-    def test_printed_exam_pdf_preserves_partial_response(self):
+    def test_original_scan_pdf_preserves_partial_response(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         pdf = io.BytesIO(b"%PDF-")
         pdf.status = 206
@@ -1138,7 +1133,7 @@ class ProxySessionTests(unittest.TestCase):
         with (
             patch.object(proxy_app, "time", return_value=10_001),
             patch.object(proxy_app.service_http, "open", return_value=pdf) as forward,
-            self.client.get("/printing/exams/42/pdf", headers={"Range": "bytes=0-4"}) as response,
+            self.client.get("/correction/scans/42/original.pdf", headers={"Range": "bytes=0-4"}) as response,
         ):
             self.assertEqual(response.status_code, 206)
             self.assertEqual(response.data, b"%PDF-")

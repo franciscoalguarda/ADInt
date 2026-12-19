@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -23,7 +24,7 @@ from urllib.request import Request, urlopen
 import cv2
 import numpy as np
 import pymupdf
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, current_app, g, has_app_context, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -31,6 +32,11 @@ from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import selectinload, sessionmaker, undefer
 from werkzeug.utils import secure_filename
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from log_service.log_client import attach_actor, current_actor, record_event
+from log_service.local_credentials import load_log_secret
 
 if __package__:
     from .correction_data import (
@@ -92,6 +98,22 @@ class ScanPageError(ValueError):
 
 class CorrectionPdfError(ValueError):
     pass
+
+
+def open_logged_request(server, outgoing, *, timeout, app=None):
+    if app is None and has_app_context():
+        app = current_app
+    if app is not None:
+        if server == "admin":
+            secret = correction_proxy_secret(app)
+            if not secret:
+                raise OSError("Missing Correction service credentials for Admin")
+            outgoing.add_unredirected_header("Authorization", f"Bearer {secret}")
+        if server in ("admin", "proxy"):
+            attach_actor(app, outgoing)
+        record_event(app, "correction", server, outgoing.get_method(), outgoing.full_url,
+                     user_id=current_actor(app), opener=urlopen)
+    return urlopen(outgoing, timeout=timeout)
 
 
 def student_resolution_fontfile():
@@ -289,7 +311,7 @@ def validate_scan_sheet(admin_url, exam_id, sheet_id, qr_course_id):
     )
     try:
         try:
-            response = urlopen(lookup, timeout=6)
+            response = open_logged_request("admin", lookup, timeout=6)
         except HTTPError as error:
             response = error
         with response:
@@ -392,7 +414,7 @@ def load_exam_options(admin_url):
         catalog_request = Request(
             f"{admin_url.rstrip('/')}/internal/exams", headers={"Accept": "application/json"},
         )
-        with urlopen(catalog_request, timeout=3) as response:
+        with open_logged_request("admin", catalog_request, timeout=3) as response:
             if response.status != 200:
                 return None
             rows = json.load(response)
@@ -432,7 +454,7 @@ def load_question_max_grade(admin_url, exam_id, question_number):
         f"{admin_url.rstrip('/')}/internal/exams/{exam_id}", headers={"Accept": "application/json"},
     )
     try:
-        with urlopen(lookup, timeout=3) as response:
+        with open_logged_request("admin", lookup, timeout=3) as response:
             if response.status != 200 or response.geturl() != lookup.full_url:
                 return None
             exam = json.load(response, parse_float=Decimal, parse_int=Decimal)
@@ -519,7 +541,7 @@ def load_delivered_sheets(app, exam_id):
     outgoing = Request(url, headers={"Accept": "application/json"})
     outgoing.add_unredirected_header("Authorization", f"Bearer {secret}")
     try:
-        with urlopen(outgoing, timeout=5) as response:
+        with open_logged_request("exam_presence", outgoing, timeout=5, app=app) as response:
             if response.status != 200 or response.geturl() != url:
                 return None
             data = json.load(response)
@@ -552,7 +574,7 @@ def send_grade(app, answer):
             method="PUT",
         )
         delivery.add_unredirected_header("Authorization", f"Bearer {secret}")
-        with urlopen(delivery, timeout=3) as response:
+        with open_logged_request("grades", delivery, timeout=3, app=app) as response:
             if response.geturl() != delivery.full_url:
                 return HTTPStatus.BAD_GATEWAY
             return response.status
@@ -621,7 +643,7 @@ def send_review_grades(app, review_request_id):
             method="PUT",
         )
         delivery.add_unredirected_header("Authorization", f"Bearer {secret}")
-        with urlopen(delivery, timeout=3) as response:
+        with open_logged_request("grades", delivery, timeout=3, app=app) as response:
             if response.geturl() != delivery.full_url:
                 return HTTPStatus.BAD_GATEWAY
             status = response.status
@@ -655,7 +677,7 @@ def load_professor_options(app, course_id):
     )
     lookup.add_unredirected_header("Authorization", f"Bearer {secret}")
     try:
-        with urlopen(lookup, timeout=6) as response:
+        with open_logged_request("proxy", lookup, timeout=6, app=app) as response:
             if response.status != 200 or response.geturl() != lookup.full_url:
                 return None
             professors = json.load(response)
@@ -788,6 +810,8 @@ def create_app(database_url=None):
         GRADES_CORRECTION_SECRET=os.environ.get("GRADES_CORRECTION_SECRET"),
         EXAM_PRESENCE_URL=os.environ.get("CORRECTION_EXAM_PRESENCE_URL", "http://127.0.0.1:5005"),
         EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
+        LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
+        LOG_SERVICE_SECRET=load_log_secret(),
         MAX_CONTENT_LENGTH=50 * 1024 * 1024,
     )
     engine = create_engine(
@@ -828,9 +852,13 @@ def create_app(database_url=None):
             return
         salt = PROFESSOR_TOKEN_SALTS.get(request.endpoint)
         if salt is None:
-            authenticated_proxy_id(ADMIN_TOKEN_SALT)
+            admin_id = authenticated_proxy_id(ADMIN_TOKEN_SALT)
+            if request.endpoint != "exam_scan_stats":
+                g.log_user_id = str(admin_id)
         else:
             g.professor_id = authenticated_proxy_id(salt)
+            g.log_user_id = str(g.professor_id)
+        g.proxy_authorized = True
 
     def get_correction_summary():
         with Session() as session:
@@ -1011,6 +1039,12 @@ def create_app(database_url=None):
                     ))
                 else:
                     assignment.professor_id = professor_id
+                session.execute(update(QuestionCorrection).where(
+                    QuestionCorrection.exam_id == exam_id,
+                    QuestionCorrection.question_number == question,
+                    QuestionCorrection.professor_id.is_not(None),
+                    QuestionCorrection.evaluated.is_(False),
+                ).values(professor_id=professor_id))
         except ValueError as error:
             error_message = get_error_message(str(error))
         except IntegrityError:
@@ -1209,6 +1243,10 @@ def create_app(database_url=None):
             .where(QuestionReview.review_request_id == request_id)
         ).all()
 
+    def review_corrector_ids(items):
+        # QuestionReviews point to the four QuestionCorrections for this request's sheet.
+        return {owner for _, owner in items}
+
     @app.route("/reviews", methods=["GET", "POST"])
     def reviews():
         exams = load_exam_options(app.config["ADMIN_URL"])
@@ -1242,7 +1280,7 @@ def create_app(database_url=None):
                         or len(items) != 4 or any(review.grade is not None for review, _ in items)
                     ):
                         raise ValueError("review_already_started")
-                    if reviewer_id in {owner for _, owner in items} or any(owner is None for _, owner in items):
+                    if reviewer_id in review_corrector_ids(items) or any(owner is None for _, owner in items):
                         raise ValueError("review_assignment_invalid")
                     review_request.reviewer_id = reviewer_id
                     review_request.status = "assigned"
@@ -1266,13 +1304,20 @@ def create_app(database_url=None):
                         professors_by_course[course_id] = load_professor_options(app, course_id)
                     professors = professors_by_course[course_id] or []
                 items = review_items(session, review_request.id)
-                original_ids = {str(owner) for _, owner in items}
+                original_ids = {str(owner) for owner in review_corrector_ids(items)}
                 request_rows.append({
                     "id": review_request.id,
                     "exam_id": review_request.exam_id,
                     "sheet_id": review_request.sheet_id,
                     "reviewer_id": review_request.reviewer_id,
                     "status": review_request.status,
+                    "status_label": {
+                        "requested": "Pendente de atribuição",
+                        "assigned": "Atribuído",
+                        "in_progress": "Em correção",
+                        "awaiting_sync": "A aguardar sincronização das notas",
+                        "completed": "Concluído",
+                    }[review_request.status],
                     "requested_at": review_request.requested_at.strftime("%d/%m/%Y %H:%M UTC"),
                     "assignable": review_request.status in ("requested", "assigned")
                     and len(items) == 4 and not any(review.grade is not None for review, _ in items),
@@ -1776,12 +1821,23 @@ def create_app(database_url=None):
             return None
         return max(published_at, incident.last_synced_at or published_at)
 
+    @app.get("/internal/exams/scan-stats")
     @app.get("/internal/exams/<int:exam_id>/scan-stats")
-    def exam_scan_stats(exam_id):
-        if not 0 < exam_id <= 2**63 - 1 or request.args or request.get_data():
+    def exam_scan_stats(exam_id=None):
+        if (exam_id is not None and not 0 < exam_id <= 2**63 - 1) or request.args or request.get_data():
             return jsonify(error="invalid_request"), 400
 
         with Session() as session:
+            if exam_id is None:
+                rows = session.execute(select(ExamCorrectionPdf.exam_id, ExamCorrectionPdf.needs_review, func.count())
+                                       .group_by(ExamCorrectionPdf.exam_id, ExamCorrectionPdf.needs_review)).all()
+                statistics = {}
+                for identifier, needs_review, count in rows:
+                    counts = statistics.setdefault(str(identifier), {"complete_pdf_count": 0, "missing_pages_pdf_count": 0})
+                    counts["missing_pages_pdf_count" if needs_review else "complete_pdf_count"] = count
+                response = jsonify(statistics)
+                response.headers["Cache-Control"] = "no-store"
+                return response
             complete_pdf_count = session.scalar(
                 select(func.count()).select_from(ExamCorrectionPdf).where(
                     ExamCorrectionPdf.exam_id == exam_id,
@@ -1971,6 +2027,8 @@ def create_app(database_url=None):
         }
         response.set_data(render_template(
             "error.html", message=messages.get(error.code, "Ocorreu um erro ao processar o pedido."),
+            show_navigation=getattr(g, "proxy_authorized", False),
+            professor_portal=getattr(g, "professor_id", None) is not None,
         ))
         return response
 
@@ -1980,4 +2038,4 @@ def create_app(database_url=None):
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5004, debug=True)
+    app.run(host=os.environ.get("CORRECTION_HOST", "127.0.0.1"), port=5004)

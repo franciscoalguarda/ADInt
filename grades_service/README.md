@@ -33,6 +33,11 @@ nos [contratos](../docs/contratos_servicos_parte2.md). Os endereços dos serviç
 podem ser definidos por `GRADES_ADMIN_URL`, `GRADES_EXAM_PRESENCE_URL` e
 `GRADES_CORRECTION_URL`.
 
+A credencial do Log é gerada automaticamente em execução local. O serviço usa
+`LOG_SERVICE_URL` (por omissão `http://127.0.0.1:5007`) para registar as consultas ao Admin, Exam Presence e
+Correction. O Log recebe o identificador do aluno autenticado, que permanece
+fora dos pedidos do Grades ao Correction.
+
 ## API D10
 
 `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade`

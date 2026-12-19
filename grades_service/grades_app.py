@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import sys
 from datetime import datetime
 from hashlib import sha256
 from http.client import HTTPException as HTTPClientError
@@ -10,14 +11,18 @@ from pathlib import Path
 from secrets import compare_digest, token_hex
 from tempfile import NamedTemporaryFile, gettempdir
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from log_service.log_client import current_actor, record_event
+from log_service.local_credentials import load_local_secret, load_log_secret
 
 if __package__:
     from .grades_data import Base, MAX_IDENTIFIER, QuestionGrade
@@ -63,21 +68,6 @@ def load_grades_secret():
                 pass
             finally:
                 temporary_path.unlink()
-        return secret_file.read_text(encoding="ascii").strip() or None
-    except (OSError, UnicodeError):
-        return None
-
-
-def load_service_secret(configured_secret, service_url, key_name):
-    if configured_secret:
-        return configured_secret
-    if urlsplit(service_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
-        return None
-
-    workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
-    workspace_id = sha256(workspace.encode()).hexdigest()[:24]
-    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / key_name
-    try:
         return secret_file.read_text(encoding="ascii").strip() or None
     except (OSError, UnicodeError):
         return None
@@ -167,18 +157,20 @@ def create_app(database_url=None):
         ADMIN_URL=admin_url,
         EXAM_PRESENCE_URL=exam_presence_url,
         CORRECTION_URL=correction_url,
-        GRADES_PROXY_SECRET=load_service_secret(
-            os.environ.get("GRADES_PROXY_SECRET"), grades_url, "grades-proxy.key",
+        GRADES_PROXY_SECRET=load_local_secret(
+            "GRADES_PROXY_SECRET", grades_url, "grades-proxy.key",
         ),
-        ADMIN_PROXY_SECRET=load_service_secret(
-            os.environ.get("ADMIN_PROXY_SECRET"), admin_url, "admin-proxy.key",
+        ADMIN_PROXY_SECRET=load_local_secret(
+            "ADMIN_PROXY_SECRET", admin_url, "admin-proxy.key",
         ),
-        EXAM_PRESENCE_PROXY_SECRET=load_service_secret(
-            os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
+        EXAM_PRESENCE_PROXY_SECRET=load_local_secret(
+            "EXAM_PRESENCE_PROXY_SECRET",
             exam_presence_url,
             "exam-presence-proxy.key",
         ),
         GRADES_CORRECTION_SECRET=load_grades_secret(),
+        LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
+        LOG_SERVICE_SECRET=load_log_secret(),
     )
     engine = create_engine(
         app.config["DATABASE_URL"],
@@ -205,7 +197,12 @@ def create_app(database_url=None):
             abort(403)
         if student_id is None:
             abort(403)
+        g.log_user_id = str(student_id)
         return student_id
+
+    def log_request(server, method, url):
+        record_event(app, "grades", server, method, url,
+                     user_id=current_actor(app), opener=service_http.open)
 
     def load_student_enrollments(student_id):
         secret = app.config["ADMIN_PROXY_SECRET"]
@@ -218,6 +215,7 @@ def create_app(database_url=None):
             f"{app.config['ADMIN_URL'].rstrip('/')}/internal/students/"
             f"{student_id}/enrollments"
         )
+        log_request("admin", "GET", url)
         status, payload = request_service_json(
             url, headers={"Authorization": f"Bearer {token}"},
         )
@@ -262,6 +260,7 @@ def create_app(database_url=None):
             f"{app.config['EXAM_PRESENCE_URL'].rstrip('/')}/internal/exams/"
             f"{exam_id}/students/{student_id}/presence"
         )
+        log_request("exam_presence", "GET", url)
         status, payload = request_service_json(
             url, headers={"Authorization": f"Bearer {secret}"},
         )
@@ -283,6 +282,7 @@ def create_app(database_url=None):
             f"{app.config['CORRECTION_URL'].rstrip('/')}/internal/exams/"
             f"{exam_id}/release-state{query}"
         )
+        log_request("correction", "GET", url)
         status, payload = request_service_json(
             url, headers={"Authorization": f"Bearer {secret}"},
         )
@@ -391,6 +391,16 @@ def create_app(database_url=None):
 
     @app.errorhandler(HTTPException)
     def render_http_error(error):
+        if not getattr(g, "log_user_id", None):
+            messages = {
+                403: "É necessária uma autorização válida do Proxy.",
+                503: "Falta configurar a ligação autenticada ao Proxy.",
+                404: "A página pedida não foi encontrada.",
+                405: "Método de pedido não permitido.",
+            }
+            return render_template("authorizationError.html", message=messages.get(
+                error.code, "Ocorreu um erro ao processar o pedido.",
+            )), error.code
         messages = {
             400: "O pedido não é válido.",
             403: "A tua sessão não tem permissão para esta operação.",
@@ -406,6 +416,7 @@ def create_app(database_url=None):
             portal_prefix=portal_prefix(),
         ), error.code
 
+    @app.get("/")
     @app.get("/results")
     def list_student_results():
         student_id = authenticated_student_id()
@@ -458,6 +469,7 @@ def create_app(database_url=None):
             f"{app.config['CORRECTION_URL'].rstrip('/')}/internal/exams/"
             f"{exam_id}/sheets/{sheet_id}/review-request"
         )
+        log_request("correction", "POST", url)
         status, content_type, body = request_service_response(
             url,
             headers={
@@ -522,6 +534,7 @@ def create_app(database_url=None):
                 f"{app.config['CORRECTION_URL'].rstrip('/')}/internal/exams/"
                 f"{exam_id}/sheets/{sheet_id}/correction.pdf?version={'review' if result['reviewed'] else 'original'}"
             )
+            log_request("correction", "GET", correction_url)
             status, content_type, contents = request_service_response(
                 correction_url,
                 headers={"Authorization": f"Bearer {secret}"},
@@ -700,20 +713,28 @@ def create_app(database_url=None):
                     row.reviewed = True
         return "", 204
 
+    @app.get("/internal/exams/grade-stats")
     @app.get("/internal/exams/<int:exam_id>/grade-stats")
-    def get_exam_grade_stats(exam_id):
+    def get_exam_grade_stats(exam_id=None):
         access_error = correction_access_error()
         if access_error is not None:
             return access_error
-        if not 1 <= exam_id <= MAX_IDENTIFIER or request.args or request.get_data():
+        if (exam_id is not None and not 1 <= exam_id <= MAX_IDENTIFIER) or request.args or request.get_data():
             return jsonify(error="invalid_request"), 400
 
-        completed_sheets = select(QuestionGrade.sheet_id).where(
-            QuestionGrade.exam_id == exam_id,
-        ).group_by(QuestionGrade.sheet_id).having(
+        completed_sheets = select(QuestionGrade.exam_id, QuestionGrade.sheet_id)
+        if exam_id is not None:
+            completed_sheets = completed_sheets.where(QuestionGrade.exam_id == exam_id)
+        completed_sheets = completed_sheets.group_by(QuestionGrade.exam_id, QuestionGrade.sheet_id).having(
             func.count(QuestionGrade.question_number) == 4,
         ).subquery()
         with Session() as session:
+            if exam_id is None:
+                rows = session.execute(select(completed_sheets.c.exam_id, func.count())
+                                       .group_by(completed_sheets.c.exam_id)).all()
+                response = jsonify({str(identifier): {"corrected_sheet_count": count} for identifier, count in rows})
+                response.headers["Cache-Control"] = "no-store"
+                return response
             corrected_sheet_count = session.scalar(
                 select(func.count()).select_from(completed_sheets)
             )
@@ -743,4 +764,4 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5006)
+    app.run(host=os.environ.get("GRADES_HOST", "127.0.0.1"), port=5006)

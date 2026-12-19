@@ -12,8 +12,9 @@ from urllib.error import HTTPError, URLError
 
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
+from itsdangerous import URLSafeTimedSerializer
 
-with patch.dict(os.environ, {"EXAM_PRESENCE_DATABASE_URL": "sqlite:///:memory:"}):
+with patch.dict(os.environ, {"EXAM_PRESENCE_DATABASE_URL": "sqlite:///:memory:", "LOG_SERVICE_SECRET": ""}):
     if __package__:
         from . import ep_app
     else:
@@ -53,7 +54,8 @@ class PresencePageTests(unittest.TestCase):
             patch.object(ep_app, "record_service_event") as record_event,
         ):
             response = self.client.get("/", headers=headers)
-        load.assert_called_once_with("http://admin.test/internal/exams", {200})
+        load.assert_called_once_with("http://admin.test/internal/exams", {200},
+                                     headers={"Authorization": "Bearer test-secret"})
         record_event.assert_called_once_with("admin", "GET", "/internal/exams")
         self.assertEqual(response.status_code, 200)
         morning = '<option value="4" data-course-id="7">Matemática A · 15/07/2030 às 09:00</option>'
@@ -71,7 +73,13 @@ class PresencePageTests(unittest.TestCase):
 
     def test_presence_page_requires_proxy_and_displays_empty_or_unavailable_list(self):
         with patch.object(ep_app, "request_json") as load:
-            self.assertEqual(self.client.get("/").status_code, 403)
+            denied = self.client.get("/")
+            self.assertEqual(denied.status_code, 403)
+            self.assertEqual(denied.mimetype, "text/html")
+            self.assertIn("Serviço de presenças", denied.text)
+            self.assertIn("É necessária uma autorização válida do Proxy.", denied.text)
+            self.assertNotIn("<form", denied.text)
+            self.assertNotIn("<nav", denied.text)
             load.assert_not_called()
         for result, status, message in (
             ((200, []), 200, "Ainda não há exames agendados."),
@@ -85,6 +93,24 @@ class PresencePageTests(unittest.TestCase):
                 self.assertNotIn('id="qr_image"', response.text)
                 self.assertNotIn('id="presence-form"', response.text)
                 self.assertIn('action="/logout"', response.text)
+
+    def test_presence_page_records_the_invigilator_and_propagates_the_signed_actor(self):
+        token = URLSafeTimedSerializer("test-log-secret", salt="log.actor").dumps("2001")
+        logged = io.BytesIO(b'{"event_id":"1"}')
+        logged.status = 201
+        exams = io.BytesIO(b"[]")
+        exams.status = 200
+        with (
+            patch.dict(ep_app.app.config, {"LOG_SERVICE_SECRET": "test-log-secret"}),
+            patch.object(ep_app.service_http, "open", side_effect=[logged, exams]) as send,
+        ):
+            response = self.client.get("/", headers={**self.headers, "X-Log-Actor": token})
+        self.assertEqual(response.status_code, 200)
+        log_call, admin_call = [entry.args[0] for entry in send.call_args_list]
+        self.assertEqual(json.loads(log_call.data)["user_id"], "2001")
+        self.assertEqual(json.loads(log_call.data)["server"], "admin")
+        self.assertEqual(URLSafeTimedSerializer("test-log-secret", salt="log.actor").loads(
+            admin_call.get_header("X-log-actor")), "2001")
 
 
 class DeliveryValidationTests(unittest.TestCase):
@@ -138,6 +164,7 @@ class DeliveryValidationTests(unittest.TestCase):
         ])
         self.assertEqual(json.loads(requests_sent[0].data), {"civil_id_number": "01234567"})
         self.assertTrue(all(request.data is None for request in requests_sent[1:]))
+        self.assertTrue(all(request.get_header("Authorization") == "Bearer test-secret" for request in requests_sent))
         self.assertEqual((attendance.exam_id, attendance.student_id, attendance.sheet_id), (42, 17, 702))
         self.assertEqual(attendance.civil_id_number, "01234567")
         self.assertTrue(inspect(attendance).transient)
@@ -145,14 +172,14 @@ class DeliveryValidationTests(unittest.TestCase):
             self.assertIsNone(session.scalar(select(ep_app.StudentExamAttendance)))
 
     def test_log_event_uses_the_log_api_without_logging_request_data(self):
+        reply = io.BytesIO(b'{"event_id":"71"}')
+        reply.status = 201
         with (
             patch.dict(ep_app.app.config, {
                 "LOG_SERVICE_URL": "http://log.test/",
                 "LOG_SERVICE_SECRET": "test-log-secret",
             }),
-            patch.object(
-                ep_app, "request_json", return_value=(201, {"event_id": "71"})
-            ) as send,
+            patch.object(ep_app.service_http, "open", return_value=reply) as send,
         ):
             ep_app.record_service_event(
                 "admin",
@@ -161,10 +188,10 @@ class DeliveryValidationTests(unittest.TestCase):
                 resource={"type": "sheet", "id": "702"},
             )
 
-        args, kwargs = send.call_args
-        self.assertEqual(args, ("http://log.test/internal/events", {201, 400, 403, 503}))
-        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-log-secret")
-        payload = json.loads(kwargs["data"])
+        outgoing = send.call_args.args[0]
+        self.assertEqual(outgoing.full_url, "http://log.test/internal/events")
+        self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-log-secret")
+        payload = json.loads(outgoing.data)
         self.assertEqual(payload, {
             "client": "exam_presence",
             "server": "admin",
@@ -179,7 +206,7 @@ class DeliveryValidationTests(unittest.TestCase):
                 "LOG_SERVICE_URL": "http://log.test",
                 "LOG_SERVICE_SECRET": "test-log-secret",
             }),
-            patch.object(ep_app, "request_json", return_value=(503, None)),
+            patch.object(ep_app.service_http, "open", side_effect=URLError("Log unavailable")),
             patch.object(ep_app.app.logger, "warning") as warning,
         ):
             self.assertIsNone(
@@ -250,6 +277,63 @@ class AttendancePersistenceTests(unittest.TestCase):
     def save(self, attendance):
         now = datetime.now(timezone.utc)
         return ep_app.save_attendance(attendance, now-timedelta(hours=1), now+timedelta(hours=1))
+
+    def test_registration_persists_the_internal_accesses_in_the_log(self):
+        with patch.dict(os.environ, {"LOG_DATABASE_URL": "sqlite:///:memory:"}):
+            from log_service.log_app import create_app
+            from log_service.log_data import LogEvent
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        log_path = directory / "events.log"
+        log_app = create_app(f"sqlite:///{(directory / 'log.sqlite').as_posix()}", log_path)
+        self.addCleanup(log_app.extensions["log_engine"].dispose)
+        log_app.config["LOG_SERVICE_SECRET"] = "test-log-secret"
+        log_client = log_app.test_client()
+        now = datetime.now(timezone.utc)
+        replies = {
+            "http://proxy.test/internal/user/students/resolve": {"student_id": "17"},
+            "http://admin.test/internal/exams/42/enrollments/17": {
+                "enrolled": True,
+                "exam_date": (now - timedelta(hours=1)).isoformat(),
+                "close_attendance_date": (now + timedelta(hours=1)).isoformat(),
+            },
+            "http://admin.test/internal/exams/42/sheets/702": {
+                "exam_id": "42", "sheet_id": "702", "course_id": "7",
+            },
+        }
+
+        def send(outgoing, timeout):
+            if outgoing.full_url == "http://log.test/internal/events":
+                response = log_client.post("/internal/events", data=outgoing.data,
+                                           headers=dict(outgoing.header_items()))
+                result = io.BytesIO(response.data)
+                result.status = response.status_code
+                return result
+            return DeliveryValidationTests.reply(replies[outgoing.full_url])
+
+        actor = URLSafeTimedSerializer("test-log-secret", salt="log.actor").dumps("2001")
+        with (
+            patch.dict(ep_app.app.config, {
+                "PROXY_URL": "http://proxy.test", "ADMIN_URL": "http://admin.test",
+                "LOG_SERVICE_URL": "http://log.test", "LOG_SERVICE_SECRET": "test-log-secret",
+                "EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret",
+            }),
+            patch.object(ep_app.service_http, "open", side_effect=send),
+        ):
+            response = ep_app.app.test_client().post("/api/presences", json={
+                "exam_id": "42", "civil_id_number": "01234567", "qr": "702:7",
+            }, headers={"Authorization": "Bearer test-proxy-secret", "X-Log-Actor": actor})
+
+        self.assertEqual(response.status_code, 201)
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([record["server"] for record in records], ["proxy", "admin", "admin"])
+        self.assertTrue(all(record["user_id"] == "2001" for record in records))
+        self.assertEqual([record["resource"] for record in records], [
+            None, {"type": "exam", "id": "42"}, {"type": "sheet", "id": "702"},
+        ])
+        self.assertNotIn("01234567", json.dumps(records))
+        with log_app.extensions["log_session_factory"]() as session:
+            events = session.scalars(select(LogEvent).order_by(LogEvent.event_id)).all()
+            self.assertEqual([str(event.event_id) for event in events], [record["event_id"] for record in records])
 
     def test_internal_presence_lookup_requires_credentials_and_returns_only_the_sheet(self):
         self.save(self.attendance())
@@ -378,6 +462,11 @@ class AttendancePersistenceTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json(), {"present_count": 2})
             self.assertEqual(response.headers["Cache-Control"], "no-store")
+            aggregate = "/internal/exams/presence-stats"
+            self.assertEqual(client.get(aggregate).status_code, 403)
+            self.assertEqual(client.get(aggregate, headers=headers).json, {
+                "42": {"present_count": 2}, "43": {"present_count": 1},
+            })
 
             empty = client.get("/internal/exams/44/presence-stats", headers=headers)
             self.assertEqual(empty.get_json(), {"present_count": 0})

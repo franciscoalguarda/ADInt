@@ -19,7 +19,7 @@ from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import event, inspect, select
 from sqlalchemy.exc import IntegrityError
 
-with patch.dict(os.environ, {"CORRECTION_DATABASE_URL": "sqlite:///:memory:"}):
+with patch.dict(os.environ, {"CORRECTION_DATABASE_URL": "sqlite:///:memory:", "LOG_SERVICE_SECRET": ""}):
     if __package__:
         from . import cs_app as correction_service
         from .correction_data import (
@@ -39,6 +39,7 @@ with patch.dict(os.environ, {"CORRECTION_DATABASE_URL": "sqlite:///:memory:"}):
 
 class CorrectionServiceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"LOG_SERVICE_SECRET": ""}))
         self.temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self.temp_dir.name) / "corrections.sqlite"
         self.app = correction_service.create_app(
@@ -159,6 +160,12 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(response.get_json(), {
             "complete_pdf_count": 1,
             "missing_pages_pdf_count": 2,
+        })
+        aggregate = "/internal/exams/scan-stats"
+        self.assertEqual(self.app.test_client().get(aggregate).status_code, 403)
+        self.assertEqual(self.client.get(aggregate).json, {
+            "81001": {"complete_pdf_count": 1, "missing_pages_pdf_count": 2},
+            "81002": {"complete_pdf_count": 1, "missing_pages_pdf_count": 0},
         })
 
         invalid = self.client.get(path + "?unexpected=1")
@@ -472,6 +479,14 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
         self.assign_professor()
         anonymous = self.app.test_client()
+        denied = anonymous.get("/")
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn("Serviço de correção", denied.text)
+        self.assertIn('class="authorization-divider"', denied.text)
+        self.assertIn("É necessária uma autorização válida do Proxy.", denied.text)
+        self.assertNotIn("<nav", denied.text)
+        self.assertNotIn("<a href=", denied.text)
+        self.assertIn("<nav", self.client.get("/").text)
         prefix = {"X-Forwarded-Prefix": "/correction"}
         administration = (
             ("GET", "/scans/1/validation.csv"),
@@ -661,6 +676,7 @@ class CorrectionServiceTests(unittest.TestCase):
         request = self.admin_request.call_args.args[0]
         self.assertEqual(request.full_url, "http://admin.test/internal/exams")
         self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-correction-secret")
 
     def test_assignment_form_uses_only_the_course_of_the_selected_exam(self):
         self.admin_exams[1]["course_id"] = "11"
@@ -724,6 +740,67 @@ class CorrectionServiceTests(unittest.TestCase):
         with self.session_factory() as session:
             rows = session.scalars(select(ProfessorAssignment)).all()
             self.assertEqual([(row.question_number, row.professor_id) for row in rows], [(1, 82001)])
+
+    def test_manual_reassignment_updates_all_pending_answers_for_question(self):
+        self.store_answers_for_distribution(81001, (41, 42))
+        self.professors = [
+            {"professor_id": str(identifier), "name": f"Professor {identifier}"}
+            for identifier in range(82001, 82008)
+        ]
+        distributed = self.client.post("/assignments", data={
+            "exam_id": "81001", "action": "distribute",
+        })
+        self.assertEqual(distributed.status_code, 302)
+        self.professors.append({"professor_id": "83000", "name": "Professor 83000"})
+
+        reassigned = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "83000", "question_number": "1",
+        })
+        self.assertEqual(reassigned.status_code, 302)
+
+        with self.session_factory() as session:
+            owners = session.scalars(select(QuestionCorrection.professor_id).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.question_number == 1,
+            )).all()
+            assignment = session.scalar(select(ProfessorAssignment).where(
+                ProfessorAssignment.exam_id == 81001,
+                ProfessorAssignment.question_number == 1,
+            ))
+        self.assertEqual(owners, [83000, 83000])
+        self.assertEqual(assignment.professor_id, 83000)
+
+    def test_manual_reassignment_keeps_corrected_answers_locked(self):
+        self.store_answers_for_distribution(81001, (41,))
+        self.assign_professor(question_number=1, professor_id=82001)
+        with self.session_factory.begin() as session:
+            answer = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.question_number == 1,
+            ))
+            answer.evaluated = True
+            answer.grade = 0
+            answer.grade_percentage = 0
+            answer.grade_revision = 1
+            answer.synced_grade_revision = 1
+
+        response = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82002", "question_number": "1",
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.", response.text)
+        with self.session_factory() as session:
+            answer = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.question_number == 1,
+            ))
+            assignment = session.scalar(select(ProfessorAssignment).where(
+                ProfessorAssignment.exam_id == 81001,
+                ProfessorAssignment.question_number == 1,
+            ))
+        self.assertIsNone(answer.professor_id)
+        self.assertEqual(assignment.professor_id, 82001)
 
     def test_assignment_leaves_current_professor_when_lookup_is_unavailable(self):
         self.assign_professor(professor_id=82001)
@@ -1821,10 +1898,33 @@ class CorrectionServiceTests(unittest.TestCase):
             return response
 
         self.grade_delivery.side_effect = confirm
+        self.app.config.update(LOG_SERVICE_URL="http://log.test", LOG_SERVICE_SECRET="test-log-secret")
+        events = []
+        service_reply = self.admin_request.side_effect
+
+        def reply(outgoing, **kwargs):
+            if outgoing.full_url == "http://log.test/internal/events":
+                events.append(json.loads(outgoing.data))
+                response = io.BytesIO(b'{"event_id":"1"}')
+                response.status = 201
+                return response
+            return service_reply(outgoing, **kwargs)
+
+        self.admin_request.side_effect = reply
         result = professor.post(path, data={"grade": "0", "comment": "Comentário local"}, follow_redirects=True)
         self.grade_delivery.assert_called_once()
         self.assertEqual(result.status_code, 200)
         self.assertIn("Nota pendente de envio", result.text)
+        self.assertIn({
+            "client": "correction", "server": "grades",
+            "endpoint": {"method": "PUT", "path": "/internal/exams/81001/sheets/1/questions/1/grade"},
+            "user_id": "82001", "resource": {"type": "sheet", "id": "1"},
+        }, events)
+        self.assertIn({
+            "client": "correction", "server": "admin",
+            "endpoint": {"method": "GET", "path": "/internal/exams/81001"},
+            "user_id": "82001", "resource": {"type": "exam", "id": "81001"},
+        }, events)
         with self.session_factory() as session:
             answer = session.get(QuestionCorrection, 1)
             self.assertEqual((answer.grade, answer.grade_revision, answer.synced_grade_revision), (14, 2, 1))
@@ -2395,6 +2495,104 @@ class CorrectionServiceTests(unittest.TestCase):
             session.delete(session.get(ReviewRequest, 1))
         expired = internal.post(request_path, headers=headers)
         self.assertEqual(expired.status_code, 409)
+
+    def test_review_request_stays_pending_until_an_eligible_professor_is_available(self):
+        self.store_graded_sheet()
+        self.professors = [
+            {"professor_id": str(identifier), "name": f"Professor {identifier}"}
+            for identifier in range(82001, 82005)
+        ]
+        with self.session_factory.begin() as session:
+            request = ReviewRequest(
+                exam_id=81001, sheet_id=41, status="requested",
+                requested_at=correction_service.current_utc_time(),
+            )
+            session.add(request)
+            session.flush()
+            answers = session.scalars(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.sheet_id == 41,
+            )).all()
+            session.add_all(
+                QuestionReview(
+                    review_request_id=request.id,
+                    question_correction_id=answer.id,
+                )
+                for answer in answers
+            )
+            request_id = request.id
+
+        blocked = self.client.get("/reviews")
+        self.assertEqual(blocked.status_code, 200)
+        self.assertIn("Pendente de atribuição", blocked.text)
+        self.assertIn("O pedido continua pendente.", blocked.text)
+        self.assertIn("Não há professores elegíveis associados a esta disciplina.", blocked.text)
+        self.assertNotIn('name="reviewer_id" required>', blocked.text)
+
+        self.professors.append({"professor_id": "82005", "name": "Professor 82005"})
+        available = self.client.get("/reviews")
+        self.assertIn('<option value="82005">Professor 82005</option>', available.text)
+        assigned = self.client.post("/reviews", data={
+            "review_request_id": str(request_id), "reviewer_id": "82005",
+        })
+        self.assertEqual(assigned.status_code, 303)
+        with self.session_factory() as session:
+            request = session.get(ReviewRequest, request_id)
+            self.assertEqual((request.status, request.reviewer_id), ("assigned", 82005))
+
+    def test_reviewers_are_excluded_per_sheet_not_per_exam(self):
+        self.store_graded_sheet(sheet_id=41)
+        self.store_graded_sheet(sheet_id=42)
+        with self.session_factory.begin() as session:
+            sheet_42_q1 = session.scalar(select(QuestionCorrection).where(
+                QuestionCorrection.exam_id == 81001,
+                QuestionCorrection.sheet_id == 42,
+                QuestionCorrection.question_number == 1,
+            ))
+            sheet_42_q1.professor_id = 82005
+            requests = []
+            for sheet_id in (41, 42):
+                review_request = ReviewRequest(
+                    exam_id=81001, sheet_id=sheet_id, status="requested",
+                    requested_at=correction_service.current_utc_time(),
+                )
+                session.add(review_request)
+                session.flush()
+                answers = session.scalars(select(QuestionCorrection).where(
+                    QuestionCorrection.exam_id == 81001,
+                    QuestionCorrection.sheet_id == sheet_id,
+                )).all()
+                session.add_all(
+                    QuestionReview(
+                        review_request_id=review_request.id,
+                        question_correction_id=answer.id,
+                    )
+                    for answer in answers
+                )
+                requests.append(review_request.id)
+
+        page = self.client.get("/reviews")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('<option value="82005">Professor 82005</option>', page.text)
+        self.assertIn('<option value="82001">Professor 82001</option>', page.text)
+
+        # A reviewer who corrected the other sheet remains eligible, while a
+        # reviewer of the target sheet itself is rejected on submission too.
+        rejected = self.client.post("/reviews", data={
+            "review_request_id": str(requests[0]), "reviewer_id": "82001",
+        })
+        self.assertEqual(rejected.status_code, 200)
+        with self.session_factory() as session:
+            self.assertIsNone(session.get(ReviewRequest, requests[0]).reviewer_id)
+        self.assertEqual(self.client.post("/reviews", data={
+            "review_request_id": str(requests[0]), "reviewer_id": "82005",
+        }).status_code, 303)
+        self.assertEqual(self.client.post("/reviews", data={
+            "review_request_id": str(requests[1]), "reviewer_id": "82005",
+        }).status_code, 200)
+        self.assertEqual(self.client.post("/reviews", data={
+            "review_request_id": str(requests[1]), "reviewer_id": "82001",
+        }).status_code, 303)
 
     def test_publication_allows_confirmed_missing_sheet_and_later_recovers_only_that_sheet(self):
         self.store_graded_sheet()

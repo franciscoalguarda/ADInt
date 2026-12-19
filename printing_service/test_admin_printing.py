@@ -24,6 +24,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
     """Exercise both services through the real XML-RPC encoder and Flask endpoint."""
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"LOG_SERVICE_SECRET": ""}))
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
@@ -35,6 +36,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.admin_module = as_app
         self.admin_app = as_app.create_app(database_url=f"sqlite:///{(self.root / 'admin.sqlite').as_posix()}")
         self.admin_app.testing = True
+        self.admin_app.config["ADMIN_PROXY_SECRET"] = "test-admin-proxy-secret"
         self.addCleanup(self.admin_app.extensions["admin_engine"].dispose)
         self.printing_app = create_printing_app(
             database_url=f"sqlite:///{(self.root / 'printing.sqlite').as_posix()}",
@@ -43,6 +45,7 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         self.printing_app.testing = True
         self.addCleanup(self.printing_app.extensions["printing_engine"].dispose)
         self.client = self.admin_app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-proxy-secret"
         printing_client = self.printing_app.test_client()
 
         class PrintingProxy:
@@ -169,13 +172,16 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         original_pdf, original_ids = self.snapshot()
         restarted = self.admin_module.create_app(database_url=self.admin_app.config["DATABASE_URL"])
         restarted.testing = True
+        restarted.config["ADMIN_PROXY_SECRET"] = self.admin_app.config["ADMIN_PROXY_SECRET"]
+        client = restarted.test_client()
+        client.environ_base["HTTP_AUTHORIZATION"] = self.client.environ_base["HTTP_AUTHORIZATION"]
         try:
-            response = restarted.test_client().post("/exams/1/enroll", data={
+            response = client.post("/exams/1/enroll", data={
                 "file": (io.BytesIO(b"student_id\n30\n"), "students.csv"),
             })
             self.assertEqual(response.status_code, 302)
             self.assertEqual(self.snapshot(), (original_pdf, original_ids))
-            self.assertEqual(restarted.test_client().post("/exams/1/order-printing").status_code, 302)
+            self.assertEqual(client.post("/exams/1/order-printing").status_code, 302)
         finally:
             restarted.extensions["admin_engine"].dispose()
         updated_pdf, updated_ids = self.snapshot()

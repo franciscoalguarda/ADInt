@@ -7,7 +7,7 @@
     {% for review in review_requests %}
       <section>
         <h3>Exame {{ review.exam_id }} — caderno {{ review.sheet_id }}</h3>
-        <p>Pedido recebido em {{ review.requested_at }} · Estado: {{ review.status }}</p>
+        <p>Pedido recebido em {{ review.requested_at }} · Estado: {{ review.status_label }}</p>
         {% if review.assignable %}
           <form method="post" action="{{ url_for('reviews') }}">
             <input type="hidden" name="review_request_id" value="{{ review.id }}">
@@ -20,7 +20,7 @@
               </select>
             </label>
             {% if not review.eligible_professors %}
-              <p>Não há professores elegíveis para esta revisão.</p>
+              <p>O pedido continua pendente. Não há professores elegíveis associados a esta disciplina. Quando um professor que não participou na correção inicial for associado, poderá ser escolhido aqui.</p>
             {% endif %}
             <button type="submit"{% if not review.eligible_professors %} disabled{% endif %}>Atribuir professor relator</button>
           </form>

@@ -23,6 +23,10 @@ os serviços correm na mesma cópia do projeto. Numa instalação distribuída,
 usa o mesmo valor de `CORRECTION_PROXY_SECRET` nos dois serviços. O Correction
 aceita as assinaturas durante 60 segundos.
 
+A credencial do Log é gerada automaticamente em execução local. O serviço usa
+`LOG_SERVICE_URL` (por omissão `http://127.0.0.1:5007`) para registar as chamadas ao Admin, Proxy, Exam Presence
+e Grades, incluindo o utilizador autenticado responsável.
+
 ## Páginas e endpoints
 
 | URL | Métodos | Função |

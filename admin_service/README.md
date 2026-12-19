@@ -24,22 +24,25 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
 - `ADMIN_PROXY_URL`: endereço do Proxy para consultar o catálogo e a elegibilidade.
   Por omissão, `http://127.0.0.1:5000`.
 - `ADMIN_PROXY_SECRET`: credencial interna para as consultas do Admin ao Proxy e
-  para abrir a página «As minhas provas». Quando os dois serviços correm
+  para autorizar as páginas e ações web encaminhadas pelo Proxy e abrir a página «As minhas provas». Quando os dois serviços correm
   localmente a partir da mesma cópia do projeto, o Proxy cria a credencial no
   diretório temporário e o Admin lê-a. Em máquinas distintas, configura o
   mesmo valor nos dois serviços.
 - `LOG_SERVICE_URL`: endereço do Log Service, por omissão
   `http://127.0.0.1:5007`.
-- `LOG_SERVICE_SECRET`: credencial partilhada com o Log Service. O Admin regista
-  as consultas XML-RPC `get_sheet_exam` e `print_exam`. Se a recolha falhar, o
-  Admin avisa no seu log local e continua a chamada ao Printing.
+- `LOG_SERVICE_SECRET`: credencial partilhada com o Log Service, gerada
+  automaticamente em execução local. O Admin regista
+  as consultas XML-RPC `get_sheet_exam` e `print_exam`, as consultas ao Proxy e
+  aos serviços do dashboard. O ator autenticado é obtido do cabeçalho assinado
+  de auditoria. Se a recolha falhar, o Admin avisa no seu log local e continua.
 - `ADMIN_EXAM_PRESENCE_URL`, `ADMIN_CORRECTION_URL` e `ADMIN_GRADES_URL`:
   endereços dos serviços consultados para as estatísticas E01. Por omissão,
   usam `http://127.0.0.1:5005`, `http://127.0.0.1:5004` e
   `http://127.0.0.1:5006`, respetivamente.
 - `EXAM_PRESENCE_PROXY_SECRET`, `CORRECTION_PROXY_SECRET` e
   `GRADES_CORRECTION_SECRET`: credenciais partilhadas para as consultas de
-  estatísticas. Em execução local, o Admin lê os ficheiros de chave criados
+  estatísticas. O Exam Presence e o Correction usam as respetivas credenciais
+  também nas APIs internas de exames do Admin. Em execução local, o Admin lê os ficheiros de chave criados
   pelos serviços no diretório temporário comum. Em máquinas distintas, define
   as mesmas credenciais nos serviços indicados.
 
@@ -77,10 +80,11 @@ guardar uma correção. A validação adicional no Grades fica para o passo segu
 ### Consultar as cotações por REST
 
 Para verificar a API interna em desenvolvimento, agenda um exame e substitui
-`42` pelo identificador apresentado na lista de exames.
+`42` pelo identificador apresentado na lista de exames. Usa a variável
+`CORRECTION_PROXY_SECRET` configurada com a credencial do Correction.
 
 ```powershell
-Invoke-RestMethod -Uri 'http://127.0.0.1:5002/internal/exams/42' | ConvertTo-Json
+Invoke-RestMethod -Uri 'http://127.0.0.1:5002/internal/exams/42' -Headers @{Authorization = "Bearer $env:CORRECTION_PROXY_SECRET"} | ConvertTo-Json
 ```
 
 Uma prova de 200 pontos com distribuição personalizada pode devolver o seguinte JSON.
@@ -118,8 +122,10 @@ O dashboard (`/dashboard`, também acessível pelo Proxy em
 inscrições ou outros registos. As cinco métricas aparecem como contagens e
 qualquer valor indisponível é apresentado como tal, com a fonte identificada.
 `PDFs por rever` inclui páginas em falta e outros problemas de digitalização
-que exigem revisão. A consulta é feita ao carregar o dashboard; o agregador é
-um helper interno e não expõe uma API de estatísticas.
+que exigem revisão. Ao carregar a página, o Admin obtém as inscrições por
+exame localmente e faz uma consulta agregada a cada uma das três fontes,
+independentemente do número de exames. Cada consulta remota tem um tempo limite
+de cinco segundos e o Proxy espera até 30 segundos pelo dashboard.
 
 ## Páginas e endpoints
 

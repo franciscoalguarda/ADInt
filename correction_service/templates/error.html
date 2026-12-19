@@ -1,5 +1,7 @@
 {% extends 'layout.html' %}
 {% block content %}
   <h2>{{ message }}</h2>
-  <p><a href="{{ url_for('index') }}">Voltar à página inicial</a></p>
+  {% if show_navigation %}
+  <p><a href="{{ url_for('pending_answers' if professor_portal else 'index') }}">Voltar à página inicial</a></p>
+  {% endif %}
 {% endblock %}

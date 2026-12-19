@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
@@ -19,6 +20,11 @@ from sqlalchemy import create_engine, delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException as HTTPResponseError
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from log_service.log_client import attach_actor, read_actor, record_event
+from log_service.local_credentials import load_log_secret
 
 if __package__:
     from .proxy_data import Base, ProxySession
@@ -60,16 +66,15 @@ app = Flask(__name__)
 DATABASE_FILE = Path(__file__).resolve().with_name("proxy.sqlite")
 app.config.from_mapping(
     DATABASE_URL=os.environ.get("PROXY_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
-    PROXY_HOST=os.environ.get("PROXY_HOST", "127.0.0.1"),
+    PROXY_HOST=os.environ.get("PROXY_HOST", "0.0.0.0"),
     USER_SERVICE_URL=os.environ.get("PROXY_USER_SERVICE_URL", "http://127.0.0.1:5001"),
     ADMIN_SERVICE_URL=os.environ.get("PROXY_ADMIN_SERVICE_URL", "http://127.0.0.1:5002"),
-    PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
     CORRECTION_SERVICE_URL=os.environ.get("PROXY_CORRECTION_SERVICE_URL", "http://127.0.0.1:5004"),
     EXAM_PRESENCE_SERVICE_URL=os.environ.get("PROXY_EXAM_PRESENCE_SERVICE_URL", "http://127.0.0.1:5005"),
     EXAM_PRESENCE_PROXY_SECRET=os.environ.get("EXAM_PRESENCE_PROXY_SECRET"),
     GRADES_SERVICE_URL=os.environ.get("PROXY_GRADES_SERVICE_URL", "http://127.0.0.1:5006"),
     LOG_SERVICE_URL=os.environ.get("LOG_SERVICE_URL", "http://127.0.0.1:5007"),
-    LOG_SERVICE_SECRET=os.environ.get("LOG_SERVICE_SECRET"),
+    LOG_SERVICE_SECRET=load_log_secret(),
     SCAN_UPLOAD_TIMEOUT_SECONDS=int(os.environ.get("PROXY_SCAN_UPLOAD_TIMEOUT_SECONDS", "120")),
     SESSION_COOKIE_NAME="proxy_session",
     SESSION_COOKIE_SAMESITE="Lax",
@@ -78,7 +83,7 @@ app.config.from_mapping(
 for service in ("ADMIN", "CORRECTION", "EXAM_PRESENCE", "GRADES", "USER"):
     setting = f"{service}_PROXY_SECRET"
     app.config[setting] = load_proxy_secret(
-        setting, app.config[f"{service}_SERVICE_URL"], f"{service.lower()}-proxy.key",
+        setting, app.config[f"{service}_SERVICE_URL"], f"{service.lower().replace('_', '-')}-proxy.key",
     )
 if app.config["SESSION_TTL_SECONDS"] <= 0:
     raise ValueError("PROXY_SESSION_TTL_SECONDS must be a positive integer.")
@@ -121,44 +126,13 @@ initialize_database(engine)
 Session = sessionmaker(bind=engine)
 
 
-def record_proxy_event(client, server, method, path, *, user_id=None):
-    secret = app.config["LOG_SERVICE_SECRET"]
-    if not secret:
-        app.logger.warning("F02 event was not recorded: LOG_SERVICE_SECRET is not configured.")
-        return
-
-    payload = {
-        "client": client,
-        "server": server,
-        "endpoint": {"method": method, "path": urlsplit(path).path},
-        "user_id": str(user_id) if user_id is not None else None,
-        "resource": None,
-    }
-    log_request = Request(
-        f"{app.config['LOG_SERVICE_URL'].rstrip('/')}/internal/events",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Accept": "application/json", "Content-Type": "application/json"},
-    )
-    log_request.add_unredirected_header("Authorization", f"Bearer {secret}")
-    try:
-        with urlopen(log_request, timeout=5) as response:
-            if response.status != 201:
-                app.logger.warning("F02 event was not recorded (Log returned %s).", response.status)
-                return
-            result = json.load(response)
-            event_id = result.get("event_id") if isinstance(result, dict) else None
-            if not isinstance(event_id, str) or not event_id.isdecimal():
-                app.logger.warning("F02 event was not recorded (invalid Log response).")
-    except HTTPError as error:
-        error.close()
-        app.logger.warning("F02 event was not recorded (Log returned %s).", error.code)
-    except (OSError, ValueError, UnicodeError, HTTPException):
-        app.logger.warning("F02 event could not reach the Log Service.")
+def record_proxy_event(client, server, method, path, *, user_id=None, resource=None):
+    record_event(app, client, server, method, path, user_id=user_id, resource=resource, opener=urlopen)
 
 
 def request_log_user_id():
     if has_request_context():
-        return getattr(g, "proxy_log_user_id", None)
+        return getattr(g, "log_user_id", None)
     return None
 
 
@@ -175,7 +149,6 @@ PORTAL_ROLES = {
             ("Exames agendados", "list_exams"),
             ("Agendar exames", "schedule_exam"),
             ("Inscrições de alunos", "list_enrollments"),
-            ("Cadernos de resolução", "list_printed_exams"),
             ("Atribuir professores à correção", "assign_corrections"),
             ("Pedidos de revisão", "list_review_requests"),
             ("Carregar digitalizações", "upload_scan"),
@@ -219,10 +192,6 @@ PORTAL_OPERATIONS = {
     "printing_order_success": ("/admin/exams/printing/success", ("GET",), ("Administrator",)),
     "exam_statistics": ("/admin/dashboard", ("GET",), ("Administrator",)),
     "list_enrollments": ("/admin/enrollments", ("GET",), ("Administrator",)),
-    "list_printed_exams": ("/printing/exams", ("GET",), ("Administrator",)),
-    "view_printed_exam": ("/printing/exams/<int:exam_id>/pdf", ("GET",), ("Administrator",)),
-    "save_printed_exam": ("/printing/exams/<int:exam_id>/pdf/save", ("POST",), ("Administrator",)),
-    "save_pdf_success": ("/printing/exams/pdf/saved", ("GET",), ("Administrator",)),
     "exam_presence": ("/exam-presence/", ("GET",), ("Exam invigilator",)),
     "register_presence": ("/exam-presence/api/presences", ("POST",), ("Exam invigilator",)),
     "correction_home": ("/correction/", ("GET",), ("Administrator",)),
@@ -264,10 +233,6 @@ FORWARDED_ROUTES = {
     "order_printing": ("admin", "/exams/{exam_id}/order-printing"),
     "printing_order_success": ("admin", "/exams/printing/success"),
     "exam_statistics": ("admin", "/dashboard"),
-    "list_printed_exams": ("printing", "/exams"),
-    "view_printed_exam": ("printing", "/exams/{exam_id}/pdf"),
-    "save_printed_exam": ("printing", "/exams/{exam_id}/pdf/save"),
-    "save_pdf_success": ("printing", "/exams/pdf/saved"),
     "exam_presence": ("exam-presence", "/"),
     "register_presence": ("exam-presence", "/api/presences"),
     "correction_home": ("correction", "/"),
@@ -300,7 +265,6 @@ SERVICE_CONFIRMATIONS = {
     "schedule_exam": "exams_success",
     "enroll_students": "enrollments_success",
     "order_printing": "printing_order_success",
-    "save_printed_exam": "save_pdf_success",
     "assign_corrections": "assignments_success",
     "schedule_results_publication": ("assign_corrections", "schedule_results_publication"),
     "list_review_requests": "list_review_requests",
@@ -313,7 +277,7 @@ SERVICE_CONFIRMATIONS = {
 }
 
 FILE_ENDPOINTS = {
-    "view_printed_exam", "view_original_scan", "view_answer_page",
+    "view_original_scan", "view_answer_page",
     "view_resolution", "scan_validation_csv",
 }
 
@@ -370,7 +334,7 @@ def clear_session_cookie(response):
     return response
 
 
-def get_current_session(database, now=None):
+def get_current_session(database, now=None, *, remove_expired=True):
     token = request.cookies.get(app.config["SESSION_COOKIE_NAME"])
     if not token:
         return None
@@ -381,7 +345,8 @@ def get_current_session(database, now=None):
     if now is None:
         now = int(time())
     if user_session is not None and user_session.expires_at <= now:
-        database.execute(delete(ProxySession).where(ProxySession.token_hash == token_hash))
+        if remove_expired:
+            database.execute(delete(ProxySession).where(ProxySession.token_hash == token_hash))
         return None
     return user_session
 
@@ -400,20 +365,25 @@ def incoming_client():
 
 @app.before_request
 def log_incoming_request():
+    client = incoming_client()
     user_id = None
-    if request.endpoint is not None and request.cookies.get(app.config["SESSION_COOKIE_NAME"]):
+    if client not in ("browser", "unknown"):
+        user_id = read_actor(app)
+    elif request.cookies.get(app.config["SESSION_COOKIE_NAME"]):
         session_check_time = int(time())
         g.proxy_session_check_time = session_check_time
         try:
             with Session.begin() as database:
-                user_session = get_current_session(database, now=session_check_time)
+                user_session = get_current_session(database, now=session_check_time, remove_expired=False)
                 if user_session is not None:
                     user_id = str(user_session.user_id)
         except SQLAlchemyError:
             app.logger.warning("F02 event actor could not be resolved from the Proxy session.")
 
-    g.proxy_log_user_id = user_id
-    record_proxy_event(incoming_client(), "proxy", request.method, request.path, user_id=user_id)
+    g.log_user_id = user_id
+    # Authenticated internal callers record their outgoing request themselves.
+    if client in ("browser", "unknown"):
+        record_proxy_event(client, "proxy", request.method, request.path, user_id=user_id)
 
 
 def redirect_to_login(code=302):
@@ -536,10 +506,10 @@ class NoRedirects(HTTPRedirectHandler):
 service_http = build_opener(NoRedirects())
 
 
-def open_service_request(server, outgoing_request, *, timeout):
+def open_service_request(server, outgoing_request, *, timeout, resource=None):
     record_proxy_event(
         "proxy", server.replace("-", "_"), outgoing_request.get_method(), outgoing_request.full_url,
-        user_id=request_log_user_id(),
+        user_id=request_log_user_id(), resource=resource,
     )
     return service_http.open(outgoing_request, timeout=timeout)
 
@@ -770,7 +740,8 @@ def lookup_student_eligibility():
             method="POST",
         )
         try:
-            response = open_service_request("user", lookup_request, timeout=5)
+            response = open_service_request("user", lookup_request, timeout=5,
+                                            resource={"type": "course", "id": course_id})
         except HTTPError as error:
             response = error
         with response:
@@ -860,6 +831,11 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         query = quote_from_bytes(request.query_string, safe="!$&'()*+,/:;=?@%")
         path = f"{path}?{query}"
     headers = {"Accept": "text/html", "X-Forwarded-Prefix": f"{request.script_root}/{service}"}
+    if service == "admin" and request.endpoint != "student_exams":
+        secret = app.config[f"{service_key}_PROXY_SECRET"]
+        if not secret:
+            abort(503)
+        headers["Authorization"] = f"Bearer {secret}"
     if service == "exam-presence":
         secret = app.config["EXAM_PRESENCE_PROXY_SECRET"]
         if not secret:
@@ -899,6 +875,7 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
     body = None
     # The assignment page can consult Admin and then User through the Proxy.
     timeout = {
+        "exam_statistics": 30,
         "assign_corrections": 12,
         "schedule_results_publication": 15,
         "list_results": 30,
@@ -936,6 +913,8 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
             method=request.method,
             headers=headers,
         )
+        if service in ("admin", "exam-presence"):
+            attach_actor(app, upstream_request)
         try:
             upstream = open_service_request(service, upstream_request, timeout=timeout)
         except HTTPError as error:
@@ -964,6 +943,7 @@ def portal_operation(allowed_roles, **route_values):
         if user_session.active_role not in allowed_roles or user_session.active_role not in user_session.roles:
             abort(403)
         user_id = user_session.user_id
+        g.log_user_id = str(user_id)
         can_switch_role = request.endpoint == "exam_presence" and len(user_session.roles) > 1
     destination = FORWARDED_ROUTES.get(request.endpoint)
     if destination is not None:
@@ -998,7 +978,6 @@ def http_error(error):
     service, _ = FORWARDED_ROUTES.get(request.endpoint, ("admin", None))
     service_label = {
         "admin": "administração",
-        "printing": "impressão",
         "correction": "correção",
         "grades": "notas",
         "exam-presence": "presenças",

@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import sys
 import tempfile
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 from itsdangerous import URLSafeTimedSerializer
 
-with patch.dict(os.environ, {"GRADES_DATABASE_URL": "sqlite:///:memory:", "GRADES_CORRECTION_SECRET": "test-grades-secret"}):
+with patch.dict(os.environ, {"GRADES_DATABASE_URL": "sqlite:///:memory:", "GRADES_CORRECTION_SECRET": "test-grades-secret", "LOG_SERVICE_SECRET": ""}):
     if __package__:
         from . import grades_app as grades_service
         from .grades_data import QuestionGrade
@@ -21,7 +23,7 @@ class GradesServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self.temp_dir.name) / "grades.sqlite"
-        with patch.dict(os.environ, {"GRADES_CORRECTION_SECRET": "test-grades-secret"}):
+        with patch.dict(os.environ, {"GRADES_CORRECTION_SECRET": "test-grades-secret", "LOG_SERVICE_SECRET": ""}):
             self.app = grades_service.create_app(f"sqlite:///{database_path.as_posix()}")
         self.app.testing = True
         self.app.config.update(
@@ -148,6 +150,11 @@ class GradesServiceTests(unittest.TestCase):
             self.client.get(path, headers=self.headers).get_json(),
             {"corrected_sheet_count": 1},
         )
+        aggregate = "/internal/exams/grade-stats"
+        self.assertEqual(self.client.get(aggregate).status_code, 403)
+        self.assertEqual(self.client.get(aggregate, headers=self.headers).json, {
+            "42": {"corrected_sheet_count": 1}, "43": {"corrected_sheet_count": 1},
+        })
         self.assertEqual(
             self.client.get("/internal/exams/44/grade-stats", headers=self.headers).get_json(),
             {"corrected_sheet_count": 0},
@@ -297,6 +304,15 @@ class GradesServiceTests(unittest.TestCase):
     def test_student_results_list_every_enrollment_and_resolve_only_their_presence(self):
         self.save_sheet_grades()
         presence_calls = []
+        log_events = []
+        self.app.config.update(LOG_SERVICE_URL="http://log.test", LOG_SERVICE_SECRET="test-log-secret")
+
+        def log_reply(outgoing, timeout):
+            self.assertEqual(outgoing.full_url, "http://log.test/internal/events")
+            log_events.append(json.loads(outgoing.data))
+            reply = io.BytesIO(b'{"event_id":"1"}')
+            reply.status = 201
+            return reply
 
         def presence(url, *, headers):
             self.assertEqual(headers, {"Authorization": "Bearer test-presence-secret"})
@@ -314,6 +330,7 @@ class GradesServiceTests(unittest.TestCase):
 
         with (
             patch.object(grades_service, "request_service_json", side_effect=service_call),
+            patch.object(grades_service.service_http, "open", side_effect=log_reply),
         ):
             response = self.client.get("/results", headers={
                 **self.student_headers(),
@@ -330,6 +347,13 @@ class GradesServiceTests(unittest.TestCase):
             "http://presence.test/internal/exams/42/students/17/presence",
             "http://presence.test/internal/exams/43/students/17/presence",
         ])
+        self.assertEqual([event["server"] for event in log_events], ["admin", "exam_presence", "exam_presence", "correction"])
+        self.assertTrue(all(event["user_id"] == "17" for event in log_events))
+        self.assertEqual(log_events[-1], {
+            "client": "grades", "server": "correction",
+            "endpoint": {"method": "GET", "path": "/internal/exams/43/release-state"},
+            "user_id": "17", "resource": {"type": "sheet", "id": "703"},
+        })
 
     def test_student_results_remain_hidden_until_the_scheduled_release(self):
         self.save_sheet_grades(exam_id=42, sheet_id=702)
@@ -616,6 +640,20 @@ class GradesServiceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json, {"error": "service_unavailable"})
         self.assertEqual(self.stored_grades(), [])
+
+    def test_unauthorized_web_pages_display_only_the_service_header_and_message(self):
+        for path in ("/", "/results", "/results/42/resolution.pdf"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("Serviço de notas", response.text)
+                self.assertIn("É necessária uma autorização válida do Proxy.", response.text)
+                self.assertIn("<hr>", response.text)
+                self.assertNotIn("<a href=", response.text)
+        self.app.config["GRADES_PROXY_SECRET"] = None
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Falta configurar a ligação autenticada ao Proxy.", response.text)
 
     def test_concurrent_same_revision_with_different_grades_conflicts(self):
         def submit(grade):

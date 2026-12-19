@@ -17,11 +17,11 @@ from unittest.mock import ANY, MagicMock, patch
 from xmlrpc.client import Fault, ProtocolError, ServerProxy, dumps
 
 from itsdangerous import URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from admin_data import Enrollment, Exam
-with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
+with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:", "LOG_SERVICE_SECRET": ""}):
     from as_app import (
         TimeoutSafeTransport,
         TimeoutTransport,
@@ -41,6 +41,7 @@ class AdminServiceTests(unittest.TestCase):
     """Exercise Admin Service routes against an isolated temporary SQLite database."""
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"LOG_SERVICE_SECRET": ""}))
         # Each test gets a fresh database and a test client; printing is mocked below.
         self.temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self.temp_dir.name) / "test.sqlite"
@@ -49,6 +50,7 @@ class AdminServiceTests(unittest.TestCase):
             printing_rpc_url="http://printing.test:5003",
         )
         self.app.config.update(TESTING=True)
+        self.app.config["ADMIN_PROXY_SECRET"] = "test-admin-proxy-secret"
         self.default_proxy = MagicMock()
         rpc_patch = patch("as_app.ServerProxy", return_value=self.default_proxy)
         rpc_patch.start()
@@ -58,6 +60,12 @@ class AdminServiceTests(unittest.TestCase):
             lambda course_id, student_ids: dict.fromkeys(student_ids, "eligible")
         )))
         self.client = self.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-proxy-secret"
+        self.app.config.update(EXAM_PRESENCE_PROXY_SECRET="test-presence-secret", CORRECTION_PROXY_SECRET="test-correction-secret")
+        self.presence_client = self.app.test_client()
+        self.presence_client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-presence-secret"
+        self.correction_client = self.app.test_client()
+        self.correction_client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-correction-secret"
         self.exam_date = date.today() + timedelta(days=7)
         self.exam_start = datetime.combine(self.exam_date, time(10))
         self.enrollment_deadline = datetime.combine(self.exam_date, time(9))
@@ -87,6 +95,53 @@ class AdminServiceTests(unittest.TestCase):
         self.assertIn(b"Exame agendado com sucesso", response.data)
         return 1
 
+    def test_web_routes_require_proxy_authorization_and_hide_navigation(self):
+        anonymous = self.app.test_client()
+        response = anonymous.get("/exams/schedule")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Serviço de administração".encode(), response.data)
+        self.assertIn("<h2>É necessária uma autorização válida do Proxy.</h2>".encode(), response.data)
+        self.assertIn('class="authorization-divider"'.encode(), response.data)
+        self.assertNotIn(b'class="message error"', response.data)
+        self.assertNotIn(b'<nav', response.data)
+        self.assertNotIn("Estatísticas por exame".encode(), response.data)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(anonymous.post("/exams/schedule", data=self.exam_form).status_code, 403)
+        with self.app.extensions["admin_session_factory"]() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(Exam)), 0)
+
+        authenticated = self.client.get("/exams/schedule")
+        self.assertEqual(authenticated.status_code, 200)
+        self.assertIn("Estatísticas por exame".encode(), authenticated.data)
+
+    def test_internal_exam_apis_require_the_authorized_service_credential(self):
+        exam_id = self.schedule_exam()
+        rpc = self.default_proxy.__enter__.return_value
+        rpc.get_sheet_exam.return_value = {"sheet_id": "12", "exam_id": str(exam_id), "course_id": "7"}
+        routes = {
+            "/internal/exams": (self.presence_client, self.correction_client),
+            f"/internal/exams/{exam_id}": (self.correction_client,),
+            f"/internal/exams/{exam_id}/enrollments/10": (self.presence_client,),
+            f"/internal/exams/{exam_id}/sheets/12": (self.presence_client, self.correction_client),
+        }
+        anonymous = self.app.test_client()
+        for path, clients in routes.items():
+            for client in (anonymous, self.client, self.presence_client, self.correction_client):
+                if client not in clients:
+                    with self.subTest(path=path, client=client):
+                        response = client.get(path)
+                        self.assertEqual(response.status_code, 403)
+                        self.assertEqual(response.json, {"error": "forbidden"})
+        rpc.get_sheet_exam.assert_not_called()
+        for path, clients in routes.items():
+            for client in clients:
+                with self.subTest(path=path, client=client):
+                    self.assertEqual(client.get(path).status_code, 200)
+        self.app.config.update(EXAM_PRESENCE_URL="http://presence.test", CORRECTION_URL="http://correction.test",
+                               EXAM_PRESENCE_PROXY_SECRET=None, CORRECTION_PROXY_SECRET=None)
+        self.assertEqual(anonymous.get("/internal/exams").status_code, 503)
+
     def read_error_report(self, response):
         download = re.search(
             r'href="data:text/csv;charset=utf-8;base64,([^"]+)" download="erros-inscricao\.csv"', response.text,
@@ -98,6 +153,7 @@ class AdminServiceTests(unittest.TestCase):
     def student_exams_headers(self, student_id):
         secret = "test-admin-secret"
         self.app.config["ADMIN_PROXY_SECRET"] = secret
+        self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {secret}"
         token = URLSafeTimedSerializer(secret, salt="admin.student-exams").dumps(str(student_id))
         return {"Authorization": f"Bearer {token}"}
 
@@ -123,7 +179,7 @@ class AdminServiceTests(unittest.TestCase):
             self.assertEqual(exam.course, "Algorithms")
 
     def test_internal_exam_list_returns_only_exam_metadata_in_chronological_order(self):
-        response = self.client.get("/internal/exams")
+        response = self.correction_client.get("/internal/exams")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), [])
 
@@ -154,7 +210,7 @@ class AdminServiceTests(unittest.TestCase):
                 ),
             ])
 
-        response = self.client.get("/internal/exams")
+        response = self.correction_client.get("/internal/exams")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), [
             {"exam_id": str(identifier), "exam_date": exam_date, "course_id": course_id, "course_name": course,
@@ -180,6 +236,8 @@ class AdminServiceTests(unittest.TestCase):
             CORRECTION_PROXY_SECRET="correction-secret",
             GRADES_URL="http://grades.test",
             GRADES_CORRECTION_SECRET="grades-secret",
+            LOG_SERVICE_URL="http://log.test",
+            LOG_SERVICE_SECRET="test-log-secret",
         )
         responses = {
             "presence-stats": {"present_count": 2},
@@ -187,8 +245,14 @@ class AdminServiceTests(unittest.TestCase):
             "grade-stats": {"corrected_sheet_count": 2},
         }
         requests = []
+        log_events = []
 
         def service_reply(outgoing, timeout):
+            if outgoing.full_url == "http://log.test/internal/events":
+                log_events.append(json.loads(outgoing.data))
+                response = io.BytesIO(b'{"event_id":"1"}')
+                response.status = 201
+                return response
             requests.append(outgoing)
             suffix = next(key for key in responses if key in outgoing.full_url)
             response = io.BytesIO(json.dumps(responses[suffix]).encode())
@@ -197,7 +261,8 @@ class AdminServiceTests(unittest.TestCase):
             return response
 
         with patch("as_app.urlopen", side_effect=service_reply):
-            with self.app.app_context():
+            actor = URLSafeTimedSerializer("test-log-secret", salt="log.actor").dumps("2001")
+            with self.app.test_request_context(headers={"X-Log-Actor": actor}):
                 statistics = load_exam_statistics(1)
                 repeated = load_exam_statistics(1)
 
@@ -213,6 +278,9 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(statistics, expected)
         self.assertEqual(repeated, expected)
         self.assertEqual(len(requests), 6)
+        self.assertEqual([event["server"] for event in log_events], ["exam_presence", "correction", "grades"] * 2)
+        self.assertTrue(all(event["user_id"] == "2001" and event["resource"] == {"type": "exam", "id": "1"}
+                            for event in log_events))
         headers = {request.full_url.rsplit("/", 1)[-1]: request.get_header("Authorization") for request in requests[:3]}
         self.assertEqual(headers["presence-stats"], "Bearer presence-secret")
         self.assertEqual(headers["grade-stats"], "Bearer grades-secret")
@@ -271,43 +339,34 @@ class AdminServiceTests(unittest.TestCase):
                 Enrollment(exam_id=1, student_id=student_id)
                 for student_id in (101, 102, 103)
             )
-        statistics = {
-            1: {
-                "enrolled_count": 3,
-                "present_count": 2,
-                "complete_pdf_count": 1,
-                "missing_pages_pdf_count": 1,
-                "corrected_sheet_count": 1,
-                "unavailable_sources": [],
-            },
-            2: {
-                "enrolled_count": 0,
-                "present_count": 0,
-                "complete_pdf_count": 0,
-                "missing_pages_pdf_count": 0,
-                "corrected_sheet_count": 0,
-                "unavailable_sources": [],
-            },
-            3: {
-                "enrolled_count": 0,
-                "present_count": None,
-                "complete_pdf_count": 0,
-                "missing_pages_pdf_count": 0,
-                "corrected_sheet_count": 0,
-                "unavailable_sources": ["exam_presence"],
-            },
+        self.app.config.update(
+            EXAM_PRESENCE_URL="http://presence.test", EXAM_PRESENCE_PROXY_SECRET="presence-secret",
+            CORRECTION_URL="http://correction.test", CORRECTION_PROXY_SECRET="correction-secret",
+            GRADES_URL="http://grades.test", GRADES_CORRECTION_SECRET="grades-secret", LOG_SERVICE_SECRET=None,
+        )
+        responses = {
+            "presence-stats": {"1": {"present_count": 2}},
+            "scan-stats": {"1": {"complete_pdf_count": 1, "missing_pages_pdf_count": 1}},
+            "grade-stats": {"1": {"corrected_sheet_count": 1}},
         }
 
-        with patch("as_app.load_exam_statistics", side_effect=statistics.get) as load_statistics:
+        def reply(outgoing, timeout):
+            endpoint = outgoing.full_url.rsplit("/", 1)[-1]
+            response = io.BytesIO(json.dumps(responses[endpoint]).encode())
+            response.status = 200
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        with patch("as_app.urlopen", side_effect=reply) as fetch:
             response = self.client.get("/dashboard", headers={"X-Forwarded-Prefix": "/admin"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("<h2 id=\"exam-statistics-title\">", response.text)
-        self.assertIn('href="/admin/dashboard">Estatísticas por exame</a>', response.text)
-        self.assertEqual(
-            [call.args for call in load_statistics.call_args_list],
-            [(1,), (2,), (3,)],
-        )
+        self.assertEqual([call.args[0].full_url for call in fetch.call_args_list], [
+            "http://presence.test/internal/exams/presence-stats",
+            "http://correction.test/internal/exams/scan-stats",
+            "http://grades.test/internal/exams/grade-stats",
+        ])
+        self.assertIn('href="/admin/dashboard"', response.text)
         rows = {
             exam_id: re.search(
                 rf'<tr data-exam-id="{exam_id}">(.*?)</tr>',
@@ -319,7 +378,7 @@ class AdminServiceTests(unittest.TestCase):
         for exam_id, expected in (
             (1, ["3", "2", "1", "1", "1"]),
             (2, ["0", "0", "0", "0", "0"]),
-            (3, ["0", "Indisponível", "0", "0", "0"]),
+            (3, ["0", "0", "0", "0", "0"]),
         ):
             with self.subTest(exam_id=exam_id):
                 cells = re.findall(
@@ -332,10 +391,18 @@ class AdminServiceTests(unittest.TestCase):
                     for cell in cells
                 ]
                 self.assertEqual(values, expected)
-        self.assertIn(
-            "Indisponível: Presenças",
-            re.sub(r"\s+", " ", rows[3]),
-        )
+
+        def failed_presence(outgoing, timeout):
+            if outgoing.full_url.endswith("/presence-stats"):
+                raise TimeoutError("presence unavailable")
+            return reply(outgoing, timeout)
+
+        with patch("as_app.urlopen", side_effect=failed_presence) as fetch:
+            response = self.client.get("/dashboard")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(re.sub(r"\s+", " ", response.text).count("Indisponível: Presenças"), 3)
+        self.assertRegex(response.text, r'data-metric="complete_pdf_count">\s*1\s*</td>')
 
     def test_internal_student_enrollments_include_only_the_students_exams(self):
         student_id = 2**63 - 1
@@ -408,6 +475,7 @@ class AdminServiceTests(unittest.TestCase):
 
     def test_student_exams_reject_missing_invalid_or_expired_identity(self):
         self.app.config["ADMIN_PROXY_SECRET"] = "test-admin-secret"
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-secret"
         with patch("itsdangerous.timed.time.time", return_value=1):
             expired = self.student_exams_headers(12)
         for headers in ({}, {"Authorization": "Bearer invalid"}, expired, self.student_exams_headers(0)):
@@ -435,7 +503,7 @@ class AdminServiceTests(unittest.TestCase):
             (2, student_id, False),
         ):
             with self.subTest(exam_id=requested_exam, student_id=requested_student):
-                response = self.client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
+                response = self.presence_client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_json()["enrolled"], expected)
                 self.assertEqual(datetime.fromisoformat(response.json["close_attendance_date"]).replace(tzinfo=None), self.exam_start + timedelta(minutes=150))
@@ -452,7 +520,7 @@ class AdminServiceTests(unittest.TestCase):
             (exam_id, 2**63, 400, "invalid_student_id"),
         ):
             with self.subTest(exam_id=requested_exam, student_id=requested_student):
-                response = self.client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
+                response = self.presence_client.get(f"/internal/exams/{requested_exam}/enrollments/{requested_student}")
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.get_json(), {"error": error})
 
@@ -463,7 +531,7 @@ class AdminServiceTests(unittest.TestCase):
         rpc.get_sheet_exam.return_value = {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": "7"}
         route = f"/internal/exams/{exam_id}/sheets/{sheet_id}"
         with patch("as_app.record_service_event") as record_event:
-            response = self.client.get(route)
+            response = self.presence_client.get(route)
         record_event.assert_called_once_with(
             "printing",
             "POST",
@@ -475,12 +543,12 @@ class AdminServiceTests(unittest.TestCase):
         rpc.get_sheet_exam.assert_called_once_with(str(sheet_id))
 
         rpc.get_sheet_exam.return_value["exam_id"] = "2"
-        mismatch = self.client.get(route)
+        mismatch = self.presence_client.get(route)
         self.assertEqual(mismatch.status_code, 422)
         self.assertEqual(mismatch.get_json(), {"error": "sheet_exam_mismatch"})
 
         rpc.get_sheet_exam.return_value.update(exam_id=str(exam_id), course_id="8")
-        mismatch = self.client.get(route)
+        mismatch = self.presence_client.get(route)
         self.assertEqual(mismatch.status_code, 422)
         self.assertEqual(mismatch.get_json(), {"error": "sheet_course_mismatch"})
 
@@ -493,7 +561,7 @@ class AdminServiceTests(unittest.TestCase):
             (exam_id, 2**63, 400, "invalid_sheet_id"),
         ):
             with self.subTest(exam_id=requested_exam, sheet_id=sheet_id):
-                response = self.client.get(f"/internal/exams/{requested_exam}/sheets/{sheet_id}")
+                response = self.presence_client.get(f"/internal/exams/{requested_exam}/sheets/{sheet_id}")
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.get_json(), {"error": error})
         self.default_proxy.__enter__.assert_not_called()
@@ -508,7 +576,7 @@ class AdminServiceTests(unittest.TestCase):
         ):
             with self.subTest(failure=failure):
                 rpc.get_sheet_exam.side_effect = failure
-                response = self.client.get(route)
+                response = self.presence_client.get(route)
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.get_json(), {"error": error})
 
@@ -519,7 +587,7 @@ class AdminServiceTests(unittest.TestCase):
         ):
             with self.subTest(payload=payload):
                 rpc.get_sheet_exam.return_value = payload
-                response = self.client.get(route)
+                response = self.presence_client.get(route)
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.get_json(), {"error": "printing_unavailable"})
 
@@ -568,6 +636,7 @@ class AdminServiceTests(unittest.TestCase):
             session.add(Enrollment(exam_id=exam_id, student_id=10))
 
         self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test")
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-secret"
         url = "http://proxy.test/internal/user/students?course_id=7"
 
         def respond(outgoing, **kwargs):
@@ -711,6 +780,7 @@ class AdminServiceTests(unittest.TestCase):
         }).status_code, 302)
         self.eligibility.side_effect = load_student_eligibility
         self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test/")
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-secret"
         proxy_url = "http://proxy.test/internal/user/eligibility"
         results = [
             {"user_id": "10", "status": "eligible"},
@@ -776,6 +846,7 @@ class AdminServiceTests(unittest.TestCase):
         route = f"/exams/{exam_id}/enroll"
         self.eligibility.side_effect = load_student_eligibility
         self.app.config.update(ADMIN_PROXY_SECRET="test-admin-secret", PROXY_URL="http://proxy.test")
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-secret"
         upstream = io.BytesIO(b'[{"user_id":"20","status":"eligible"}]')
         upstream.status = 200
         upstream.geturl = lambda: "http://proxy.test/internal/user/eligibility"
@@ -1624,20 +1695,23 @@ class AdminServiceTests(unittest.TestCase):
             self.assertEqual(session.scalars(select(Enrollment.student_id).order_by(Enrollment.student_id)).all(), [10, 20, 30, 40])
         restarted = create_app(database_url=self.app.config["DATABASE_URL"], printing_rpc_url="http://printing.test:5003")
         restarted.testing = True
+        restarted.config["ADMIN_PROXY_SECRET"] = "test-admin-proxy-secret"
         try:
+            authenticated = restarted.test_client()
+            authenticated.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-proxy-secret"
             with patch("as_app.ServerProxy", return_value=proxy):
-                response = restarted.test_client().post(f"/exams/{exam_id}/order-printing")
+                response = authenticated.post(f"/exams/{exam_id}/order-printing")
             self.assertEqual(response.status_code, 302)
             remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40"])
             with patch("as_app.ServerProxy", return_value=proxy) as server_proxy:
-                response = restarted.test_client().post(f"/exams/{exam_id}/enroll", data={
+                response = authenticated.post(f"/exams/{exam_id}/enroll", data={
                     "file": (io.BytesIO(b"student_id\n50\n"), "students.csv"),
                 })
                 server_proxy.assert_not_called()
             self.assertEqual(response.status_code, 302)
             remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40"])
             with patch("as_app.ServerProxy", return_value=proxy):
-                self.assertEqual(restarted.test_client().post(f"/exams/{exam_id}/order-printing").status_code, 302)
+                self.assertEqual(authenticated.post(f"/exams/{exam_id}/order-printing").status_code, 302)
             remote.print_exam.assert_called_with(str(exam_id), self.exam_date.isoformat(), TEST_PRINTING_COURSE, ["10", "20", "30", "40", "50"])
         finally:
             restarted.extensions["admin_engine"].dispose()
@@ -1700,7 +1774,9 @@ class AdminServiceTests(unittest.TestCase):
         proxy = MagicMock()
         def printing_response(exam_id_arg, exam_date, course, student_ids):
             if student_ids == ["10"]:
-                response = self.app.test_client().post(f"/exams/{exam_id}/enroll", data={
+                authenticated = self.app.test_client()
+                authenticated.environ_base["HTTP_AUTHORIZATION"] = "Bearer test-admin-proxy-secret"
+                response = authenticated.post(f"/exams/{exam_id}/enroll", data={
                     "file": (io.BytesIO(b"student_id\n20\n"), "students.csv"),
                 })
                 self.assertEqual(response.status_code, 302)
@@ -1848,14 +1924,14 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self.client.post("/exams/schedule", data=custom).status_code, 302)
 
         # Both exams have the same course and start time but different grading scales.
-        metadata = self.client.get("/internal/exams").get_json()
+        metadata = self.correction_client.get("/internal/exams").get_json()
         for exam, maximum, limits in (
             (metadata[0], 19.5, {"1": 4.875, "2": 4.875, "3": 4.875, "4": 4.875}),
             (metadata[1], 200, {"1": 40, "2": 60, "3": 30, "4": 70}),
         ):
             with self.subTest(exam_id=exam["exam_id"]):
                 self.assertEqual(set(exam), {"exam_id", "exam_date", "course_id", "course_name", "end_date", "close_attendance_date"})
-                response = self.client.get(f"/internal/exams/{exam['exam_id']}")
+                response = self.correction_client.get(f"/internal/exams/{exam['exam_id']}")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_json(), {**exam, "max_grade": maximum, "question_max_grades": limits})
 
@@ -1867,7 +1943,7 @@ class AdminServiceTests(unittest.TestCase):
                 course_id=7, course="Algorithms", question_1_max_grade=0.1, question_2_max_grade=0.1,
                 question_3_max_grade=0.1, question_4_max_grade=0.3,
             ))
-        response = self.client.get(f"/internal/exams/{exam_id}")
+        response = self.correction_client.get(f"/internal/exams/{exam_id}")
         self.assertEqual(response.status_code, 200)
         details = response.get_json()
         self.assertEqual(details["exam_id"], str(exam_id))
@@ -1878,7 +1954,7 @@ class AdminServiceTests(unittest.TestCase):
         self.schedule_exam()
         for identifier in ("abc", "01", -1, 0, 2**63, 999):
             with self.subTest(identifier=identifier):
-                response = self.client.get(f"/internal/exams/{identifier}")
+                response = self.correction_client.get(f"/internal/exams/{identifier}")
                 self.assertEqual(response.status_code, 404)
                 self.assertEqual(response.get_json(), {"error": "exam_not_found"})
         self.assertEqual(self.client.post("/internal/exams/1").status_code, 405)

@@ -4,6 +4,9 @@
 # Ficheiros locais gerados pelos serviços
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
 /admin_service/admin.sqlite*
 /correction_service/corrections.sqlite*
 /grades_service/grades.sqlite*
