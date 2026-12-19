@@ -50,6 +50,12 @@ aceita as assinaturas durante 60 segundos.
 | `/internal/exams/<exam_id>/release-state` | GET | Servir ao Grades o estado de publicação e revisão do exame/caderno. |
 | `/internal/exams/<exam_id>/sheets/<sheet_id>/review-request` | POST | Registar, a pedido do Grades, uma revisão do próprio aluno. |
 | `/internal/exams/<exam_id>/sheets/<sheet_id>/correction.pdf` | GET | Servir ao Grades as quatro respostas anonimizadas com as classificações e comentários finais. |
+| `/internal/exams/<exam_id>/scan-stats` | GET | E01: devolver ao Admin as contagens de PDFs completos e assinalados para revisão. |
+
+O endpoint E01 exige a autorização assinada de administrador usada pelas outras
+rotas administrativas. Conta cada PDF uma vez: `complete_pdf_count` inclui
+registos sem problemas de revisão; `missing_pages_pdf_count` inclui registos
+assinalados para revisão por página em falta ou outro problema da digitalização.
 
 A página inicial usa contagens reais da base de dados, calculadas por
 `get_correction_summary()`, e apresenta atalhos para as funcionalidades do serviço.

@@ -26,6 +26,7 @@ with patch.dict(os.environ, {"ADMIN_DATABASE_URL": "sqlite:///:memory:"}):
         TimeoutSafeTransport,
         TimeoutTransport,
         create_app,
+            load_exam_statistics,
         load_student_eligibility,
         record_service_event,
     )
@@ -166,6 +167,175 @@ class AdminServiceTests(unittest.TestCase):
                 (exam_id, "2030-07-15T15:00:00+01:00", "8", "Matemática A"),
             )
         ])
+
+    def test_exam_statistics_aggregate_service_counts_and_preserve_credentials(self):
+        self.schedule_exam()
+        session_factory = self.app.extensions["admin_session_factory"]
+        with session_factory.begin() as session:
+            session.add_all(Enrollment(exam_id=1, student_id=student_id) for student_id in (101, 102, 103))
+        self.app.config.update(
+            EXAM_PRESENCE_URL="http://presence.test",
+            EXAM_PRESENCE_PROXY_SECRET="presence-secret",
+            CORRECTION_URL="http://correction.test",
+            CORRECTION_PROXY_SECRET="correction-secret",
+            GRADES_URL="http://grades.test",
+            GRADES_CORRECTION_SECRET="grades-secret",
+        )
+        responses = {
+            "presence-stats": {"present_count": 2},
+            "scan-stats": {"complete_pdf_count": 3, "missing_pages_pdf_count": 1},
+            "grade-stats": {"corrected_sheet_count": 2},
+        }
+        requests = []
+
+        def service_reply(outgoing, timeout):
+            requests.append(outgoing)
+            suffix = next(key for key in responses if key in outgoing.full_url)
+            response = io.BytesIO(json.dumps(responses[suffix]).encode())
+            response.status = 200
+            response.geturl = lambda: outgoing.full_url
+            return response
+
+        with patch("as_app.urlopen", side_effect=service_reply):
+            with self.app.app_context():
+                statistics = load_exam_statistics(1)
+                repeated = load_exam_statistics(1)
+
+        expected = {
+            "exam_id": "1",
+            "enrolled_count": 3,
+            "present_count": 2,
+            "complete_pdf_count": 3,
+            "missing_pages_pdf_count": 1,
+            "corrected_sheet_count": 2,
+            "unavailable_sources": [],
+        }
+        self.assertEqual(statistics, expected)
+        self.assertEqual(repeated, expected)
+        self.assertEqual(len(requests), 6)
+        headers = {request.full_url.rsplit("/", 1)[-1]: request.get_header("Authorization") for request in requests[:3]}
+        self.assertEqual(headers["presence-stats"], "Bearer presence-secret")
+        self.assertEqual(headers["grade-stats"], "Bearer grades-secret")
+        correction_token = headers["scan-stats"].removeprefix("Bearer ")
+        self.assertEqual(
+            URLSafeTimedSerializer(
+                "correction-secret", salt="correction.administrator",
+            ).loads(correction_token, max_age=60),
+            "1",
+        )
+
+    def test_exam_statistics_marks_an_unavailable_source_without_faking_zero(self):
+        self.schedule_exam()
+        self.app.config.update(
+            EXAM_PRESENCE_URL="http://presence.test",
+            EXAM_PRESENCE_PROXY_SECRET="presence-secret",
+            CORRECTION_URL="http://correction.test",
+            CORRECTION_PROXY_SECRET="correction-secret",
+            GRADES_URL="http://grades.test",
+            GRADES_CORRECTION_SECRET="grades-secret",
+        )
+
+        def service_reply(outgoing, timeout):
+            response = io.BytesIO(b'{"present_count":1}')
+            response.status = 503 if "scan-stats" in outgoing.full_url else 200
+            response.geturl = lambda: outgoing.full_url
+            if "grade-stats" in outgoing.full_url:
+                response = io.BytesIO(b'{"corrected_sheet_count":1}')
+                response.status = 200
+                response.geturl = lambda: outgoing.full_url
+            return response
+
+        with patch("as_app.urlopen", side_effect=service_reply):
+            with self.app.app_context():
+                statistics = load_exam_statistics(1)
+
+        self.assertEqual(statistics["enrolled_count"], 0)
+        self.assertEqual(statistics["present_count"], 1)
+        self.assertIsNone(statistics["complete_pdf_count"])
+        self.assertIsNone(statistics["missing_pages_pdf_count"])
+        self.assertEqual(statistics["corrected_sheet_count"], 1)
+        self.assertEqual(statistics["unavailable_sources"], ["correction"])
+
+    def test_exam_statistics_reject_boolean_exam_id(self):
+        self.schedule_exam()
+        with self.app.app_context():
+            with self.assertRaisesRegex(ValueError, "invalid_exam_id"):
+                load_exam_statistics(True)
+
+    def test_dashboard_lists_each_exam_and_marks_an_unavailable_source(self):
+        self.schedule_exam()
+        self.schedule_exam()
+        self.schedule_exam()
+        with self.app.extensions["admin_session_factory"].begin() as session:
+            session.add_all(
+                Enrollment(exam_id=1, student_id=student_id)
+                for student_id in (101, 102, 103)
+            )
+        statistics = {
+            1: {
+                "enrolled_count": 3,
+                "present_count": 2,
+                "complete_pdf_count": 1,
+                "missing_pages_pdf_count": 1,
+                "corrected_sheet_count": 1,
+                "unavailable_sources": [],
+            },
+            2: {
+                "enrolled_count": 0,
+                "present_count": 0,
+                "complete_pdf_count": 0,
+                "missing_pages_pdf_count": 0,
+                "corrected_sheet_count": 0,
+                "unavailable_sources": [],
+            },
+            3: {
+                "enrolled_count": 0,
+                "present_count": None,
+                "complete_pdf_count": 0,
+                "missing_pages_pdf_count": 0,
+                "corrected_sheet_count": 0,
+                "unavailable_sources": ["exam_presence"],
+            },
+        }
+
+        with patch("as_app.load_exam_statistics", side_effect=statistics.get) as load_statistics:
+            response = self.client.get("/dashboard", headers={"X-Forwarded-Prefix": "/admin"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("<h2 id=\"exam-statistics-title\">", response.text)
+        self.assertIn('href="/admin/dashboard">Estatísticas por exame</a>', response.text)
+        self.assertEqual(
+            [call.args for call in load_statistics.call_args_list],
+            [(1,), (2,), (3,)],
+        )
+        rows = {
+            exam_id: re.search(
+                rf'<tr data-exam-id="{exam_id}">(.*?)</tr>',
+                response.text,
+                re.DOTALL,
+            ).group(1)
+            for exam_id in (1, 2, 3)
+        }
+        for exam_id, expected in (
+            (1, ["3", "2", "1", "1", "1"]),
+            (2, ["0", "0", "0", "0", "0"]),
+            (3, ["0", "Indisponível", "0", "0", "0"]),
+        ):
+            with self.subTest(exam_id=exam_id):
+                cells = re.findall(
+                    r'<td data-metric="[^"]+">(.*?)</td>',
+                    rows[exam_id],
+                    re.DOTALL,
+                )
+                values = [
+                    re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", cell)).strip()
+                    for cell in cells
+                ]
+                self.assertEqual(values, expected)
+        self.assertIn(
+            "Indisponível: Presenças",
+            re.sub(r"\s+", " ", rows[3]),
+        )
 
     def test_internal_student_enrollments_include_only_the_students_exams(self):
         student_id = 2**63 - 1

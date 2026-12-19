@@ -109,23 +109,29 @@ O botão «Registar presença» envia o Cartão de Cidadão, o identificador da 
 
 ### Exam Presence, Correction e Grades
 
-As operações de estatísticas E01 nesta tabela são propostas e ainda não estão implementadas.
-
-| Destino e operação proposta | Chamador autorizado | Pedido | Resposta |
+| Destino e operação | Chamador autorizado | Pedido | Resposta |
 | --- | --- | --- | --- |
 | Exam Presence · `GET /internal/exams/{exam_id}/students/{student_id}/presence` (D13) | Grades com `EXAM_PRESENCE_PROXY_SECRET` | IDs positivos de 64 bits na rota | `200` com `sheet_id` apenas, sem número civil; `404 presence_not_found` sem entrega; `400 invalid_request`, `403 forbidden` ou `503 presence_unavailable` para pedido inválido, credencial recusada ou segredo indisponível. |
 | Exam Presence · `GET /internal/exams/{exam_id}/delivered-sheets` | Correction com `EXAM_PRESENCE_PROXY_SECRET` | Exame na rota | `200` com `sheet_ids` (lista de IDs em texto). |
-| Exam Presence · `GET /internal/exams/{exam_id}/presence-stats` (E01) | Admin | `exam_id` na rota | `present_count`, número de alunos com presença confirmada. |
+| Exam Presence · `GET /internal/exams/{exam_id}/presence-stats` (E01) | Admin com `EXAM_PRESENCE_PROXY_SECRET` | `exam_id` na rota | `200` com `present_count`, número de alunos com presença confirmada; `400 invalid_request`, `403 forbidden` ou `503 service_unavailable` conforme a validação/autenticação. |
 | Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade` (D10 e D11) | Correction com credencial `GRADES_CORRECTION_SECRET` | Referência na rota, `grade` como pontos numéricos já convertidos da percentagem do professor e `revision` positiva como texto decimal | `204` após gravação, repetição idêntica ou receção de uma revisão mais antiga. A mesma revisão com valor diferente dá `409 revision_conflict`. |
 | Grades · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/result` (D12) | Chamador interno com credencial `GRADES_CORRECTION_SECRET` | IDs positivos de 64 bits na rota; sem corpo | `200` com `status`, `missing_questions` e `total_grade`. O total só existe quando Q1–Q4 estão guardadas; zero conta como nota. `400 invalid_request` para IDs inválidos, `403 forbidden` para credencial recusada, `503 service_unavailable` sem segredo e `422 grade_total_overflow` se a soma não for finita. |
 | Grades · `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/review` | Correction com `GRADES_CORRECTION_SECRET` | `{ "grades": [{ "question_number": 1, "grade": 12.5 }, ...] }`, exatamente Q1–Q4 | Atualiza as quatro notas e incrementa as revisões numa transação. `204` para gravação ou repetição idêntica; `400 invalid_request`, `403 forbidden`, `409 grades_incomplete`, `409 review_conflict` ou `503 service_unavailable`. |
 | Correction · `GET /internal/exams/{exam_id}/release-state` | Grades com `GRADES_CORRECTION_SECRET` | `sheet_id` opcional na query string | Estado de publicação, indicador booleano `unavailable`, prazo de revisão e, se enviado o caderno, disponibilidade/estado do pedido. |
 | Correction · `POST /internal/exams/{exam_id}/sheets/{sheet_id}/review-request` | Grades com `GRADES_CORRECTION_SECRET` | `Corpo vazio`; o Grades deriva o caderno da presença autenticada | Regista um pedido do aluno. `409 review_not_available` fora do prazo ou sem quatro correções prontas; `409 review_already_requested` para um pedido existente; `400 invalid_request`, `403 forbidden` ou `503` conforme a validação/autenticação. |
 | Correction · `GET /internal/exams/{exam_id}/sheets/{sheet_id}/correction.pdf` (D13) | Grades com `GRADES_CORRECTION_SECRET`, após confirmar inscrição, presença e notas completas | `exam_id`, `sheet_id` na rota e `version` na consulta | `200 application/pdf`, quatro páginas com respostas anonimizadas, classificações e comentários finais. O Grades indica `version=original` ou `version=review` conforme as notas publicadas; a versão revista usa o PDF preparado antes do envio do lote. `404` sem caderno completo, `409` se alguma correção não estiver avaliada/sincronizada, `422` se um comentário não couber, `403` com credencial recusada ou `503` sem segredo. |
-| Correction · `GET /internal/exams/{exam_id}/scan-stats` (E01) | Admin | `exam_id` na rota | `complete_pdf_count` e `missing_pages_pdf_count`, por ficheiro distinto. Um ficheiro com falta confirmada conta uma vez. |
-| Grades · `GET /internal/exams/{exam_id}/grade-stats` (E01) | Admin | `exam_id` na rota | `corrected_sheet_count`, número de cadernos com as quatro notas confirmadas. Zero é uma nota válida. |
+| Correction · `GET /internal/exams/{exam_id}/scan-stats` (E01) | Admin com token assinado de administrador (`CORRECTION_PROXY_SECRET`) | `exam_id` na rota | `200` com `complete_pdf_count` e `missing_pages_pdf_count`, contagens por PDF distinto. A segunda conta PDFs assinalados para revisão por página em falta ou outro problema da digitalização; `400 invalid_request`, `403 forbidden` ou `503 service_unavailable` conforme a validação/autenticação. |
+| Grades · `GET /internal/exams/{exam_id}/grade-stats` (E01) | Admin com `GRADES_CORRECTION_SECRET` | `exam_id` na rota | `200` com `corrected_sheet_count`, número de cadernos com as quatro notas guardadas. Zero é uma nota válida; `400 invalid_request`, `403 forbidden` ou `503 service_unavailable` conforme a validação/autenticação. |
 
 O grupo usa o `student_id` como referência do aluno nas APIs e na chave da presença. A C03 guarda também o número civil na tabela de presenças, conforme o §2.6.1.
+
+O Admin agrega as inscrições locais e estas três respostas através de
+`load_exam_statistics(exam_id)`. O resultado contém `exam_id`,
+`enrolled_count`, `present_count`, `complete_pdf_count`,
+`missing_pages_pdf_count`, `corrected_sheet_count` e `unavailable_sources`.
+Uma contagem cuja fonte não respondeu é `null` e a fonte é indicada em
+`unavailable_sources`; não é apresentada como zero. Os endpoints são internos
+e de leitura, não criam nem alteram registos.
 
 Em PR_2, o Correction verifica primeiro se a resposta pertence ao professor. Ao abrir o formulário, ao confirmar a gravação e em cada submissão, consulta o detalhe do exame no Admin. O número da pergunta guardado na resposta determina a chave em `question_max_grades`. O professor introduz uma percentagem de 0 a 100; o Correction converte-a em pontos multiplicando pela cotação dessa pergunta e dividindo por 100. Se a consulta falhar ou a escala for incoerente, devolve `503`. Uma percentagem inválida devolve o formulário com a mensagem de validação e estado `200`. Em ambos os casos, a submissão fica por gravar e o Correction não envia a nota ao Grades.
 

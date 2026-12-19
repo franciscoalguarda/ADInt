@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
 
@@ -699,6 +699,27 @@ def create_app(database_url=None):
                     row.revision += 1
                     row.reviewed = True
         return "", 204
+
+    @app.get("/internal/exams/<int:exam_id>/grade-stats")
+    def get_exam_grade_stats(exam_id):
+        access_error = correction_access_error()
+        if access_error is not None:
+            return access_error
+        if not 1 <= exam_id <= MAX_IDENTIFIER or request.args or request.get_data():
+            return jsonify(error="invalid_request"), 400
+
+        completed_sheets = select(QuestionGrade.sheet_id).where(
+            QuestionGrade.exam_id == exam_id,
+        ).group_by(QuestionGrade.sheet_id).having(
+            func.count(QuestionGrade.question_number) == 4,
+        ).subquery()
+        with Session() as session:
+            corrected_sheet_count = session.scalar(
+                select(func.count()).select_from(completed_sheets)
+            )
+        response = jsonify(corrected_sheet_count=corrected_sheet_count)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/internal/exams/<int(signed=True):exam_id>/sheets/<int(signed=True):sheet_id>/result")
     def get_sheet_grade_result(exam_id, sheet_id):

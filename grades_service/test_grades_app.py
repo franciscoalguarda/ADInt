@@ -117,6 +117,43 @@ class GradesServiceTests(unittest.TestCase):
                 for question, grade in enumerate((1, 2.5, 0, 10), start=1)
             ])
 
+    def test_internal_grade_stats_count_distinct_sheets_with_all_four_grades(self):
+        with self.session_factory.begin() as session:
+            session.add_all([
+                QuestionGrade(
+                    exam_id=42, sheet_id=701, question_number=question,
+                    grade=0 if question == 1 else question, revision=1,
+                )
+                for question in range(1, 5)
+            ])
+            session.add_all([
+                QuestionGrade(
+                    exam_id=42, sheet_id=702, question_number=question,
+                    grade=question, revision=1,
+                )
+                for question in range(1, 4)
+            ])
+            session.add_all([
+                QuestionGrade(
+                    exam_id=43, sheet_id=703, question_number=question,
+                    grade=question, revision=1,
+                )
+                for question in range(1, 5)
+            ])
+
+        path = "/internal/exams/42/grade-stats"
+        unauthorized = self.client.get(path)
+        self.assertEqual(unauthorized.status_code, 403)
+        self.assertEqual(
+            self.client.get(path, headers=self.headers).get_json(),
+            {"corrected_sheet_count": 1},
+        )
+        self.assertEqual(
+            self.client.get("/internal/exams/44/grade-stats", headers=self.headers).get_json(),
+            {"corrected_sheet_count": 0},
+        )
+        self.assertEqual(self.client.get(path + "?unexpected=1", headers=self.headers).status_code, 400)
+
     def test_revision_rules_are_idempotent_and_preserve_newest_grade(self):
         self.assertEqual(self.put_grade({"grade": 8.5, "revision": "0001"}).status_code, 204)
         self.assertEqual(self.put_grade({"grade": 8.5, "revision": "1"}).status_code, 204)

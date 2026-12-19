@@ -60,6 +60,7 @@ app = Flask(__name__)
 DATABASE_FILE = Path(__file__).resolve().with_name("proxy.sqlite")
 app.config.from_mapping(
     DATABASE_URL=os.environ.get("PROXY_DATABASE_URL", f"sqlite:///{DATABASE_FILE.as_posix()}"),
+    PROXY_HOST=os.environ.get("PROXY_HOST", "127.0.0.1"),
     USER_SERVICE_URL=os.environ.get("PROXY_USER_SERVICE_URL", "http://127.0.0.1:5001"),
     ADMIN_SERVICE_URL=os.environ.get("PROXY_ADMIN_SERVICE_URL", "http://127.0.0.1:5002"),
     PRINTING_SERVICE_URL=os.environ.get("PROXY_PRINTING_SERVICE_URL", "http://127.0.0.1:5003"),
@@ -262,6 +263,7 @@ FORWARDED_ROUTES = {
     "enrollments_success": ("admin", "/enrollments/success"),
     "order_printing": ("admin", "/exams/{exam_id}/order-printing"),
     "printing_order_success": ("admin", "/exams/printing/success"),
+    "exam_statistics": ("admin", "/dashboard"),
     "list_printed_exams": ("printing", "/exams"),
     "view_printed_exam": ("printing", "/exams/{exam_id}/pdf"),
     "save_printed_exam": ("printing", "/exams/{exam_id}/pdf/save"),
@@ -1019,5 +1021,9 @@ def http_error(error):
     return response
 
 
+def run_proxy():
+    app.run(host=app.config["PROXY_HOST"], port=5000)
+
+
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000)
+    run_proxy()

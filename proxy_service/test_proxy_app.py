@@ -572,6 +572,7 @@ class ProxySessionTests(unittest.TestCase):
 
         with (
             patch.dict(proxy_app.app.config, {
+                "ADMIN_SERVICE_URL": "http://admin.test",
                 "GRADES_SERVICE_URL": "http://grades.test",
                 "GRADES_PROXY_SECRET": "test-grades-proxy-secret",
             }),
@@ -584,11 +585,17 @@ class ProxySessionTests(unittest.TestCase):
                     for method, path, allowed_roles in cases:
                         with self.subTest(role=role, method=method, path=path):
                             response = client.open(path, method=method)
-                            expected = (
-                                200 if path.startswith("/grades/") and role in allowed_roles
-                                else 501 if role in allowed_roles else 403
-                            )
+                            expected = 200 if role in allowed_roles else 403
                             self.assertEqual(response.status_code, expected)
+
+    def test_proxy_listener_uses_the_configured_host(self):
+        with (
+            patch.dict(proxy_app.app.config, {"PROXY_HOST": "192.168.1.20"}),
+            patch.object(proxy_app.app, "run") as run,
+        ):
+            proxy_app.run_proxy()
+
+        run.assert_called_once_with(host="192.168.1.20", port=5000)
 
     def test_portal_operations_check_the_selected_role_not_all_assigned_roles(self):
         self.assertEqual(self.login(self.client).status_code, 303)
@@ -740,6 +747,28 @@ class ProxySessionTests(unittest.TestCase):
         forward.assert_called_once()
         upstream_request = forward.call_args.args[0]
         self.assertEqual(upstream_request.full_url, "http://admin.example:5002/")
+        self.assertEqual(upstream_request.get_method(), "GET")
+        self.assertEqual(upstream_request.get_header("X-forwarded-prefix"), "/admin")
+
+    def test_administrator_can_open_exam_statistics_dashboard_through_portal(self):
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        dashboard = b'<h2>Estatisticas por exame</h2>'
+        upstream = io.BytesIO(dashboard)
+        upstream.status = 200
+        upstream.headers = {"Content-Type": "text/html; charset=utf-8"}
+
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.dict(proxy_app.app.config, {"ADMIN_SERVICE_URL": "http://admin.example:5002"}),
+            patch.object(proxy_app.service_http, "open", return_value=upstream) as forward,
+        ):
+            response = self.client.get("/admin/dashboard")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, dashboard)
+        forward.assert_called_once()
+        upstream_request = forward.call_args.args[0]
+        self.assertEqual(upstream_request.full_url, "http://admin.example:5002/dashboard")
         self.assertEqual(upstream_request.get_method(), "GET")
         self.assertEqual(upstream_request.get_header("X-forwarded-prefix"), "/admin")
 

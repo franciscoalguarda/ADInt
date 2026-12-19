@@ -1776,6 +1776,31 @@ def create_app(database_url=None):
             return None
         return max(published_at, incident.last_synced_at or published_at)
 
+    @app.get("/internal/exams/<int:exam_id>/scan-stats")
+    def exam_scan_stats(exam_id):
+        if not 0 < exam_id <= 2**63 - 1 or request.args or request.get_data():
+            return jsonify(error="invalid_request"), 400
+
+        with Session() as session:
+            complete_pdf_count = session.scalar(
+                select(func.count()).select_from(ExamCorrectionPdf).where(
+                    ExamCorrectionPdf.exam_id == exam_id,
+                    ExamCorrectionPdf.needs_review.is_(False),
+                )
+            )
+            missing_pages_pdf_count = session.scalar(
+                select(func.count()).select_from(ExamCorrectionPdf).where(
+                    ExamCorrectionPdf.exam_id == exam_id,
+                    ExamCorrectionPdf.needs_review.is_(True),
+                )
+            )
+        response = jsonify(
+            complete_pdf_count=complete_pdf_count,
+            missing_pages_pdf_count=missing_pages_pdf_count,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.get("/internal/exams/<int:exam_id>/release-state")
     def student_release_state(exam_id):
         if not 0 < exam_id <= 2**63 - 1 or set(request.args) - {"sheet_id"}:

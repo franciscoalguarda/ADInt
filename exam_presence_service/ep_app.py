@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, jsonify, render_template, request
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
@@ -367,6 +367,24 @@ def delivered_sheets(exam_id):
             StudentExamAttendance.exam_id == exam_id,
         ).order_by(StudentExamAttendance.sheet_id)).all()
     response = jsonify(sheet_ids=[str(sheet_id) for sheet_id in sheets])
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/internal/exams/<int:exam_id>/presence-stats")
+def presence_stats(exam_id):
+    if error := proxy_access_error():
+        return error
+    if not 0 < exam_id <= MAX_IDENTIFIER or request.get_data():
+        return jsonify(error="invalid_request"), 400
+
+    with Session() as session:
+        present_count = session.scalar(
+            select(func.count()).select_from(StudentExamAttendance).where(
+                StudentExamAttendance.exam_id == exam_id,
+            )
+        )
+    response = jsonify(present_count=present_count)
     response.headers["Cache-Control"] = "no-store"
     return response
 

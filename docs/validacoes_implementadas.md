@@ -127,6 +127,16 @@ Uma página sem identificação inequívoca deixa as respostas de todo o lote em
 | Guardar a entrega | Uma associação nova devolve `201`. Uma repetição idêntica devolve `200` com o registo original. Se o aluno já tiver outro caderno no mesmo exame, devolve `409 student_already_has_sheet`. Se o caderno já estiver associado a outra presença, devolve `409 sheet_already_assigned`. Um erro operacional da base de dados dá `503 attendance_unavailable`. A resposta de sucesso contém os IDs e a data de registo UTC, omite o número civil e inclui `Cache-Control: no-store`. [Gravação e conflitos](../exam_presence_service/ep_app.py#L212) · [Testes de confirmação](../exam_presence_service/test_ep_app.py#L248) · [Testes de conflitos](../exam_presence_service/test_ep_app.py#L303) |
 | Restrições da base de dados | A tabela exige IDs inteiros positivos para exame, aluno e caderno, um número civil de oito algarismos ASCII e uma data/hora de registo, gerada pela base por omissão. `(exam_id, student_id)` é a chave da presença. `sheet_id` é único em toda a tabela, limitando cada caderno a um titular. [Modelo de presença](../exam_presence_service/exam_presence_data.py#L9) |
 
+**Ensaio móvel pela LAN.** Em Android Chrome, com o telemóvel na mesma rede
+privada do computador servidor, foi possível iniciar sessão como Vigilante,
+ler o QR e registar a presença pelo Proxy. O pedido chegou ao Exam Presence
+como `POST /api/presences` e devolveu `201`; a base de teste ficou com uma
+presença para o exame, sem duplicados. Apenas o Proxy ficou acessível pela LAN;
+os serviços de aplicação continuaram no computador servidor. O formulário
+permite escolher uma imagem ou usar a câmara, sem forçar a opção de captura.
+Este ensaio não cobriu scanner físico nem a execução dos serviços em máquinas
+separadas.
+
 ## Grades Service — Notas por questão
 
 **Limite atual da validação.** Se a Q2 valer 60 pontos, o Correction recusa uma nota de 65 e mantém a correção anterior. O Grades ainda não consulta a cotação no Admin. Se receber diretamente um pedido interno autenticado com 65 e uma revisão mais recente, aceita a nota e substitui a anterior. [Verificação no Correction](../correction_service/cs_app.py#L350) · [Verificação no Grades](../grades_service/grades_app.py#L121)
@@ -143,7 +153,36 @@ O Correction envia a nota depois de a guardar localmente. Só uma resposta `204`
 
 O reenvio em lote exige o papel de administrador. Usa as notas e revisões pendentes na base de dados e continua disponível após reiniciar os serviços. Um conflito numa revisão deixa essa nota pendente e permite enviar as restantes. Se a ligação falhar, as notas por confirmar continuam disponíveis para uma nova tentativa. [Reenvio](../correction_service/cs_app.py#L620)
 
-Se existir uma nota pendente de um caderno regular na data agendada, a publicação fica adiada até à confirmação da última sincronização. Um caderno com ocorrência por resolver apresenta «Resultado indisponível»; uma recuperação posterior permite publicar o seu resultado individualmente. Os sete dias para pedir revisão contam desde essa publicação efetiva. [Testes de publicação](../correction_service/test_cs_app.py)
+Se existir uma nota pendente de um caderno regular na data agendada, a publicação fica adiada até à confirmação da última sincronização. Depois do fecho das presenças, o Correction consulta as entregas efetivas: um caderno entregue mas ainda sem digitalização bloqueia o agendamento até o administrador registar uma ocorrência. Assim, os restantes resultados podem ser publicados sem cancelar a publicação. O aluno vê «Resultado indisponível» para o caderno com ocorrência. Se este for recuperado depois da publicação, o administrador pode digitalizá-lo, as quatro questões podem ser corrigidas e sincronizadas, e o resultado fica disponível individualmente; os sete dias para pedir revisão começam nessa publicação efetiva. O teste `test_publication_allows_confirmed_missing_sheet_and_later_recovers_only_that_sheet` cobre o bloqueio, a ocorrência e a recuperação. [Teste de publicação](../correction_service/test_cs_app.py#L2354)
+
+O percurso também foi validado em memória através das aplicações do Proxy e do Correction: ocorrência e agendamento pelo portal, upload do caderno recuperado e correção das quatro questões pelo portal, confirmando a publicação individual. Admin, Exam Presence e Grades foram simulados; não foi usado scanner físico nem foram iniciados os oito serviços como processos separados.
+
+## Estatísticas por exame (E01)
+
+| Contagem | Regra validada |
+| --- | --- |
+| Inscritos | Número de inscrições do exame na base local do Admin. |
+| Presenças | Presenças confirmadas para o exame no Exam Presence. |
+| PDFs completos e por rever | Cada registo de PDF do Correction conta uma vez. `needs_review=False` conta como completo; `needs_review=True` conta em `missing_pages_pdf_count` e inclui páginas em falta ou outros problemas de digitalização que exigem revisão. |
+| Cadernos corrigidos | Cadernos distintos do exame com as quatro notas Q1–Q4 guardadas. Uma nota zero conta como nota existente. |
+
+O Admin valida cada resposta interna e agrega as três fontes remotas com as
+inscrições locais. As consultas são somente de leitura. Se uma fonte falhar ou
+devolver dados inválidos, a contagem correspondente é `null` e o nome da fonte
+surge em `unavailable_sources`; o erro não é mascarado como zero. Os testes
+verificam autorização, contagens por exame, PDFs distintos, notas zero e
+indisponibilidade parcial. [Agregador e testes do Admin](../admin_service/as_app.py) · [Testes do Exam Presence](../exam_presence_service/test_ep_app.py) · [Testes do Correction](../correction_service/test_cs_app.py) · [Testes do Grades](../grades_service/test_grades_app.py) · [Contratos](contratos_servicos_parte2.md)
+
+### Dashboard E02
+
+A página `/dashboard` do Admin (exposta pelo Proxy em `/admin/dashboard`)
+apresenta uma linha por exame, ordenada pela data e pelo identificador,
+incluindo exames sem inscrições e sem atividade nos outros serviços. Mostra as
+cinco contagens E01; quando uma fonte falha, os campos
+respetivos mostram «Indisponível» e a coluna de fontes identifica o serviço. O
+teste `test_dashboard_lists_each_exam_and_marks_an_unavailable_source` compara
+as cinco contagens para um exame com valores conhecidos e outro sem dados e
+verifica separadamente a sinalização de uma fonte indisponível. [Dashboard e teste](../admin_service/test_as_app.py) · [Template](../admin_service/templates/examStatistics.html)
 
 ## Log Service — Registo de eventos
 

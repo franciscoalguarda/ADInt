@@ -63,7 +63,9 @@ class PresencePageTests(unittest.TestCase):
         self.assertIn('action="/portal/logout"', response.text)
         self.assertIn('id="presence-form" class="ui form" method="post" action="/portal/exam-presence/api/presences"', response.text)
         self.assertIn('name="civil_id_number"', response.text)
-        self.assertIn('accept="image/*" capture="environment"', response.text)
+        self.assertIn('Fotografar ou escolher uma imagem do QR da capa', response.text)
+        self.assertIn('accept="image/*"', response.text)
+        self.assertNotIn('capture="environment"', response.text)
         self.assertIn('name="qr" type="hidden"', response.text)
         self.assertIn('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', response.text)
 
@@ -359,6 +361,32 @@ class AttendancePersistenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ep_app.DeliveryValidationError, reason):
                     ep_app.save_attendance(self.attendance(student_id=18, sheet_id=703, civil_id_number="02345678"), start, close)
             self.assertEqual(client.get(path, headers=headers).json, {"sheet_ids": ["702"]})
+
+    def test_presence_stats_requires_proxy_secret_and_counts_distinct_attendances(self):
+        self.save(self.attendance(exam_id=42, student_id=17, sheet_id=702))
+        self.save(self.attendance(exam_id=42, student_id=18, sheet_id=703, civil_id_number="02345678"))
+        self.save(self.attendance(exam_id=43, student_id=19, sheet_id=704, civil_id_number="03456789"))
+        client = ep_app.app.test_client()
+        path = "/internal/exams/42/presence-stats"
+        headers = {"Authorization": "Bearer test-proxy-secret"}
+
+        with patch.dict(ep_app.app.config, {"EXAM_PRESENCE_PROXY_SECRET": "test-proxy-secret"}):
+            unauthorized = client.get(path)
+            self.assertEqual(unauthorized.status_code, 403)
+
+            response = client.get(path, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {"present_count": 2})
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+            empty = client.get("/internal/exams/44/presence-stats", headers=headers)
+            self.assertEqual(empty.get_json(), {"present_count": 0})
+
+            invalid = client.get("/internal/exams/0/presence-stats", headers=headers)
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(invalid.get_json(), {"error": "invalid_request"})
+            with_body = client.get(path, headers=headers, data=b"unexpected")
+            self.assertEqual(with_body.status_code, 400)
 
     def test_concurrent_retries_and_conflicting_assignments_create_one_record_each(self):
         def persist_together(deliveries):

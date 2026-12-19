@@ -120,6 +120,51 @@ class CorrectionServiceTests(unittest.TestCase):
         ):
             self.assertIn(field, {column["name"] for column in schema.get_columns(table)})
 
+    def test_internal_scan_stats_count_each_complete_or_incomplete_pdf_once(self):
+        with self.session_factory.begin() as session:
+            session.add_all([
+                ExamCorrectionPdf(
+                    exam_id=81001, filename="complete.pdf", pdf_file=b"complete",
+                    sheets=[
+                        ScannedSheet(sheet_id=41, ready=True, review_issues=[]),
+                        ScannedSheet(sheet_id=42, ready=True, review_issues=[]),
+                    ],
+                ),
+                ExamCorrectionPdf(
+                    exam_id=81001, filename="incomplete.pdf", pdf_file=b"incomplete",
+                    needs_review=True,
+                    review_issues=[{"reason": "missing_page_qr", "details": {"pdf_page": 9}}],
+                    sheets=[
+                        ScannedSheet(sheet_id=43, ready=False, review_issues=[]),
+                        ScannedSheet(sheet_id=44, ready=False, review_issues=[]),
+                    ],
+                ),
+                ExamCorrectionPdf(
+                    exam_id=81001, filename="unidentified.pdf", pdf_file=b"unidentified",
+                    needs_review=True,
+                    review_issues=[{"reason": "missing_page_qr", "details": {"pdf_page": 1}}],
+                ),
+                ExamCorrectionPdf(
+                    exam_id=81002, filename="other-exam.pdf", pdf_file=b"other",
+                    sheets=[ScannedSheet(sheet_id=45, ready=True, review_issues=[])],
+                ),
+            ])
+
+        path = "/internal/exams/81001/scan-stats"
+        unauthorized = self.app.test_client().get(path)
+        self.assertEqual(unauthorized.status_code, 403)
+
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "complete_pdf_count": 1,
+            "missing_pages_pdf_count": 2,
+        })
+
+        invalid = self.client.get(path + "?unexpected=1")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.get_json(), {"error": "invalid_request"})
+
     def signed_client(self, salt=correction_service.ADMIN_TOKEN_SALT, user_id=1000, *, app=None):
         app = app or self.app
         token = URLSafeTimedSerializer(app.config["CORRECTION_PROXY_SECRET"], salt=salt).dumps(str(user_id))

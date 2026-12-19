@@ -72,6 +72,54 @@ Usar as três janelas configuradas acima para o Proxy, o Exam Presence e o Grade
 | Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
 | Log Service (F01–F03) | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
 
+### Testar a partir de outros dispositivos
+
+O enunciado (§§1.4 e 2.8) define o Proxy como a entrada normal: os utilizadores
+acedem ao Proxy, que autentica, verifica o papel e encaminha os pedidos. Os
+serviços são internos; podem estar no mesmo computador ou distribuídos por
+servidores diferentes. Na execução local, todos os serviços escutam em
+`127.0.0.1`.
+
+Para testar um telemóvel ou outro computador na mesma rede, mantém os serviços
+no computador servidor e expõe apenas o Proxy na interface privada da LAN.
+Na janela do Proxy, define o IP privado desse computador antes de o iniciar:
+
+```powershell
+$env:PROXY_HOST = "192.168.1.20"
+.\venv\Scripts\python.exe proxy_service\proxy_app.py
+```
+
+Substitui o exemplo pelo IP real do servidor e permite no firewall apenas o
+acesso dos dispositivos de teste à porta TCP `5000`. Não abras as portas dos
+outros serviços (`5001`–`5007`) aos utilizadores regulares; mantêm-se em
+`127.0.0.1`. A exceção prevista para o superutilizador é o User Service: se for
+necessário aceder-lhe remotamente, restringe a porta `5001` ao dispositivo
+desse utilizador. Se os serviços forem distribuídos por vários computadores,
+usa uma rede privada e regras de firewall que permitam apenas as chamadas entre
+serviços necessárias.
+
+Quando o Proxy fica ligado apenas ao IP da LAN, configura também
+`ADMIN_PROXY_URL` e `EXAM_PRESENCE_PROXY_URL` com esse endereço nos serviços
+Admin e Exam Presence. Define `ADMIN_PROXY_SECRET` e
+`EXAM_PRESENCE_PROXY_SECRET` com as mesmas credenciais internas usadas pelo
+Proxy; sem isso, as chamadas de retorno desses serviços ao Proxy não funcionam.
+
+Usa apenas uma rede de teste confiável e isolada: esta configuração usa HTTP,
+pelo que credenciais e cookies de sessão não são cifrados em trânsito. Não
+exponhas o servidor de desenvolvimento à Internet; uma instalação real precisa
+de HTTPS e de um servidor WSGI de produção.
+
+No telemóvel, abre `http://192.168.1.20:5000/login`, entra como Vigilante e
+acede a **Registar presença**. O formulário usa a câmara do telemóvel para
+fotografar o QR da capa ou permite escolher uma imagem da galeria, e envia os
+dados pelo Proxy. A biblioteca JavaScript de leitura do QR é carregada de
+jsDelivr; o telemóvel precisa de acesso à Internet para a obter. O enunciado
+prevê este fluxo móvel (§2.6), não exige um scanner físico ligado ao computador.
+O fluxo foi validado em Android Chrome: o QR foi lido, a presença foi registada
+com resposta HTTP `201` e ficou uma única presença na base de teste. Os serviços
+de aplicação continuaram no computador servidor; este ensaio valida o acesso ao
+portal pelo Proxy, não a distribuição dos serviços por computadores diferentes.
+
 Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
 na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
 Administradores, professores, vigilantes e alunos entram pelo **[portal do Proxy](http://127.0.0.1:5000)**.
@@ -118,6 +166,7 @@ impressão chama o Printing Service por XML-RPC.
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Resumo de exames e inscrições, cartões de ação e guia de preparação. |
+| `/dashboard` | GET | E02: cinco contagens por exame e indicação de fontes indisponíveis (via Proxy: `/admin/dashboard`). |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição/impressão. |
 | `/exams/success` | GET | Confirmar o agendamento de um exame. |
@@ -142,6 +191,11 @@ seja anterior ao início do exame. Os pedidos de impressão continuam disponíve
 após o fecho.
 O CSV aceita apenas uma coluna de identificação, `student_id`
 ou `student_identifier`.
+
+Para E01, o Admin agrega as inscrições locais e consulta as contagens de
+presenças, digitalizações e cadernos corrigidos nos serviços correspondentes.
+O dashboard E02 apresenta as cinco contagens numa linha por exame, incluindo
+exames sem inscrições, e identifica cada fonte indisponível.
 
 ### Printing Service
 
@@ -202,6 +256,12 @@ consultar e corrigir as respostas que lhe foram atribuídas.
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
 `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`,
 `ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`.
+
+Depois do fecho das presenças, o administrador consulta os cadernos efetivamente
+entregues. Um caderno entregue mas ainda sem digitalização impede agendar a
+publicação até ser registada uma ocorrência. Se for recuperado depois da
+publicação dos restantes resultados, pode ser digitalizado e corrigido; o seu
+resultado fica disponível após a sincronização das quatro questões.
 
 ### Grades Service
 
@@ -287,8 +347,19 @@ Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
 A sincronização das notas, o cálculo da classificação por caderno, a página
 de resultados e o PDF do aluno estão implementados. O percurso integrado desde
 a impressão e o registo da entrega até à publicação e revisão foi testado com
-dados de teste e páginas rasterizadas; não foi usado um scanner físico.
-Continua por implementar o dashboard (E01/E02).
-F02 (registo de entradas e
-saídas do Proxy) está implementado, conforme o
-[plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx).
+dados de teste e páginas rasterizadas; não foi usado um scanner físico. E01
+(contagens por exame), E02 (dashboard por exame) e F02 (registo de entradas e
+saídas do Proxy) estão implementados. O acesso móvel ao portal e o registo de
+presença pelo Proxy também foram validados.
+
+**Por concluir ou melhorar:** proteger diretamente as páginas dos serviços que
+ainda dependem do Proxy ou de proteção externa; completar F03, incluindo as
+chamadas diretas do Correction ao Admin e ao Grades e a identificação do
+utilizador nos eventos; decidir se o Log deve guardar eventos semânticos de
+alteração de notas; executar os cenários T01 e T02; e concluir o inventário
+técnico X01. A tabela de correções dos professores também continua a precisar
+de revisão visual. O teste com scanner físico não foi feito. A validação móvel
+usou o Proxy como única entrada de rede; não testámos serviços em computadores
+separados. Os estados detalhados estão no
+[plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) e as regras
+validadas em [Validações implementadas](docs/validacoes_implementadas.md).

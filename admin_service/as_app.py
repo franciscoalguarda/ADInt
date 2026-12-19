@@ -144,19 +144,125 @@ def serialize_exam_schedule(exam):
 
 
 def get_admin_proxy_secret():
-    configured_secret = current_app.config["ADMIN_PROXY_SECRET"]
+    return get_internal_service_secret(
+        current_app.config["ADMIN_PROXY_SECRET"],
+        current_app.config["PROXY_URL"],
+        "admin-proxy.key",
+    )
+
+
+def get_internal_service_secret(configured_secret, service_url, key_name):
     if configured_secret:
         return configured_secret
-    if urlsplit(current_app.config["PROXY_URL"]).hostname not in {"127.0.0.1", "localhost", "::1"}:
+    if urlsplit(service_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
         return None
 
     workspace = os.path.normcase(str(Path(__file__).resolve().parents[1]))
     workspace_id = sha256(workspace.encode()).hexdigest()[:24]
-    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / "admin-proxy.key"
+    secret_file = Path(gettempdir()) / f"adint-{workspace_id}" / key_name
     try:
         return secret_file.read_text(encoding="ascii").strip() or None
     except (OSError, UnicodeError):
         return None
+
+
+def request_internal_stats(source, service_url, path, key_name, expected_fields, *, token_salt=None):
+    secret = get_internal_service_secret(
+        current_app.config[key_name], service_url, {
+            "EXAM_PRESENCE_PROXY_SECRET": "exam-presence-proxy.key",
+            "CORRECTION_PROXY_SECRET": "correction-proxy.key",
+            "GRADES_CORRECTION_SECRET": "grades-correction.key",
+        }[key_name],
+    )
+    if not secret:
+        current_app.logger.warning("E01 statistics unavailable: %s credentials are not configured.", source)
+        return None
+
+    authorization = secret
+    if token_salt is not None:
+        authorization = URLSafeTimedSerializer(secret, salt=token_salt).dumps("1")
+    outgoing = Request(
+        f"{service_url.rstrip('/')}{path}",
+        headers={"Accept": "application/json"},
+    )
+    outgoing.add_unredirected_header("Authorization", f"Bearer {authorization}")
+    try:
+        with urlopen(outgoing, timeout=5) as response:
+            if response.status != 200 or response.geturl() != outgoing.full_url:
+                raise ValueError("unexpected statistics response")
+            payload = json.load(response)
+    except HTTPError as error:
+        error.close()
+        current_app.logger.warning("E01 statistics unavailable from %s (HTTP %s).", source, error.code)
+        return None
+    except (OSError, ValueError, TypeError, HTTPClientError):
+        current_app.logger.warning("E01 statistics unavailable from %s.", source)
+        return None
+
+    if (
+        not isinstance(payload, dict)
+        or payload.keys() != set(expected_fields)
+        or any(type(payload[field]) is not int or payload[field] < 0 for field in expected_fields)
+    ):
+        current_app.logger.warning("E01 statistics response from %s was invalid.", source)
+        return None
+    return payload
+
+
+def load_exam_statistics(exam_id):
+    if type(exam_id) is not int or not 0 < exam_id <= MAX_IDENTIFIER:
+        raise ValueError("invalid_exam_id")
+
+    session_factory = current_app.extensions["admin_session_factory"]
+    with session_factory() as session:
+        if session.get(Exam, exam_id) is None:
+            raise ValueError("exam_not_found")
+        enrolled_count = session.scalar(
+            select(func.count()).select_from(Enrollment).where(Enrollment.exam_id == exam_id)
+        )
+
+    exam_presence_url = current_app.config["EXAM_PRESENCE_URL"]
+    correction_url = current_app.config["CORRECTION_URL"]
+    grades_url = current_app.config["GRADES_URL"]
+    presence = request_internal_stats(
+        "Exam Presence",
+        exam_presence_url,
+        f"/internal/exams/{exam_id}/presence-stats",
+        "EXAM_PRESENCE_PROXY_SECRET",
+        ("present_count",),
+    )
+    correction = request_internal_stats(
+        "Correction",
+        correction_url,
+        f"/internal/exams/{exam_id}/scan-stats",
+        "CORRECTION_PROXY_SECRET",
+        ("complete_pdf_count", "missing_pages_pdf_count"),
+        token_salt="correction.administrator",
+    )
+    grades = request_internal_stats(
+        "Grades",
+        grades_url,
+        f"/internal/exams/{exam_id}/grade-stats",
+        "GRADES_CORRECTION_SECRET",
+        ("corrected_sheet_count",),
+    )
+
+    unavailable_sources = [
+        source for source, result in (
+            ("exam_presence", presence),
+            ("correction", correction),
+            ("grades", grades),
+        ) if result is None
+    ]
+    return {
+        "exam_id": str(exam_id),
+        "enrolled_count": enrolled_count,
+        "present_count": presence["present_count"] if presence else None,
+        "complete_pdf_count": correction["complete_pdf_count"] if correction else None,
+        "missing_pages_pdf_count": correction["missing_pages_pdf_count"] if correction else None,
+        "corrected_sheet_count": grades["corrected_sheet_count"] if grades else None,
+        "unavailable_sources": unavailable_sources,
+    }
 
 
 def request_proxy_json(path, error_code, *, payload=None, timeout=5):
@@ -453,6 +559,16 @@ def create_app(database_url=None, printing_rpc_url=None):
     app.config["PRINTING_LOOKUP_TIMEOUT"] = 5
     app.config["PROXY_URL"] = os.environ.get("ADMIN_PROXY_URL", "http://127.0.0.1:5000")
     app.config["ADMIN_PROXY_SECRET"] = os.environ.get("ADMIN_PROXY_SECRET")
+    app.config["EXAM_PRESENCE_URL"] = os.environ.get(
+        "ADMIN_EXAM_PRESENCE_URL", "http://127.0.0.1:5005"
+    )
+    app.config["EXAM_PRESENCE_PROXY_SECRET"] = os.environ.get("EXAM_PRESENCE_PROXY_SECRET")
+    app.config["CORRECTION_URL"] = os.environ.get(
+        "ADMIN_CORRECTION_URL", "http://127.0.0.1:5004"
+    )
+    app.config["CORRECTION_PROXY_SECRET"] = os.environ.get("CORRECTION_PROXY_SECRET")
+    app.config["GRADES_URL"] = os.environ.get("ADMIN_GRADES_URL", "http://127.0.0.1:5006")
+    app.config["GRADES_CORRECTION_SECRET"] = os.environ.get("GRADES_CORRECTION_SECRET")
     app.config["LOG_SERVICE_URL"] = os.environ.get(
         "LOG_SERVICE_URL", "http://127.0.0.1:5007"
     )
@@ -494,6 +610,27 @@ def create_app(database_url=None, printing_rpc_url=None):
             "index.html",
             exam_count=exam_count,
             enrollment_count=enrollment_count,
+        )
+
+    @app.get("/dashboard")
+    def exam_statistics():
+        session_factory = current_app.extensions["admin_session_factory"]
+        with session_factory() as session:
+            exams = session.scalars(
+                select(Exam).order_by(Exam.date, Exam.id)
+            ).all()
+        exam_statistics = [
+            {"exam": exam, "statistics": load_exam_statistics(exam.id)}
+            for exam in exams
+        ]
+        return render_template(
+            "examStatistics.html",
+            exam_statistics=exam_statistics,
+            unavailable_source_labels={
+                "exam_presence": "Presenças",
+                "correction": "Digitalizações",
+                "grades": "Notas",
+            },
         )
 
     # Display the scheduling form and validate and save submitted exams.

@@ -30,8 +30,8 @@
                                pattern="[0-9]{8}" maxlength="8" autocomplete="off" required>
                     </div>
                     <div class="field">
-                        <label for="qr_image">Fotografar o QR da capa</label>
-                        <input id="qr_image" type="file" accept="image/*" capture="environment"
+                        <label for="qr_image">Fotografar ou escolher uma imagem do QR da capa</label>
+                        <input id="qr_image" type="file" accept="image/*"
                                aria-describedby="qr-feedback" disabled>
                         <input id="qr" name="qr" type="hidden">
                         <div id="qr-feedback" role="status" aria-atomic="true"></div>
@@ -133,7 +133,10 @@
 
         imageInput.addEventListener("change", async () => {
             const file = imageInput.files[0];
-            if (!file) return;
+            if (!file) {
+                showFeedback(qrFeedback, "Não foi possível carregar a imagem. Seleciona-a ou fotografa novamente.", "negative");
+                return;
+            }
 
             const version = ++scanVersion;
             const courseId = examSelect.selectedOptions[0].dataset.courseId;
@@ -146,13 +149,13 @@
                 payload = await readQr(file);
             } catch {
                 if (version === scanVersion) {
-                    showFeedback(qrFeedback, "Não foi possível ler a imagem. Volta a fotografar o QR.", "negative");
+                    showFeedback(qrFeedback, "Não foi possível ler a imagem. Seleciona outra ou fotografa novamente.", "negative");
                 }
                 return;
             }
             if (version !== scanVersion) return;
             if (!payload) {
-                showFeedback(qrFeedback, "Não foi encontrado um QR legível. Volta a fotografar a capa.", "negative");
+                showFeedback(qrFeedback, "Não foi encontrado um QR legível. Seleciona outra imagem ou fotografa novamente.", "negative");
                 return;
             }
 

@@ -81,6 +81,16 @@ total não representável como número finito devolve `422 grade_total_overflow`
 IDs fora do intervalo devolvem `400 invalid_request`; credenciais inválidas
 devolvem `403`, e falta da credencial configurada devolve `503`.
 
+## Estatísticas de cadernos corrigidos (E01)
+
+`GET /internal/exams/{exam_id}/grade-stats` exige
+`Authorization: Bearer <GRADES_CORRECTION_SECRET>` e devolve
+`{"corrected_sheet_count": N}`. Cada caderno do exame conta uma vez quando
+existem as quatro notas Q1–Q4; uma nota zero conta como nota guardada. A
+consulta é somente de leitura. IDs inválidos devolvem `400 invalid_request`,
+credenciais inválidas `403 forbidden` e segredo não configurado
+`503 service_unavailable`.
+
 O cálculo está implementado em D12. Para consultar resultados, o Grades lista
 todas as inscrições devolvidas pelo Admin, associa cada exame à presença
 confirmada no Exam Presence e mostra a classificação apenas quando tem as quatro

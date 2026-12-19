@@ -33,6 +33,15 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
 - `LOG_SERVICE_SECRET`: credencial partilhada com o Log Service. O Admin regista
   as consultas XML-RPC `get_sheet_exam` e `print_exam`. Se a recolha falhar, o
   Admin avisa no seu log local e continua a chamada ao Printing.
+- `ADMIN_EXAM_PRESENCE_URL`, `ADMIN_CORRECTION_URL` e `ADMIN_GRADES_URL`:
+  endereços dos serviços consultados para as estatísticas E01. Por omissão,
+  usam `http://127.0.0.1:5005`, `http://127.0.0.1:5004` e
+  `http://127.0.0.1:5006`, respetivamente.
+- `EXAM_PRESENCE_PROXY_SECRET`, `CORRECTION_PROXY_SECRET` e
+  `GRADES_CORRECTION_SECRET`: credenciais partilhadas para as consultas de
+  estatísticas. Em execução local, o Admin lê os ficheiros de chave criados
+  pelos serviços no diretório temporário comum. Em máquinas distintas, define
+  as mesmas credenciais nos serviços indicados.
 
 Para testar ST_1, inicia sessão como aluno no Proxy em <http://127.0.0.1:5000>.
 
@@ -91,11 +100,33 @@ Para a pergunta 2, a chave `"2"` indica o limite de 60 pontos. Um exame
 inexistente ou um ID inválido devolve HTTP 404 com `{"error":"exam_not_found"}`.
 A listagem `GET /internal/exams` fornece a identificação, as datas de início, fim e fecho de presenças e a disciplina de cada exame.
 
+## Estatísticas e dashboard por exame (E01/E02)
+
+`load_exam_statistics(exam_id)` agrega a contagem local de inscrições com as
+contagens de presenças, PDFs completos, PDFs assinalados para revisão e
+cadernos corrigidos, consultadas no Exam Presence, Correction e Grades. A
+contagem `missing_pages_pdf_count` cobre PDFs com páginas em falta ou outro
+problema da digitalização que exija revisão. O helper devolve `exam_id`,
+`enrolled_count`, `present_count`,
+`complete_pdf_count`, `missing_pages_pdf_count`, `corrected_sheet_count` e
+`unavailable_sources`. Se uma fonte estiver indisponível, a respetiva contagem
+fica `null` e o serviço é identificado em `unavailable_sources`; não se
+confunde indisponibilidade com uma contagem zero.
+
+O dashboard (`/dashboard`, também acessível pelo Proxy em
+`/admin/dashboard`) mostra uma linha por exame, inclusive quando não há
+inscrições ou outros registos. As cinco métricas aparecem como contagens e
+qualquer valor indisponível é apresentado como tal, com a fonte identificada.
+`PDFs por rever` inclui páginas em falta e outros problemas de digitalização
+que exigem revisão. A consulta é feita ao carregar o dashboard; o agregador é
+um helper interno e não expõe uma API de estatísticas.
+
 ## Páginas e endpoints
 
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo, atalhos e guia de agendamento, inscrição e impressão. |
+| `/dashboard` | GET | E02: estatísticas por exame e disponibilidade das fontes. |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição e impressão. |
 | `/internal/exams/<exam_id>` | GET | Consultar os dados de um exame e as cotações das quatro perguntas em JSON. |
@@ -108,7 +139,8 @@ A listagem `GET /internal/exams` fornece a identificação, as datas de início,
 
 A página inicial apresenta as contagens reais de exames e inscrições, cartões
 para as ações principais e um guia das três etapas de preparação de um exame.
-Sem exames, apresenta um convite para agendar o primeiro.
+O dashboard lista todos os exames; sem exames, informa que não há dados para
+apresentar.
 
 Os erros de agendamento e inscrição mantêm o utilizador no formulário.
 Os campos de agendamento são preservados; no CSV, é necessário selecionar
