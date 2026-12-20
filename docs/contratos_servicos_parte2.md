@@ -98,9 +98,9 @@ O Admin envia ao Printing o ID e o nome da disciplina selecionada no catálogo. 
 
 Na validação da C03, o Exam Presence consulta primeiro a inscrição e só consulta o caderno se o aluno estiver inscrito. A resposta do Admin fornece a disciplina que o Exam Presence compara com o `course_id` lido na capa. `EXAM_PRESENCE_ADMIN_URL` indica o endereço do Admin e usa `http://127.0.0.1:5002` por omissão.
 
-Na D06, o Correction lê os QR e consulta o Admin uma vez por caderno distinto do PDF. Confirma os três identificadores devolvidos e compara a disciplina confirmada com a que leu. A consulta confirma a pertença à encomenda de impressão; a validação de presença na importação ainda está pendente. Na D07, uma digitalização com páginas em falta ou repetidas pode ficar registada para revisão depois de confirmada a pertença dos cadernos identificados. Uma página sem caderno identificável suspende a disponibilização de respostas dessa digitalização. `CORRECTION_ADMIN_URL` indica o endereço do Admin e usa `http://127.0.0.1:5002` por omissão. O Correction também usa `GET /internal/exams` para apresentar o nome da disciplina nas filas do professor.
+Na D06, o Correction lê os QR e consulta o Admin uma vez por caderno distinto do PDF. Confirma os três identificadores devolvidos e compara a disciplina confirmada com a que leu. Depois consulta `GET /internal/exams/{exam_id}/delivered-sheets` no Exam Presence para comparar todos os cadernos do PDF com as entregas registadas. Um caderno sem presença gera `unknown` e não disponibiliza respostas para correção. Uma falha da consulta rejeita o upload com `503`. Na D07, uma digitalização com páginas em falta ou repetidas pode ficar registada para revisão depois de confirmada a pertença dos cadernos identificados; cadernos entregues com questões inequivocamente em falta recebem `incomplete`. A presença de uma página não identificada mantém o problema em revisão, mas permite disponibilizar imediatamente cadernos completos e sem problemas próprios. Os cadernos envolvidos em QR contraditórios ficam retidos, assim como os que têm questões sem página identificada. `CORRECTION_ADMIN_URL` indica o endereço do Admin e usa `http://127.0.0.1:5002` por omissão. O Correction também usa `GET /internal/exams` para apresentar o nome da disciplina nas filas do professor.
 
-Na D08, o reenvio de um PDF com o mesmo SHA-256 para o mesmo exame devolve a confirmação da digitalização existente. Um PDF diferente fica registado e só acrescenta respostas com uma referência `(exam_id, sheet_id, question_number)` ainda ausente. As restrições de unicidade e a transação de escrita do Correction aplicam-se também a pedidos concorrentes. A resposta originalmente registada conserva a imagem, o corretor, a nota e o comentário.
+Na D08, o reenvio de um PDF com o mesmo SHA-256 para o mesmo exame devolve a confirmação da digitalização existente. Se o PDF tinha cadernos retidos por falta de presença e entretanto foi registada uma entrega correspondente, o Correction revalida o mesmo registo e acrescenta apenas as respostas agora válidas. Um PDF diferente fica registado e só acrescenta respostas com uma referência `(exam_id, sheet_id, question_number)` ainda ausente. As restrições de unicidade e a transação de escrita do Correction aplicam-se também a pedidos concorrentes. A resposta originalmente registada conserva a imagem, o corretor, a nota e o comentário.
 
 A gravação na C03 usa as restrições de unicidade do SQLite numa transação. Repetir a associação `(exam_id, student_id, sheet_id)` devolve a presença original e a data de registo inicial. Um aluno com outro caderno na mesma prova dá `409 student_already_has_sheet`. Um caderno já atribuído a outro aluno ou exame dá `409 sheet_already_assigned`.
 
@@ -151,9 +151,15 @@ O administrador pode reenviar as notas pendentes a partir de `POST /correction/g
 No fluxo de resultados, só uma consulta autorizada do Grades liga a conta do aluno ao `sheet_id`. Para AD_6, propõe-se que o Admin combine as contagens recebidas com o número de inscritos obtido localmente em `Enrollment`.
 
 O Admin guarda end_date e close_attendance_date, calculadas a partir de durações ou introduzidas diretamente no formulário. A consulta de inscrição inclui exam_date e close_attendance_date; novas presenças só são aceites nesse intervalo. O Correction consulta os cadernos entregues no Exam Presence. Após o prazo de presenças definido no Admin, o administrador
-regista ocorrências para os cadernos extraviados, danificados
-ou incompletos. O agendamento exige que os cadernos entregues e os identificados
-na digitalização estejam corrigidos e sincronizados ou tenham uma ocorrência.
+regista ocorrências para os cadernos extraviados, danificados ou incompletos.
+A ação `finalize_scans` identifica automaticamente entregas sem digitalização
+(`lost`) após a análise das páginas não identificadas. As ações `confirm_unknown`
+e `reopen_unknown` confirmam ou reabrem a exclusão de um caderno sem presença
+com ocorrência `unknown` antes do agendamento. O agendamento exige que os
+cadernos entregues estejam corrigidos e sincronizados ou tenham uma ocorrência
+válida e que os cadernos sem presença tenham a exclusão confirmada.
+
+O professor atribuído pode enviar `action=report_damage` em `POST /answers/{answer_id}/correct` para uma resposta pendente. O Correction guarda `damaged` com `reported_answer_id`. O registo direto de `damaged` pelo administrador fica confirmado imediatamente. Ambas as origens suspendem a correção das respostas ainda por avaliar do caderno. O administrador usa `action=confirm_damage` ou `action=dismiss_damage` em `POST /results/publication`, com `exam_id` e `sheet_id`, para confirmar o dano ou autorizar a retoma. Um novo PDF válido substitui as páginas pendentes enquanto o dano estiver aberto. A publicação exige uma decisão sobre as ocorrências comunicadas pelos professores.
 A publicação efetiva verifica as revisões pendentes dos cadernos regulares.
 O aluno com ocorrência por resolver vê «Resultado indisponível»; o motivo fica
 reservado à gestão. Se o caderno for posteriormente recuperado, pode ser

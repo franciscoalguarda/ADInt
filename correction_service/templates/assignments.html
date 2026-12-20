@@ -36,6 +36,8 @@
   <p>Cada professor corrige uma única questão neste exame. A distribuição equilibra as respostas por corrigir entre os professores disponíveis, incluindo os que foram atribuídos. As respostas corrigidas mantêm o professor original.</p>
   {% if unassigned_count %}
     <p>Respostas por atribuir: {{ unassigned_count }}.</p>
+  {% elif has_blocked_answers %}
+    <p>Existem respostas suspensas por cadernos assinalados como danificados.</p>
   {% elif has_answers %}
     <p>Todas as respostas digitalizadas deste exame já têm professor.</p>
   {% else %}

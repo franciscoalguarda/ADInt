@@ -29,7 +29,7 @@
             {% if report.issue_count %}
               A rever · {{ problem_count(report) }}
               {% if source.review_issues %}
-                <p>Todas as respostas aguardam a identificação das páginas com problemas de leitura.</p>
+                <p>As páginas com problemas de leitura continuam em revisão. Os cadernos completos e validados já podem seguir para correção.</p>
                 {% if source.unidentified_pages_confirmed %}
                   <p>Análise das páginas não identificadas confirmada pela administração.</p>
                 {% else %}
@@ -47,6 +47,7 @@
                   {% endfor %}
                 </ul>
               </details>
+              <a href="{{ url_for('schedule_results_publication', exam_id=source.exam_id) }}">Cadernos entregues e ocorrências</a>
             {% else %}
               Validada
             {% endif %}

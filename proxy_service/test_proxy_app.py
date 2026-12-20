@@ -365,6 +365,8 @@ class ProxySessionTests(unittest.TestCase):
              "/correction/review-answers?saved=1"),
             ("Professor", "/correction/review-answers/7/correct", "/review-answers/7/correct/success",
              "/correction/review-answers/7/correct/success"),
+            ("Professor", "/correction/answers/7/correct", "/answers/7/correct?damage_reported=1",
+             "/correction/answers/7/correct?damage_reported=1"),
         )
         for role, path, location, expected in cases:
             with self.subTest(role=role, location=location):

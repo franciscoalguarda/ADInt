@@ -41,12 +41,15 @@ class SheetIncident(Base):
     __tablename__ = "sheet_incidents"
     __table_args__ = (
         CheckConstraint("exam_id > 0 AND sheet_id > 0"),
-        CheckConstraint("reason IN ('lost', 'damaged', 'incomplete')"),
+        CheckConstraint("reason IN ('lost', 'damaged', 'incomplete', 'unknown')"),
     )
 
     exam_id = Column(Integer, primary_key=True)
     sheet_id = Column(Integer, primary_key=True)
     reason = Column(String(16), nullable=False)
+    confirmed = Column(Boolean, nullable=False, default=False)
+    resolved = Column(Boolean, nullable=False, default=False)
+    reported_answer_id = Column(Integer, ForeignKey("question_corrections.id"), nullable=True)
     last_synced_at = Column(DateTime, nullable=True)
 
 

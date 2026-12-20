@@ -54,7 +54,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.app.config["GRADES_CORRECTION_SECRET"] = None
         self.app.config["EXAM_PRESENCE_URL"] = "http://presence.test"
         self.app.config["EXAM_PRESENCE_PROXY_SECRET"] = "test-presence-secret"
-        self.delivered_ids = ["41"]
+        self.delivered_ids = ["1", "2", "3", "10", "41", "42", "82"]
         self.attendance_closing = "2020-01-01T12:00:00+00:00"
         self.client = self.signed_client()
         self.admin_exams = [
@@ -118,6 +118,9 @@ class CorrectionServiceTests(unittest.TestCase):
             ("question_corrections", "grade_percentage"),
             ("exam_publications", "last_synced_at"),
             ("exam_correction_pdfs", "unidentified_pages_confirmed"),
+            ("sheet_incidents", "confirmed"),
+            ("sheet_incidents", "reported_answer_id"),
+            ("sheet_incidents", "resolved"),
         ):
             self.assertIn(field, {column["name"] for column in schema.get_columns(table)})
 
@@ -1266,6 +1269,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual([lookup.full_url for lookup in lookups], [
             "http://admin.test/internal/exams/81001/sheets/41",
             "http://admin.test/internal/exams/81001/sheets/82",
+            "http://presence.test/internal/exams/81001/delivered-sheets",
         ])
         self.assertTrue(all(lookup.get_method() == "GET" for lookup in lookups))
         with self.session_factory() as session:
@@ -1484,7 +1488,16 @@ class CorrectionServiceTests(unittest.TestCase):
                     )
 
     def test_scan_skips_the_cover_and_retains_an_incomplete_scan_for_review(self):
-        self.assertEqual(self.upload_pdf(self.make_scan(("1:7", "1:7:1", "1:7:2", "1:7:3", "1:7:4"))).status_code, 302)
+        complete = self.make_scan(("1:7", "1:7:1", "1:7:2", "1:7:3", "1:7:4"))
+        self.delivered_ids = ["2"]
+        withheld = self.upload_pdf(complete)
+        self.assertEqual(withheld.status_code, 302)
+        self.assertIn("O caderno 1 não tem uma presença registada", self.client.get(withheld.location).text)
+        with self.session_factory() as session:
+            self.assertIsNone(session.scalar(select(QuestionCorrection.id)))
+            self.assertEqual(session.get(SheetIncident, (81001, 1)).reason, "unknown")
+        self.delivered_ids = ["1", "2"]
+        self.assertEqual(self.upload_pdf(complete).status_code, 302)
         with self.session_factory() as session:
             self.assertEqual(
                 session.scalar(select(QuestionCorrection.id).order_by(
@@ -1493,6 +1506,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 )),
                 4,
             )
+            self.assertIsNone(session.get(SheetIncident, (81001, 1)))
 
         incomplete = self.make_pdf(3)
         response = self.upload_pdf(incomplete, "incomplete.pdf")
@@ -1538,9 +1552,10 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual([(sheet.sheet_id, sheet.ready) for sheet in source.sheets], [(1, True), (2, False)])
             self.assertEqual(sorted((answer.sheet_id, answer.question_number) for answer in source.corrections),
                              [(1, question) for question in range(1, 5)])
+            self.assertEqual(session.get(SheetIncident, (81001, 2)).reason, "incomplete")
 
-    def test_an_unidentified_page_holds_all_answers_for_review(self):
-        scan = self.make_scan(("1:7:1", "1:7:2", "1:7:3", "1:7:4", ""))
+    def test_an_unidentified_page_does_not_hold_complete_sheets_for_review(self):
+        scan = self.make_scan(("1:7:1", "1:7:2", "1:7:3", "1:7:4", "", "2:7:1", "2:7:2", "2:7:3"))
         response = self.upload_pdf(scan)
         self.assertEqual(response.status_code, 302)
         self.assertIn("Volta a digitalizar a página 5", self.client.get(response.location).text)
@@ -1548,8 +1563,10 @@ class CorrectionServiceTests(unittest.TestCase):
             source = session.get(ExamCorrectionPdf, 1)
             self.assertTrue(source.needs_review)
             self.assertEqual([issue["details"]["pdf_page"] for issue in source.review_issues], [5])
-            self.assertFalse(source.sheets[0].ready)
-            self.assertEqual(source.corrections, [])
+            self.assertEqual([(sheet.sheet_id, sheet.ready) for sheet in source.sheets], [(1, True), (2, False)])
+            self.assertEqual({(answer.sheet_id, answer.question_number) for answer in source.corrections},
+                             {(1, question) for question in range(1, 5)})
+            self.assertIsNone(session.get(SheetIncident, (81001, 2)))
 
     def test_scan_records_review_instructions_for_wrong_page_qrs_and_duplicates(self):
         invalid_qr = "O código QR da página 1 do PDF tem um identificador de caderno, disciplina ou questão inválido."
@@ -1683,6 +1700,21 @@ class CorrectionServiceTests(unittest.TestCase):
             answer_id = session.scalar(
                 select(QuestionCorrection.id).order_by(QuestionCorrection.id)
             )
+
+        path = f"/answers/{answer_id}/correct"
+        self.assertEqual(self.professor_client(82002).post(path, data={"action": "report_damage"}).status_code, 404)
+        reported = professor.post(path, data={"action": "report_damage"}, follow_redirects=True)
+        self.assertIn("Caderno assinalado como danificado", reported.text)
+        self.assertNotIn('name="grade"', reported.text)
+        with self.session_factory() as session:
+            incident = session.get(SheetIncident, (81001, 1))
+            self.assertEqual((incident.reason, incident.reported_answer_id, incident.confirmed), ("damaged", answer_id, False))
+        self.assertIn("aguarda autorização do administrador", professor.post(path, data={"grade": "100"}).text)
+        for action in ("confirm_damage", "dismiss_damage"):
+            self.assertEqual(self.client.post("/results/publication", data={
+                "exam_id": "81001", "sheet_id": "1", "action": action,
+            }).status_code, 303)
+        self.assertIn('name="grade"', professor.get(path).text)
 
         invalid_response = professor.post(
             f"/answers/{answer_id}/correct",
@@ -2283,6 +2315,7 @@ class CorrectionServiceTests(unittest.TestCase):
         ).status_code, 303)
 
     def test_publication_requires_all_grades_synced_and_schedules_future_release(self):
+        self.delivered_ids = ["41"]
         self.store_graded_sheet()
         self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
         future_local = datetime.now().astimezone() + timedelta(days=1)
@@ -2305,6 +2338,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertFalse(state.json["review_available"])
 
     def test_publication_rejects_incomplete_answers_and_blocks_edits_after_release(self):
+        self.delivered_ids = ["41"]
         self.store_answers_for_distribution(81001, [41])
         future_local = datetime.now().astimezone() + timedelta(days=1)
         response = self.client.post("/results/publication", data={
@@ -2334,6 +2368,7 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertEqual(answer.grade, 10.0)
 
     def test_publication_requires_incomplete_scanned_sheets_to_be_corrected(self):
+        self.delivered_ids = ["41", "42"]
         self.store_graded_sheet()
         with self.session_factory.begin() as session:
             source = ExamCorrectionPdf(
@@ -2367,6 +2402,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
 
     def test_publication_requires_admin_confirmation_for_unidentified_scan_pages(self):
+        self.delivered_ids = ["41"]
         self.store_graded_sheet()
         with self.session_factory.begin() as session:
             source = ExamCorrectionPdf(
@@ -2389,9 +2425,15 @@ class CorrectionServiceTests(unittest.TestCase):
         with self.session_factory() as session:
             self.assertTrue(session.get(ExamCorrectionPdf, scan_id).unidentified_pages_confirmed)
         self.assertIn("Análise das páginas não identificadas confirmada", self.client.get("/scans?review_confirmed=1").text)
+        self.assertEqual(self.upload_pdf(self.make_scan(f"42:7:{q}" for q in range(1, 5))).status_code, 302)
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 422)
+        self.assertEqual(self.client.post("/results/publication", data={
+            "exam_id": "81001", "action": "confirm_unknown", "sheet_id": "42",
+        }).status_code, 303)
         self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
 
     def test_publication_date_must_still_be_future_after_acquiring_write_lock(self):
+        self.delivered_ids = ["41"]
         self.store_graded_sheet()
         release_value = (datetime.now().astimezone() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")
         release_at = correction_service.parse_local_release_time(release_value)
@@ -2406,6 +2448,7 @@ class CorrectionServiceTests(unittest.TestCase):
             self.assertIsNone(session.get(ExamPublication, 81001))
 
     def test_pending_grade_delays_the_whole_exam_and_review_deadline(self):
+        self.delivered_ids = ["41"]
         self.store_graded_sheet()
         self.app.config["GRADES_CORRECTION_SECRET"] = "test-grades-secret"
         future_local = datetime.now().astimezone() + timedelta(days=1)
@@ -2669,7 +2712,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.attendance_closing = "2020-01-01T12:00:00+00:00"
         self.assertEqual(self.client.post(path, data=data).status_code, 422)
         self.assertEqual(self.client.post(path, data={
-            "exam_id": "81001", "action": "record_incident", "sheet_id": "42", "reason": "lost",
+            "exam_id": "81001", "action": "finalize_scans",
         }).status_code, 303)
         self.assertIn("Extraviado", self.client.get(path + "?exam_id=81001").text)
         self.assertEqual(self.client.post(path, data=data).status_code, 303)

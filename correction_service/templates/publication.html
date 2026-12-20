@@ -7,19 +7,44 @@
   {% else %}
     <p>Registo de presenças encerrado.</p>
   {% endif %}
+  {% set reason_labels = {'lost': 'Extraviado', 'damaged': 'Danificado', 'incomplete': 'Incompleto', 'unknown': 'Sem presença registada'} %}
+  {% if closed and not publication and attendance_available %}
+    <form method="post" action="{{ url_for('schedule_results_publication') }}">
+      <input type="hidden" name="exam_id" value="{{ exam_id }}">
+      <p>Depois de carregar todos os PDFs, identifica os cadernos entregues que continuam sem digitalização.</p>
+      <button type="submit" name="action" value="finalize_scans"{% if unidentified_pending %} disabled{% endif %}>Concluir digitalizações e identificar extraviados</button>
+      {% if unidentified_pending %}<p>Confirma primeiro a análise das páginas não identificadas.</p>{% endif %}
+    </form>
+  {% endif %}
   <table>
     <thead><tr><th>Caderno</th><th>Estado</th><th>Ocorrência</th></tr></thead>
     <tbody>
     {% for sheet in delivered %}
       <tr>
         <td>{{ sheet }}</td>
-        <td>{{ 'Corrigido e sincronizado' if sheet in completed else 'Por concluir' }}</td>
+        <td>{% if sheet in completed %}Corrigido e sincronizado{% elif sheet in ready %}Por corrigir ou sincronizar{% elif sheet in scanned %}Digitalização a rever{% else %}Por digitalizar{% endif %}</td>
         <td>
           {% if sheet in incidents %}
-            {{ {'lost': 'Extraviado', 'damaged': 'Danificado', 'incomplete': 'Incompleto'}[incidents[sheet].reason] }}
+            {% if incidents[sheet].reason == 'unknown' %}Presença registada entretanto. Volta a carregar o PDF.{% else %}{{ reason_labels[incidents[sheet].reason] }}{% endif %}
             {% if sheet in completed %}(resolvida){% endif %}
+            {% if incidents[sheet].reason == 'damaged' and incidents[sheet].resolved and sheet not in completed %}(correção retomada){% endif %}
           {% endif %}
-          {% if closed and not publication %}
+          {% if sheet in incidents and incidents[sheet].reason == 'damaged' and not incidents[sheet].resolved %}
+            {% set report = reports.get(incidents[sheet].reported_answer_id) %}
+            {% if report %}
+              <p>Questão {{ report.question_number }} · Professor {{ report.professor_id }}</p>
+              <p><a href="{{ url_for('original_pdf', scan_id=report.exam_correction_pdf_id) }}">Consultar PDF da digitalização</a></p>
+            {% endif %}
+            <p>{{ 'Dano confirmado' if incidents[sheet].confirmed else 'A aguardar análise do administrador' }}</p>
+            {% if attendance_available %}
+              <form method="post" action="{{ url_for('schedule_results_publication') }}">
+                <input type="hidden" name="exam_id" value="{{ exam_id }}">
+                <input type="hidden" name="sheet_id" value="{{ sheet }}">
+                {% if not incidents[sheet].confirmed %}<button type="submit" name="action" value="confirm_damage">Confirmar dano</button>{% endif %}
+                <button type="submit" name="action" value="dismiss_damage">Retomar correção</button>
+              </form>
+            {% endif %}
+          {% elif closed and not publication %}
           <form method="post" action="{{ url_for('schedule_results_publication') }}">
             <input type="hidden" name="exam_id" value="{{ exam_id }}">
             <input type="hidden" name="sheet_id" value="{{ sheet }}">
@@ -39,4 +64,31 @@
     {% endfor %}
     </tbody>
   </table>
+  {% if unknown %}
+    <h3>Cadernos digitalizados sem presença</h3>
+    <p>Se a entrega for registada antes do fecho das presenças, volta a carregar o PDF para disponibilizar a correção.</p>
+    <table>
+      <thead><tr><th>Caderno</th><th>Ocorrência</th><th>Opções</th></tr></thead>
+      <tbody>{% for sheet in unknown %}
+        {% set incident = incidents.get(sheet) %}
+        <tr>
+          <td>{{ sheet }}</td>
+          <td>{% if incident and incident.confirmed %}Exclusão confirmada{% else %}Sem presença registada{% endif %}</td>
+          <td>
+            {% if closed and not publication and incident and incident.reason == 'unknown' %}
+              <form method="post" action="{{ url_for('schedule_results_publication') }}">
+                <input type="hidden" name="exam_id" value="{{ exam_id }}">
+                <input type="hidden" name="sheet_id" value="{{ sheet }}">
+                {% if incident.confirmed %}
+                  <button type="submit" name="action" value="reopen_unknown">Reabrir ocorrência</button>
+                {% else %}
+                  <button type="submit" name="action" value="confirm_unknown">Confirmar exclusão da publicação</button>
+                {% endif %}
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  {% endif %}
 {% endblock %}

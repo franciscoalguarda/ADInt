@@ -65,9 +65,11 @@ class PresencePageTests(unittest.TestCase):
         self.assertIn('action="/portal/logout"', response.text)
         self.assertIn('id="presence-form" class="ui form" method="post" action="/portal/exam-presence/api/presences"', response.text)
         self.assertIn('name="civil_id_number"', response.text)
-        self.assertIn('Fotografar ou escolher uma imagem do QR da capa', response.text)
+        self.assertIn('Fotografar QR', response.text)
+        self.assertIn('Escolher imagem', response.text)
         self.assertIn('accept="image/*"', response.text)
-        self.assertNotIn('capture="environment"', response.text)
+        self.assertIn('id="qr_camera" type="file" accept="image/*" capture="environment"', response.text)
+        self.assertIn('id="qr_image" type="file" accept="image/*" hidden', response.text)
         self.assertIn('name="qr" type="hidden"', response.text)
         self.assertIn('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', response.text)
 

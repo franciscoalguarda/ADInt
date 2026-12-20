@@ -103,8 +103,9 @@ exponhas o servidor de desenvolvimento à Internet; uma instalação real precis
 de HTTPS e de um servidor WSGI de produção.
 
 No telemóvel, abre `http://192.168.1.20:5000/login`, entra como Vigilante e
-acede a **Registar presença**. O formulário usa a câmara do telemóvel para
-fotografar o QR da capa ou permite escolher uma imagem da galeria, e envia os
+acede a **Registar presença**. O botão **Fotografar QR** pede ao navegador a
+câmara traseira do telemóvel e **Escolher imagem** permite selecionar uma
+imagem da galeria. O formulário envia os
 dados pelo Proxy. A biblioteca JavaScript de leitura do QR é carregada de
 jsDelivr; o telemóvel precisa de acesso à Internet para a obter. O enunciado
 prevê este fluxo móvel (§2.6), não exige um scanner físico ligado ao computador.
@@ -299,11 +300,16 @@ publicação até ser registada uma ocorrência. Se for recuperado depois da
 publicação dos restantes resultados, pode ser digitalizado e corrigido; o seu
 resultado fica disponível após a sincronização das quatro questões.
 
-Limitação conhecida (melhoria da folha do Excel relativa a cadernos sem
-presença): a importação confirma que o QR pertence ao exame e à disciplina,
-mas ainda não confirma a entrega registada no Exam Presence. Um caderno sem
-titular pode entrar na fila de correção e, se estiver incompleto, bloquear a
-publicação. A resolução deste caso está pendente.
+Na importação, o Correction consulta os cadernos com presença registada no
+Exam Presence. Cadernos sem titular ficam retidos com ocorrência `unknown`;
+cadernos entregues com páginas em falta recebem `incomplete`. Depois de
+concluir todos os uploads, o administrador pode identificar automaticamente
+os cadernos entregues mas não digitalizados (`lost`). Uma presença registada
+entretanto permite revalidar o mesmo PDF. Após o fecho das presenças, a
+publicação exige a confirmação da exclusão dos cadernos sem titular.
+Um professor pode assinalar um caderno danificado durante a correção. As
+respostas pendentes ficam suspensas até o administrador confirmar o dano ou
+autorizar a retoma da correção, podendo carregar uma nova digitalização da página.
 
 ### Grades Service
 
@@ -427,8 +433,8 @@ caderno incompleto, recuperação da sincronização após interrupção do Grad
 controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
 ensaios usam as bases temporárias e os serviços reais por HTTP.
 
-**Por concluir ou melhorar:** resolver cadernos digitalizados sem presença;
-melhorar a leitura
+**Por concluir ou melhorar:** avaliar a recuperação de uma presença em falta
+quando existe um único aluno inscrito sem caderno; melhorar a leitura
 de QR em imagens difíceis. A ocultação cobre agora as quatro zonas previstas
 no modelo de impressão, além das caixas detetadas pelo leitor. A tabela de
 correções do professor já foi simplificada, faltando

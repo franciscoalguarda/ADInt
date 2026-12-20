@@ -192,27 +192,47 @@ recusadas; reenvios idênticos continuam a ser aceites.
 A consulta usa `CORRECTION_EXAM_PRESENCE_URL` (por omissão `http://127.0.0.1:5005`)
 e a credencial interna do Exam Presence, disponível localmente através do Proxy.
 
-Para agendar uma data futura, todos os cadernos entregues e identificados na
-digitalização devem estar corrigidos e sincronizados ou ter uma ocorrência
-registada pelo administrador (extraviado, danificado ou incompleto). As páginas
-não identificadas exigem confirmação de análise. O agendamento pode ser alterado
-ou cancelado antes da data e é guardado em UTC.
+Para agendar uma data futura, os cadernos com presença registada devem estar
+corrigidos e sincronizados ou ter uma ocorrência que permita a publicação.
+Os cadernos digitalizados sem presença exigem confirmação de exclusão após o
+fecho das presenças. As páginas não identificadas exigem confirmação de análise.
+O agendamento pode ser alterado ou cancelado antes da data e é guardado em UTC.
 
 `ScannedSheet` guarda o resultado da validação de cada caderno num PDF
 específico, incluindo a prontidão para correção e os problemas detetados.
-`SheetIncident` guarda uma decisão administrativa por exame e caderno, mesmo
-quando ainda não existe uma digitalização. Os motivos `lost`, `damaged` e
-`incomplete` são escolhidos pelo administrador, após o fecho das presenças,
-para cadernos com entrega registada. Uma falha de digitalização não cria
-automaticamente uma ocorrência.
+`SheetIncident` guarda uma ocorrência por exame e caderno, mesmo quando ainda
+não existe uma digitalização:
 
-Limitação pendente: a importação valida a pertença ao exame no Admin/Printing,
-mas não consulta a presença efetiva. Uma digitalização completa sem presença
-pode gerar respostas por corrigir. Se for incompleta, o agendamento pode ficar
-bloqueado e o formulário de ocorrências não permite resolver esse caderno, pois
-exige uma entrega registada. A melhoria de deteção e tratamento dos cadernos
-sem titular continua por implementar. A eventual associação ao único aluno
-inscrito sem caderno deve ser validada no Exam Presence.
+- `unknown`: o caderno consta do PDF mas não tem presença registada. O original
+  fica guardado e nenhuma resposta desse caderno é disponibilizada para correção.
+  Se a presença for registada antes do fecho, reenviar o mesmo PDF permite
+  revalidar o caderno sem duplicar o scan. Após o fecho, o administrador pode
+  confirmar a exclusão da publicação. O campo `confirmed` regista essa decisão.
+- `incomplete`: um caderno entregue tem questões em falta num PDF identificável.
+  A ocorrência é criada automaticamente. A digitalização completa antes da
+  publicação elimina a ocorrência e exige a correção das respostas.
+- `lost`: após o fecho das presenças e a análise das páginas não identificadas,
+  o botão **Concluir digitalizações e identificar extraviados** regista os
+  cadernos entregues que ainda não aparecem em nenhum PDF nem têm respostas.
+- `damaged`: um problema que o administrador identifica na análise física ou
+  digital do caderno, ou que o professor comunica através de **Assinalar
+  caderno como danificado** na página de uma resposta por corrigir. O campo
+  `reported_answer_id` identifica a resposta reportada pelo professor, quando
+  existe. O mesmo bloqueio aplica-se ao dano registado diretamente pelo
+  administrador, que fica confirmado desde o registo. O campo `resolved`
+  identifica uma ocorrência cuja correção já foi retomada após a publicação.
+  As correções pendentes
+  desse caderno ficam suspensas até decisão do administrador; as notas já
+  guardadas permanecem. Em **Cadernos entregues e ocorrências**, o administrador
+  consulta o PDF, confirma o dano para permitir a publicação dos restantes
+  resultados ou autoriza a retoma da correção. Um novo PDF validado pode
+  substituir as páginas ainda por corrigir, mantendo a suspensão até essa autorização.
+  Se o QR não permitir identificar a página, o problema fica registado no PDF
+  para análise, pois não é possível determinar de forma inequívoca o caderno afetado.
+
+O administrador também pode registar ou alterar manualmente as ocorrências
+dos cadernos entregues após o fecho das presenças. A associação automática de
+um caderno sem titular ao único aluno inscrito sem presença fica por definir.
 
 A publicação é adiada enquanto faltarem confirmações das notas dos cadernos
 regulares. Os cadernos com ocorrência por resolver apresentam apenas
@@ -247,8 +267,11 @@ pode corrigir os comentários antes do envio.
   falta e as duas posições de cada página repetida. O relatório também inclui o
   estado dos cadernos sem problemas próprios. Se um caderno tiver um problema,
   as suas respostas ficam em revisão e os restantes cadernos validados entram
-  na fila de correção. Uma página sem identificação inequívoca deixa todas as
-  respostas dessa digitalização em revisão.
+  na fila de correção. Uma página com QR ilegíveis fica registada para revisão
+  sem bloquear os cadernos com quatro questões identificadas e sem problemas
+  próprios. Se os QR de uma página forem contraditórios, os cadernos identificados
+  por esses QR também ficam retidos. A análise das páginas não identificadas
+  continua a ser necessária antes de agendar a publicação.
 - Antes de guardar, o Correction consulta `GET /internal/exams/{exam_id}/sheets/{sheet_id}`
   no Admin uma vez por caderno. O Admin confirma a pertença ao exame no Printing
   via XML-RPC. O Correction compara a disciplina devolvida com a dos QR. Um exame

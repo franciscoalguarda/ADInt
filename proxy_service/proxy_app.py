@@ -280,7 +280,7 @@ SERVICE_CONFIRMATIONS = {
     "request_review": "list_results",
     "correct_review_answer": ("list_review_answers", "review_answer_success"),
     "upload_scan": "scans_success",
-    "correct_answer": "answer_correction_success",
+    "correct_answer": ("answer_correction_success", "correct_answer"),
     "retry_grades": "correction_home",
 }
 
@@ -786,7 +786,7 @@ def build_confirmation_redirect(upstream):
     location, separator, query = upstream.headers.get("Location", "").partition("?")
     for confirmation in confirmations:
         route_values = {}
-        if confirmation == "answer_correction_success":
+        if confirmation in ("answer_correction_success", "correct_answer"):
             route_values["answer_id"] = request.view_args["answer_id"]
         elif confirmation == "review_answer_success":
             route_values["review_id"] = request.view_args["review_id"]

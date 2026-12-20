@@ -30,9 +30,13 @@
                                pattern="[0-9]{8}" maxlength="8" autocomplete="off" required>
                     </div>
                     <div class="field">
-                        <label for="qr_image">Fotografar ou escolher uma imagem do QR da capa</label>
-                        <input id="qr_image" type="file" accept="image/*"
-                               aria-describedby="qr-feedback" disabled>
+                        <label>QR da capa do caderno</label>
+                        <div style="display: flex; flex-wrap: wrap; gap: .5rem;">
+                            <button id="take-photo" class="ui button" type="button" aria-describedby="qr-feedback" disabled>Fotografar QR</button>
+                            <button id="choose-image" class="ui button" type="button" aria-describedby="qr-feedback" disabled>Escolher imagem</button>
+                        </div>
+                        <input id="qr_camera" type="file" accept="image/*" capture="environment" hidden disabled>
+                        <input id="qr_image" type="file" accept="image/*" hidden disabled>
                         <input id="qr" name="qr" type="hidden">
                         <div id="qr-feedback" role="status" aria-atomic="true"></div>
                     </div>
@@ -64,7 +68,10 @@
         const presenceFeedback = document.getElementById("presence-feedback");
         const examSelect = document.getElementById("exam_id");
         const civilIdInput = document.getElementById("civil_id_number");
-        const imageInput = document.getElementById("qr_image");
+        const imageControls = [
+            [document.getElementById("take-photo"), document.getElementById("qr_camera")],
+            [document.getElementById("choose-image"), document.getElementById("qr_image")],
+        ];
         const qrInput = document.getElementById("qr");
         const qrFeedback = document.getElementById("qr-feedback");
         const coverPattern = /^([1-9][0-9]{0,18}):([1-9][0-9]{0,18})$/;
@@ -97,10 +104,12 @@
 
         function resetQr() {
             scanVersion += 1;
-            imageInput.value = "";
             qrInput.value = "";
             const readerAvailable = typeof window.jsQR === "function";
-            imageInput.disabled = !examSelect.value || !readerAvailable;
+            for (const [button, input] of imageControls) {
+                input.value = "";
+                button.disabled = input.disabled = !examSelect.value || !readerAvailable;
+            }
             if (!readerAvailable) {
                 showFeedback(qrFeedback, "O leitor de QR está indisponível. Tenta novamente mais tarde.", "negative");
             } else if (!examSelect.value) {
@@ -131,7 +140,8 @@
             }
         }
 
-        imageInput.addEventListener("change", async () => {
+        async function handleImage(event) {
+            const imageInput = event.currentTarget;
             const file = imageInput.files[0];
             if (!file) {
                 showFeedback(qrFeedback, "Não foi possível carregar a imagem. Seleciona-a ou fotografa novamente.", "negative");
@@ -174,7 +184,15 @@
 
             qrInput.value = payload;
             showFeedback(qrFeedback, `Caderno ${sheetId} lido.`, "positive");
-        });
+        }
+
+        for (const [button, input] of imageControls) {
+            button.addEventListener("click", () => {
+                resetQr();
+                if (!input.disabled) input.click();
+            });
+            input.addEventListener("change", handleImage);
+        }
 
         presenceForm.addEventListener("submit", async event => {
             event.preventDefault();

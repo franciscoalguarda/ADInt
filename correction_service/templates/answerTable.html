@@ -3,6 +3,7 @@
     <table>
       <thead><tr><th>Questão</th>{% if professor_portal %}<th>Disciplina</th>{% else %}<th>Exame</th><th>Digitalização / resposta</th><th>Professor</th>{% endif %}<th>Nota</th><th>Comentário</th><th>Opções</th></tr></thead>
       <tbody>{% for answer, source, professor_id in rows %}
+        {% set blocked = (answer.exam_id, answer.sheet_id) in (damage_blocked or []) %}
         <tr>
           <td>{{ answer.question_number }}</td>
           {% if professor_portal %}
@@ -12,13 +13,15 @@
             <td>{{ source.id }} / {{ answer.id }}</td>
             <td>{{ professor_id if professor_id else 'Por atribuir' }}</td>
           {% endif %}
-          <td>{{ answer.grade if answer.evaluated else 'Por corrigir' }}</td>
+          <td>{{ answer.grade if answer.evaluated else ('Danificado — correção suspensa' if blocked else 'Por corrigir') }}</td>
           <td class="comment">{{ answer.comment }}</td>
           <td>
             {% if professor_portal %}
-              <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'Ver ou editar correção' if answer.evaluated else 'Corrigir resposta' }}</a>
+              <a href="{{ url_for('correct_answer', answer_id=answer.id) }}">{{ 'Consultar resposta' if blocked else ('Ver ou editar correção' if answer.evaluated else 'Corrigir resposta') }}</a>
               <a href="{{ url_for('answer_page', answer_id=answer.id, extension='pdf') }}">Abrir página em PDF</a>
               <a href="{{ url_for('answer_page', answer_id=answer.id, extension='png') }}">Abrir imagem</a>
+            {% elif blocked %}
+              <a href="{{ url_for('schedule_results_publication', exam_id=answer.exam_id) }}">Analisar ocorrência</a>
             {% elif not professor_id %}
               <a href="{{ url_for('assignments') }}">Atribuir professor</a>
             {% else %}

@@ -84,6 +84,8 @@ SCAN_REVIEW_INSTRUCTIONS = {
     "scan_course_mismatch": "Confirma a disciplina da página {pdf_page} e separa as páginas de exames diferentes.",
     "duplicate_scan_page": "Compara as páginas {first_pdf_page} e {pdf_page} do PDF e mantém apenas a página correta.",
     "missing_answer_pages": "Junta ao caderno {sheet_id} as páginas das questões em falta e volta a carregar esse caderno.",
+    "unidentified_answer_pages": "Verifica se as questões em falta pertencem às páginas não identificadas e volta a carregar o caderno completo.",
+    "missing_presence": "Confirma a entrega no Exam Presence e volta a carregar o PDF, ou confirma a exclusão do caderno nas ocorrências após o fecho das presenças.",
 }
 
 
@@ -275,6 +277,7 @@ def group_scan_pages(document):
     detector = cv2.QRCodeDetector()
     sheets = {}
     page_issues = []
+    conflicting_sheets = defaultdict(list)
     scan_course_id = None
     for page in document:
         if page.rotation:
@@ -284,6 +287,11 @@ def group_scan_pages(document):
             sheet_id, course_id, question = identify_page(payloads, page.number + 1)
         except ScanPageError as error:
             page_issues.append(error.as_issue())
+            if str(error) == "conflicting_page_qr":
+                for payload in payloads:
+                    match = PAGE_QR_PATTERN.fullmatch(payload)
+                    if match is not None:
+                        conflicting_sheets[(int(match[1]), int(match[2]))].append(page.number + 1)
             continue
         if scan_course_id is None:
             scan_course_id = course_id
@@ -302,6 +310,9 @@ def group_scan_pages(document):
             })
         else:
             sheet_pages[question] = (page.number, masks)
+    for sheet_id, (sheet, _) in sheets.items():
+        for pdf_page in sorted(set(conflicting_sheets[(sheet_id, scan_course_id)])):
+            sheet.review_issues.append(ScanPageError("conflicting_page_qr", pdf_page=pdf_page).as_issue())
     return sheets, scan_course_id, page_issues
 
 
@@ -382,7 +393,7 @@ def professor_page_contents(answer, extension):
         return pdf if extension == "pdf" else png
 
 
-def process_pdf(contents, admin_url, exam_id):
+def process_pdf(contents, admin_url, exam_id, delivered=None):
     """Return scan findings and anonymized answers for the sheets ready for correction."""
     try:
         document = pymupdf.open(stream=contents, filetype="pdf")
@@ -406,14 +417,22 @@ def process_pdf(contents, admin_url, exam_id):
         for sheet_id in sorted(sheets):
             validate_scan_sheet(admin_url, exam_id, sheet_id, course_id)
 
+        if delivered is None:
+            delivered = load_delivered_sheets(current_app, exam_id)
+            if delivered is None:
+                raise ScanPageError("presence_unavailable", status=503)
+
         for sheet_id, (sheet, sheet_pages) in sorted(sheets.items()):
+            if sheet_id not in delivered:
+                sheet.review_issues.append({"reason": "missing_presence", "details": {"sheet_id": sheet_id}})
             missing = [question for question in QUESTION_NUMBERS if question not in sheet_pages]
-            if missing and not page_issues:
+            if missing:
                 sheet.review_issues.append({
-                    "reason": "missing_answer_pages", "details": {"sheet_id": sheet_id, "questions": missing},
+                    "reason": "unidentified_answer_pages" if page_issues else "missing_answer_pages",
+                    "details": {"sheet_id": sheet_id, "questions": missing},
                 })
-            # An unidentified page may belong to any sheet in this scan.
-            sheet.ready = not (page_issues or sheet.review_issues)
+            # A global page issue remains pending without blocking unrelated complete sheets.
+            sheet.ready = not sheet.review_issues
             sheet_results.append(sheet)
             if not sheet.ready:
                 continue
@@ -424,7 +443,7 @@ def process_pdf(contents, admin_url, exam_id):
                     sheet_id=sheet_id, question_number=question,
                     page_pdf_file=pdf, page_png_file=png,
                 ))
-    return answers, sheet_results, page_issues
+    return answers, sheet_results, page_issues, delivered
 
 
 def positive_identifier(value, reason):
@@ -774,6 +793,11 @@ def get_error_message(reason, **details):
         "scan_validation_unavailable": "Não foi possível confirmar o caderno {sheet_id}. Tenta novamente.",
         "duplicate_scan_page": "O caderno {sheet_id} contém {label} mais do que uma vez.",
         "missing_answer_pages": "Páginas de resposta em falta no caderno {sheet_id} ({questions}).",
+        "unidentified_answer_pages": "Questões sem página identificada no caderno {sheet_id} ({questions}).",
+        "missing_presence": "O caderno {sheet_id} não tem uma presença registada.",
+        "answer_damaged_pending": "O caderno foi assinalado como danificado. A correção aguarda autorização do administrador.",
+        "publication_damage_pending": "Os cadernos assinalados como danificados pelos professores precisam de uma decisão do administrador antes da publicação.",
+        "publication_unknown_sheets": "Confirma a exclusão dos cadernos sem presença registada antes de agendar a publicação.",
         "pdf_processing_failed": "Ocorreu um erro ao processar o PDF. Verifica o ficheiro e tenta novamente.",
         "invalid_grade": "A percentagem deve ser um número finito entre 0 e 100.",
         "invalid_comment": "O comentário pode ter, no máximo, 1000 caracteres e 10 linhas.",
@@ -862,6 +886,19 @@ def create_app(database_url=None):
     app.extensions["correction_engine"] = engine
     app.extensions["correction_session_factory"] = Session
     pending_grade_revision = QuestionCorrection.grade_revision > QuestionCorrection.synced_grade_revision
+    damage_blocked_sheet = select(SheetIncident.sheet_id).where(
+        SheetIncident.exam_id == QuestionCorrection.exam_id,
+        SheetIncident.sheet_id == QuestionCorrection.sheet_id,
+        SheetIncident.reason == "damaged", SheetIncident.resolved.is_(False),
+    ).exists()
+
+    def is_blocked_damage(incident):
+        return incident is not None and incident.reason == "damaged" and not incident.resolved
+
+    def damage_blocked_keys(session):
+        return {(exam_id, sheet_id) for exam_id, sheet_id in session.execute(select(SheetIncident.exam_id, SheetIncident.sheet_id).where(
+            SheetIncident.reason == "damaged", SheetIncident.resolved.is_(False),
+        ))}
 
     @app.before_request
     def authorize_proxy_request():
@@ -1030,8 +1067,12 @@ def create_app(database_url=None):
                 rows = session.execute(
                     correction_query(QuestionCorrection, assigned_professor)
                     .where(ExamCorrectionPdf.exam_id == exam_id)
+                    .where(QuestionCorrection.evaluated.is_(True) | ~damage_blocked_sheet)
                     .order_by(QuestionCorrection.question_number, QuestionCorrection.sheet_id, QuestionCorrection.id)
                 ).all()
+                blocked_answers = session.scalar(select(QuestionCorrection.id).where(
+                    QuestionCorrection.exam_id == exam_id, damage_blocked_sheet,
+                ).limit(1)) is not None
                 reservations = exam_reservations(session, exam_id)
                 count = distribute_answers(
                     rows, [int(professor["professor_id"]) for professor in professors], reservations,
@@ -1046,7 +1087,7 @@ def create_app(database_url=None):
             if not rows:
                 return render_assignments(
                     exams, selected_exam=selected_exam, professors=professors,
-                    error=get_error_message("no_exam_answers"), status=409,
+                    error=get_error_message("answer_damaged_pending" if blocked_answers else "no_exam_answers"), status=409,
                 )
             return redirect(url_for("assignments_success", exam_id=exam_id, distributed=count))
 
@@ -1078,9 +1119,20 @@ def create_app(database_url=None):
                         raise ValueError("sheet_answer_not_found")
                     if target.evaluated:
                         raise ValueError("answer_assignment_locked")
+                    if is_blocked_damage(session.get(SheetIncident, (exam_id, sheet_id))):
+                        raise ValueError("answer_damaged_pending")
                     target.professor_id = professor_id
                     reserve_group_members(session, exam_id, question, members | {professor_id})
                 else:
+                    blocked = set(session.scalars(select(SheetIncident.sheet_id).where(
+                        SheetIncident.exam_id == exam_id, SheetIncident.reason == "damaged",
+                        SheetIncident.resolved.is_(False),
+                    )))
+                    had_blocked = any(not answer.evaluated and answer.sheet_id in blocked for answer, _ in rows)
+                    rows = [(answer, owner) for answer, owner in rows
+                            if answer.evaluated or answer.sheet_id not in blocked]
+                    if had_blocked and not any(not answer.evaluated for answer, _ in rows):
+                        raise ValueError("answer_damaged_pending")
                     if members == {professor_id} and all(owner == professor_id for _, owner in rows):
                         raise ValueError("same_assignment")
                     if rows and all(answer.evaluated for answer, _ in rows):
@@ -1118,11 +1170,26 @@ def create_app(database_url=None):
             incidents = {incident.sheet_id: incident for incident in session.scalars(
                 select(SheetIncident).where(SheetIncident.exam_id == exam_id)
             )}
+            reports = {row.id: row for row in session.execute(select(
+                QuestionCorrection.id, QuestionCorrection.question_number, QuestionCorrection.professor_id,
+                QuestionCorrection.exam_correction_pdf_id,
+            ).where(QuestionCorrection.id.in_([incident.reported_answer_id for incident in incidents.values()
+                                               if incident.reported_answer_id is not None])))}
             completed = completed_sheet_ids(session, exam_id)
+            scans = session.scalars(select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets))
+                                    .where(ExamCorrectionPdf.exam_id == exam_id)).all()
+            scanned = {sheet.sheet_id for scan in scans for sheet in scan.sheets}
+            ready = {sheet.sheet_id for scan in scans for sheet in scan.sheets if sheet.ready}
+            ready.update(session.scalars(select(QuestionCorrection.sheet_id).where(
+                QuestionCorrection.exam_id == exam_id,
+            ).group_by(QuestionCorrection.sheet_id).having(func.count() == len(QUESTION_NUMBERS))))
+            unidentified_pending = any(scan.review_issues and not scan.unidentified_pages_confirmed for scan in scans)
         delivered = attendance if attendance is not None else set()
         return render_template(
             "publication.html", exam_id=exam_id, closed=closed, delivered=sorted(delivered),
-            completed=completed, incidents=incidents, publication=publication,
+            completed=completed, incidents=incidents, publication=publication, reports=reports,
+            scanned=scanned | ready, ready=ready, unknown=sorted(scanned - delivered) if attendance is not None else [],
+            unidentified_pending=unidentified_pending, attendance_available=attendance is not None,
             error=error or (get_error_message("presence_unavailable") if attendance is None else None),
         ), 503 if attendance is None else status
 
@@ -1153,14 +1220,50 @@ def create_app(database_url=None):
             if request.method == "GET" or attendance is None:
                 return render_publication(exam_id, attendance, closed)
             try:
-                sheet_id = positive_identifier(request.form.get("sheet_id"), "invalid_sheet_id")
-                if not closed or sheet_id not in attendance:
+                if not closed and action not in ("confirm_damage", "dismiss_damage"):
                     raise ValueError("invalid_incident")
                 with Session.begin() as session:
                     begin_sqlite_write(session)
-                    if session.get(ExamPublication, exam_id) is not None:
+                    publication = session.get(ExamPublication, exam_id)
+                    if action in ("confirm_damage", "dismiss_damage"):
+                        sheet_id = positive_identifier(request.form.get("sheet_id"), "invalid_sheet_id")
+                        incident = session.get(SheetIncident, (exam_id, sheet_id))
+                        if sheet_id not in attendance or not is_blocked_damage(incident):
+                            raise ValueError("invalid_incident")
+                        if action == "confirm_damage":
+                            incident.confirmed = True
+                        elif publication is None:
+                            session.delete(incident)
+                        else:
+                            incident.resolved = True
+                            incident.confirmed = True
+                        return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
+                    if publication is not None:
                         raise ValueError("publication_locked")
+                    if action == "finalize_scans":
+                        scans = session.scalars(select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets))
+                                                .where(ExamCorrectionPdf.exam_id == exam_id)).all()
+                        if any(scan.review_issues and not scan.unidentified_pages_confirmed for scan in scans):
+                            raise ValueError("publication_unidentified_pages")
+                        scanned = {sheet.sheet_id for scan in scans for sheet in scan.sheets}
+                        scanned.update(session.scalars(select(QuestionCorrection.sheet_id).where(
+                            QuestionCorrection.exam_id == exam_id,
+                        )))
+                        for missing_id in sorted(attendance - scanned):
+                            if session.get(SheetIncident, (exam_id, missing_id)) is None:
+                                session.add(SheetIncident(exam_id=exam_id, sheet_id=missing_id, reason="lost"))
+                        return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
+                    sheet_id = positive_identifier(request.form.get("sheet_id"), "invalid_sheet_id")
                     incident = session.get(SheetIncident, (exam_id, sheet_id))
+                    if action in ("confirm_unknown", "reopen_unknown"):
+                        if sheet_id in attendance or incident is None or incident.reason != "unknown":
+                            raise ValueError("invalid_incident")
+                        incident.confirmed = action == "confirm_unknown"
+                        return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
+                    if sheet_id not in attendance:
+                        raise ValueError("invalid_incident")
+                    if is_blocked_damage(incident):
+                        raise ValueError("answer_damaged_pending")
                     if action == "remove_incident":
                         if incident is not None:
                             session.delete(incident)
@@ -1169,9 +1272,13 @@ def create_app(database_url=None):
                         if reason not in ("lost", "damaged", "incomplete") or sheet_id in completed_sheet_ids(session, exam_id):
                             raise ValueError("invalid_incident")
                         if incident is None:
-                            session.add(SheetIncident(exam_id=exam_id, sheet_id=sheet_id, reason=reason))
+                            session.add(SheetIncident(exam_id=exam_id, sheet_id=sheet_id, reason=reason,
+                                                      confirmed=reason == "damaged"))
                         else:
                             incident.reason = reason
+                            incident.confirmed = reason == "damaged"
+                            incident.resolved = False
+                            incident.reported_answer_id = None
                     else:
                         raise ValueError("invalid_incident")
             except ValueError as error:
@@ -1210,12 +1317,21 @@ def create_app(database_url=None):
                     if any(scan.review_issues and not scan.unidentified_pages_confirmed for scan in scans):
                         raise ValueError("publication_unidentified_pages")
                     completed = completed_sheet_ids(session, exam_id)
-                    incidents = set(session.scalars(select(SheetIncident.sheet_id).where(SheetIncident.exam_id == exam_id)))
+                    incidents = {incident.sheet_id: incident for incident in session.scalars(
+                        select(SheetIncident).where(SheetIncident.exam_id == exam_id)
+                    )}
+                    if any(is_blocked_damage(incident) and not incident.confirmed for incident in incidents.values()):
+                        raise ValueError("publication_damage_pending")
                     scanned = set(session.scalars(
                         select(ScannedSheet.sheet_id).join(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)
                     ))
                     known = set(session.scalars(select(QuestionCorrection.sheet_id).where(QuestionCorrection.exam_id == exam_id)))
-                    if not delivered or not (delivered | scanned | known).issubset(completed | incidents):
+                    confirmed_unknown = {sheet_id for sheet_id, incident in incidents.items()
+                                         if incident.reason == "unknown" and incident.confirmed}
+                    if not (scanned - delivered).issubset(confirmed_unknown) or not known.issubset(delivered):
+                        raise ValueError("publication_unknown_sheets")
+                    delivered_incidents = {sheet_id for sheet_id, incident in incidents.items() if incident.reason != "unknown"}
+                    if not delivered or not delivered.issubset(completed | delivered_incidents):
                         raise ValueError("publication_requires_complete_grades")
                     if existing is None:
                         session.add(ExamPublication(exam_id=exam_id, release_at=release_at))
@@ -1241,13 +1357,18 @@ def create_app(database_url=None):
         pending_sheets = defaultdict(list)
         unassigned_count = 0
         has_answers = False
+        has_blocked_answers = False
         with Session() as session:
             if selected_exam in (exams or {}):
+                has_blocked_answers = session.scalar(select(QuestionCorrection.id).where(
+                    QuestionCorrection.exam_id == int(selected_exam), QuestionCorrection.evaluated.is_(False),
+                    damage_blocked_sheet,
+                ).limit(1)) is not None
                 counts = session.execute(
                     correction_query(assigned_professor, QuestionCorrection.question_number, func.count())
                     .where(
                         ExamCorrectionPdf.exam_id == int(selected_exam),
-                        assigned_professor.is_not(None) | QuestionCorrection.evaluated.is_(False),
+                        assigned_professor.is_not(None) | (QuestionCorrection.evaluated.is_(False) & ~damage_blocked_sheet),
                     )
                     .group_by(assigned_professor, QuestionCorrection.question_number)
                     .order_by(assigned_professor, QuestionCorrection.question_number)
@@ -1263,7 +1384,7 @@ def create_app(database_url=None):
                 for sheet_id, question in session.execute(select(
                     QuestionCorrection.sheet_id, QuestionCorrection.question_number,
                 ).where(QuestionCorrection.exam_id == int(selected_exam),
-                        QuestionCorrection.evaluated.is_(False))
+                        QuestionCorrection.evaluated.is_(False), ~damage_blocked_sheet)
                     .order_by(QuestionCorrection.sheet_id, QuestionCorrection.question_number)):
                     pending_sheets[sheet_id].append(question)
         if distributed:
@@ -1285,6 +1406,7 @@ def create_app(database_url=None):
             "assignments.html", exams=exams, selected_exam=selected_exam,
             professors=professors, workloads=workloads, unassigned_count=unassigned_count,
             pending_sheets=pending_sheets, has_answers=has_answers,
+            has_blocked_answers=has_blocked_answers,
             professor_names={int(professor["professor_id"]): professor["name"] for professor in professors or ()},
             error=error, success=success, publication_at=publication_at,
         ), status
@@ -1403,27 +1525,44 @@ def create_app(database_url=None):
 
     def save_scan(exam_id, filename, contents):
         digest = sha256(contents).hexdigest()
-        existing_scan_query = select(ExamCorrectionPdf.id).where(
+        existing_scan_query = select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets)).where(
             ExamCorrectionPdf.exam_id == exam_id, ExamCorrectionPdf.pdf_sha256 == digest,
         )
-        with Session() as session:
-            existing_scan_id = session.scalar(existing_scan_query)
-        if existing_scan_id is not None:
-            return existing_scan_id, True
 
-        answers, sheets, page_issues = process_pdf(contents, app.config["ADMIN_URL"], exam_id)
+        def absent_sheet_ids(source):
+            return {sheet.sheet_id for sheet in source.sheets
+                    if any(issue["reason"] == "missing_presence" for issue in sheet.review_issues)}
+
+        with Session() as session:
+            previous = session.scalar(existing_scan_query)
+            blocked = absent_sheet_ids(previous) if previous is not None else set()
+            if previous is not None and not blocked:
+                return previous.id, True
+
+        delivered = None
+        if previous is not None:
+            delivered = load_delivered_sheets(app, exam_id)
+            if delivered is None:
+                raise ScanPageError("presence_unavailable", status=503)
+            if not blocked.intersection(delivered):
+                return previous.id, True
+
+        answers, sheets, page_issues, delivered = process_pdf(contents, app.config["ADMIN_URL"], exam_id, delivered)
         with Session.begin() as session:
             begin_sqlite_write(session)
-            if session.get(ExamPublication, exam_id) is not None:
+            source = session.scalar(existing_scan_query)
+            if source is not None and not absent_sheet_ids(source).intersection(delivered):
+                return source.id, True
+            publication = session.get(ExamPublication, exam_id)
+            if publication is not None:
                 incident_ids = set(session.scalars(select(SheetIncident.sheet_id).where(SheetIncident.exam_id == exam_id)))
                 recoverable = incident_ids - completed_sheet_ids(session, exam_id)
-                if page_issues or not sheets or any(sheet.sheet_id not in recoverable for sheet in sheets):
+                if page_issues or not sheets or any(
+                    sheet.sheet_id not in recoverable or sheet.sheet_id not in delivered for sheet in sheets
+                ):
                     raise ValueError("publication_scan_locked")
-            existing_scan_id = session.scalar(existing_scan_query)
-            if existing_scan_id is not None:
-                return existing_scan_id, True
 
-            sheet_ids = {answer.sheet_id for answer in answers}
+            sheet_ids = {sheet.sheet_id for sheet in sheets}
             existing_answers = {
                 (sheet_id, question_number)
                 for sheet_id, question_number in session.execute(
@@ -1436,13 +1575,63 @@ def create_app(database_url=None):
                 answer for answer in answers
                 if (answer.sheet_id, answer.question_number) not in existing_answers
             ]
-            source = ExamCorrectionPdf(
-                exam_id=exam_id, filename=secure_filename(filename) or "scan.pdf",
-                pdf_file=contents, pdf_sha256=digest, corrections=new_answers,
-                sheets=sheets, review_issues=page_issues,
-                needs_review=bool(page_issues or any(not sheet.ready for sheet in sheets)),
-            )
-            session.add(source)
+            if source is None:
+                source = ExamCorrectionPdf(
+                    exam_id=exam_id, filename=secure_filename(filename) or "scan.pdf",
+                    pdf_file=contents, pdf_sha256=digest, corrections=new_answers, sheets=sheets,
+                )
+                session.add(source)
+            else:
+                # Revalidate the same PDF after a previously missing presence is registered.
+                stored_sheets = {sheet.sheet_id: sheet for sheet in source.sheets}
+                for sheet in sheets:
+                    stored = stored_sheets.get(sheet.sheet_id)
+                    if stored is None:
+                        source.sheets.append(sheet)
+                    else:
+                        stored.ready = sheet.ready
+                        stored.review_issues = sheet.review_issues
+                source.corrections.extend(new_answers)
+            source.review_issues = page_issues
+            source.needs_review = bool(page_issues or any(not sheet.ready for sheet in sheets))
+
+            incoming_answers = {(answer.sheet_id, answer.question_number): answer for answer in answers}
+            for sheet in sheets:
+                incident = session.get(SheetIncident, (exam_id, sheet.sheet_id))
+                incomplete = any(issue["reason"] == "missing_answer_pages" for issue in sheet.review_issues)
+                if sheet.ready and is_blocked_damage(incident):
+                    pending_answers = session.scalars(select(QuestionCorrection).where(
+                        QuestionCorrection.exam_id == exam_id, QuestionCorrection.sheet_id == sheet.sheet_id,
+                        QuestionCorrection.evaluated.is_(False),
+                    )).all()
+                    for pending in pending_answers:
+                        replacement = incoming_answers[(sheet.sheet_id, pending.question_number)]
+                        pending.page_pdf_file = replacement.page_pdf_file
+                        pending.page_png_file = replacement.page_png_file
+                        pending.source = source
+                if publication is not None:
+                    if incident is not None and incident.reason == "lost" and incomplete:
+                        incident.reason = "incomplete"
+                    continue
+                already_imported = all((sheet.sheet_id, question) in existing_answers for question in QUESTION_NUMBERS)
+                reason = None
+                if sheet.sheet_id not in delivered:
+                    reason = "unknown"
+                elif not sheet.ready and not already_imported and incomplete:
+                    reason = "incomplete"
+                if reason is not None:
+                    if incident is None:
+                        session.add(SheetIncident(exam_id=exam_id, sheet_id=sheet.sheet_id, reason=reason))
+                    elif incident.reason != reason and (reason == "unknown" or incident.reason != "damaged"):
+                        incident.reason = reason
+                        incident.confirmed = False
+                        incident.resolved = False
+                        incident.reported_answer_id = None
+                elif incident is not None and (
+                    incident.reason == "unknown" or
+                    (sheet.ready or already_imported) and incident.reason in ("lost", "incomplete")
+                ):
+                    session.delete(incident)
         return source.id, False
 
     @app.route("/scans/upload", methods=["GET", "POST"])
@@ -1523,9 +1712,11 @@ def create_app(database_url=None):
     def render_professor_answers(corrected):
         rows = correction_rows(corrected, professor_id=g.professor_id)
         exams = (load_exam_options(app.config["ADMIN_URL"]) or {}) if rows else {}
+        with Session() as session:
+            blocked = damage_blocked_keys(session)
         return render_template(
             "answers.html", rows=rows, corrected=corrected, exams=exams,
-            professor_portal=True,
+            professor_portal=True, damage_blocked=blocked,
         )
 
     @app.get("/scans")
@@ -1550,6 +1741,7 @@ def create_app(database_url=None):
             confirmed_scan = None
             ready_count = 0
             reused_count = 0
+            blocked = damage_blocked_keys(session)
             if scan_id is not None:
                 confirmed_scan = get_record_or_404(session, ExamCorrectionPdf, scan_id)
                 ready_count = session.scalar(select(func.count()).select_from(QuestionCorrection).where(
@@ -1559,6 +1751,7 @@ def create_app(database_url=None):
         return render_template(
             "scans.html", sources=sources, rows=correction_rows(), confirmed_scan=confirmed_scan,
             ready_count=ready_count, reused_count=reused_count, repeated=repeated, scan_summary=scan_summary,
+            damage_blocked=blocked,
             success="Análise das páginas não identificadas confirmada."
             if request.args.get("review_confirmed") == "1" else None,
         )
@@ -1587,19 +1780,45 @@ def create_app(database_url=None):
         )
         with Session() as session:
             row = session.execute(query).one_or_none()
+            blocked = row is not None and is_blocked_damage(session.get(SheetIncident, (row[0].exam_id, row[0].sheet_id)))
         if row is None:
             abort(404)
         answer, source, owner_id = row
         if saved and not answer.evaluated:
             abort(404)
 
+        if request.method == "POST" and request.form.get("action") == "report_damage":
+            with Session.begin() as session:
+                begin_sqlite_write(session)
+                row = session.execute(query).one_or_none()
+                if row is None:
+                    abort(404)
+                answer, _, _ = row
+                if answer.evaluated:
+                    abort(409)
+                incident = session.get(SheetIncident, (answer.exam_id, answer.sheet_id))
+                publication = session.get(ExamPublication, answer.exam_id)
+                if publication is not None and incident is None:
+                    abort(409)
+                if not is_blocked_damage(incident):
+                    if incident is None:
+                        incident = SheetIncident(exam_id=answer.exam_id, sheet_id=answer.sheet_id, reason="damaged")
+                        session.add(incident)
+                    incident.reason = "damaged"
+                    incident.confirmed = False
+                    incident.resolved = False
+                    incident.reported_answer_id = answer.id
+            return redirect(url_for("correct_answer", answer_id=answer_id, damage_reported=1), code=303)
+
         # Never hold the SQLite write lock while waiting for the Admin Service.
-        limit = load_question_max_grade(app.config["ADMIN_URL"], answer.exam_id, answer.question_number)
+        limit = None if blocked else load_question_max_grade(app.config["ADMIN_URL"], answer.exam_id, answer.question_number)
         grade_percentage = None
         if answer.evaluated and limit is not None:
             grade_percentage = format(answer.grade_percentage, ".15g")
         error_message = None
-        if limit is None:
+        if blocked and request.method == "POST":
+            error_message = get_error_message("answer_damaged_pending")
+        elif limit is None and not blocked:
             error_message = get_error_message("grade_limit_unavailable")
         if request.method == "POST" and error_message is None:
             with Session.begin() as session:
@@ -1614,7 +1833,10 @@ def create_app(database_url=None):
                 answer, source, owner_id = row
                 publication = session.get(ExamPublication, answer.exam_id)
                 incident = session.get(SheetIncident, (answer.exam_id, answer.sheet_id))
-                if publication is not None and publication.release_at <= current_utc_time() and (
+                if is_blocked_damage(incident):
+                    blocked = True
+                    error_message = get_error_message("answer_damaged_pending")
+                elif publication is not None and publication.release_at <= current_utc_time() and (
                     incident is None or answer.sheet_id in completed_sheet_ids(session, answer.exam_id, answer.sheet_id)
                 ):
                     error_message = get_error_message("published_grade_locked")
@@ -1631,10 +1853,11 @@ def create_app(database_url=None):
             "correctAnswer.html", answer=answer, source=source,
             maximum=format(limit.normalize(), "f") if limit is not None else None,
             grade_percentage=grade_percentage,
-            owner_id=owner_id, error=error_message, professor_portal=True,
+            owner_id=owner_id, error=error_message, professor_portal=True, damage_blocked=blocked,
             max_comment_characters=MAX_COMMENT_CHARACTERS, max_comment_lines=MAX_COMMENT_LINES,
-            success="Correção guardada com sucesso." if saved else None,
-        ), 503 if limit is None else 200
+            success=("Caderno assinalado como danificado." if blocked and request.args.get("damage_reported") == "1"
+                     else "Correção guardada com sucesso." if saved else None),
+        ), 503 if limit is None and not blocked else 200
 
     def review_record_query(review_id):
         return select(
