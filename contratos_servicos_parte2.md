@@ -108,7 +108,7 @@ O Proxy disponibiliza a confirmação em `POST /exam-presence/api/presences`. Re
 
 A página única do vigilante abre em `GET /exam-presence/` no Proxy, que chama `GET /` no Exam Presence. Uma conta só com o papel de Vigilante vai diretamente para esta página após a autenticação. Uma conta Professor/Vigilante escolhe o papel no Proxy e pode voltar à escolha a partir da página. A lista de provas mostra disciplina, data e hora, obtidas do Admin.
 
-O vigilante fotografa o QR da capa na página ou escolhe uma fotografia existente. A imagem é descodificada no navegador com jsQR. A primeira leitura limita o lado maior a 1600 píxeis. Se falhar, são tentadas outras resoluções (1000 e até 2400 píxeis), contraste em tons de cinzento, suavização e regiões sobrepostas da imagem. A leitura termina quando é descodificado um QR e a página valida o formato da capa e compara o `course_id` lido com o da prova selecionada. Se mudar de prova, o QR lido é limpo. O servidor continua responsável por confirmar que o caderno pertence ao exame.
+O vigilante fotografa o QR da capa na página ou escolhe uma fotografia existente. A imagem é descodificada no navegador com jsQR. Quando disponível, a primeira tentativa usa uma versão reduzida da fotografia através de createImageBitmap. A leitura seguinte limita o lado maior a 1600 píxeis. Se falhar, são tentadas outras resoluções (1000 e até 2400 píxeis), contraste em tons de cinzento, suavização e regiões sobrepostas da imagem. A leitura termina quando é descodificado um QR e a página valida o formato da capa e compara o `course_id` lido com o da prova selecionada. Se mudar de prova, o QR lido é limpo. Quando o navegador reinicia ao regressar da câmara, a prova selecionada é recuperada quando possível. O servidor continua responsável por confirmar que o caderno pertence ao exame.
 
 O botão «Registar presença» envia o Cartão de Cidadão, o identificador da prova e o texto do QR ao Proxy num pedido JSON, sem recarregar a página. Tanto um registo novo (`201`) como um registo já existente (`200`) limpam o Cartão de Cidadão e o QR e mantêm a prova selecionada. Se o pedido falhar, a página mostra a mensagem e mantém os dados para correção ou nova tentativa.
 
@@ -155,7 +155,7 @@ regista ocorrências para os cadernos extraviados, danificados ou incompletos.
 A ação `finalize_scans` identifica automaticamente entregas sem digitalização
 (`lost`) após a análise das páginas não identificadas. As ações `confirm_unknown`
 e `reopen_unknown` confirmam ou reabrem a exclusão de um caderno sem presença
-com ocorrência `unknown` antes do agendamento. O agendamento exige que os
+com ocorrência `unknown` antes do agendamento. A ação `confirm_scan_occurrences` em `POST /results/publication` recebe `exam_id` e `scan_id` e confirma a análise da digitalização e as exclusões dos cadernos que continuam sem presença após o fecho do prazo. O agendamento exige que os
 cadernos entregues estejam corrigidos e sincronizados ou tenham uma ocorrência
 válida e que os cadernos sem presença tenham a exclusão confirmada.
 

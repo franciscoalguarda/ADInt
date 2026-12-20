@@ -3,11 +3,17 @@
 {% block header %}
   <header><h1>Área do aluno</h1></header>
 {% endblock %}
+{% block page_styles %}
+  <style>
+    nav[aria-label="Sessão"] { align-items: center; }
+    .session-logout { color: #0759a5; background: none; border: 0; padding: 0; text-decoration: underline; }
+  </style>
+{% endblock %}
 {% block navigation %}
   <nav aria-label="Sessão">
     <a href="{{ portal_prefix }}/grades/results">Consultar resultados</a>
     <form method="post" action="{{ portal_prefix }}/logout">
-      <button type="submit">Terminar sessão</button>
+      <button class="session-logout" type="submit">Terminar sessão</button>
     </form>
   </nav>
 {% endblock %}

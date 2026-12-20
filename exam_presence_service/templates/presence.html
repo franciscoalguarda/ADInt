@@ -77,6 +77,7 @@
         const coverPattern = /^([1-9][0-9]{0,18}):([1-9][0-9]{0,18})$/;
         const maxIdentifier = "9223372036854775807";
         const maxImageSide = 1600;
+        const cameraExamKey = "presence-camera-exam";
         const registrationErrors = new Map([
             ["authentication_required", "A sessão terminou. Volta a iniciar sessão."],
             ["forbidden", "A tua sessão não tem permissão para registar presenças."],
@@ -96,10 +97,58 @@
         ]);
         const registrationFailure = "Não foi possível confirmar o registo da presença. Tenta novamente.";
         let scanVersion = 0;
+        let cameraPending = false;
+        let cameraReturnTimer;
 
         function showFeedback(element, message, style) {
             element.className = message ? `ui ${style} message` : "";
             element.textContent = message;
+        }
+
+        function storeCameraExam(examId, reading = false) {
+            try {
+                if (examId) {
+                    sessionStorage.setItem(cameraExamKey, reading ? `reading:${examId}` : examId);
+                } else {
+                    sessionStorage.removeItem(cameraExamKey);
+                }
+                return true;
+            } catch (error) {
+                console.warn("Não foi possível guardar o estado da câmara.", error);
+                return false;
+            }
+        }
+
+        function restoreCameraExam() {
+            try {
+                const state = sessionStorage.getItem(cameraExamKey);
+                sessionStorage.removeItem(cameraExamKey);
+                const reading = state && state.startsWith("reading:");
+                const examId = reading ? state.slice("reading:".length) : state;
+                if (examId && Array.from(examSelect.options).some(option => option.value === examId)) {
+                    examSelect.value = examId;
+                    return reading ? "reading" : "capture";
+                }
+            } catch (error) {
+                console.warn("Não foi possível recuperar o estado da câmara.", error);
+            }
+            return false;
+        }
+
+        function finishCameraCapture() {
+            cameraPending = false;
+            clearTimeout(cameraReturnTimer);
+            storeCameraExam(null);
+        }
+
+        function checkCameraReturn() {
+            if (!cameraPending || document.hidden) return;
+            clearTimeout(cameraReturnTimer);
+            cameraReturnTimer = setTimeout(() => {
+                if (!cameraPending || document.hidden) return;
+                finishCameraCapture();
+                showFeedback(qrFeedback, "A câmara ainda não devolveu a fotografia. Se não aparecer, usa «Escolher imagem».", "info");
+            }, 1500);
         }
 
         function resetQr() {
@@ -144,8 +193,28 @@
         }
 
         async function readQr(file, version) {
-            const imageUrl = URL.createObjectURL(file);
             const canvas = document.createElement("canvas");
+            if (typeof window.createImageBitmap === "function") {
+                let bitmap;
+                try {
+                    bitmap = await window.createImageBitmap(file, { resizeWidth: 400, resizeQuality: "high" });
+                    if (version !== scanVersion) return;
+                    canvas.width = bitmap.width;
+                    canvas.height = bitmap.height;
+                    const context = canvas.getContext("2d", { willReadFrequently: true });
+                    context.drawImage(bitmap, 0, 0);
+                    const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+                    const payload = window.jsQR(imageData.data, canvas.width, canvas.height)?.data;
+                    if (payload) return payload;
+                } catch (error) {
+                    console.warn("Não foi possível ler a versão reduzida da imagem.", error);
+                } finally {
+                    if (bitmap) bitmap.close();
+                    canvas.width = canvas.height = 0;
+                }
+                if (version !== scanVersion) return;
+            }
+            const imageUrl = URL.createObjectURL(file);
             try {
                 const image = new Image();
                 image.src = imageUrl;
@@ -164,6 +233,7 @@
                 ].map(([x, y]) => ({ x, y, width: regionWidth, height: regionHeight }));
 
                 const attempts = [
+                    [fullImage, 800, "original"],
                     [fullImage, maxImageSide, "original"],
                     [fullImage, 1000, "original"],
                     [fullImage, 2400, "original"],
@@ -206,28 +276,37 @@
 
         async function handleImage(event) {
             const imageInput = event.currentTarget;
+            const fromCamera = imageInput.id === "qr_camera";
+            if (fromCamera) {
+                cameraPending = false;
+                clearTimeout(cameraReturnTimer);
+            }
             const file = imageInput.files[0];
             if (!file) {
+                if (fromCamera) finishCameraCapture();
                 showFeedback(qrFeedback, "Não foi possível carregar a imagem. Seleciona-a ou fotografa novamente.", "negative");
                 return;
             }
 
             const version = ++scanVersion;
             const courseId = examSelect.selectedOptions[0].dataset.courseId;
-            imageInput.value = "";
+            if (fromCamera) storeCameraExam(examSelect.value, true);
             qrInput.value = "";
             showFeedback(qrFeedback, "A ler o QR…", "info");
 
             let payload;
             try {
                 payload = await readQr(file, version);
-            } catch {
+            } catch (error) {
+                console.warn("Não foi possível processar a imagem do QR.", error);
                 if (version === scanVersion) {
+                    if (fromCamera) finishCameraCapture();
                     showFeedback(qrFeedback, "Não foi possível ler a imagem. Seleciona outra ou fotografa novamente.", "negative");
                 }
                 return;
             }
             if (version !== scanVersion) return;
+            if (fromCamera) finishCameraCapture();
             if (!payload) {
                 showFeedback(qrFeedback, "Não foi encontrado um QR legível. Seleciona outra imagem ou fotografa novamente.", "negative");
                 return;
@@ -253,9 +332,22 @@
         for (const [button, input] of imageControls) {
             button.addEventListener("click", () => {
                 resetQr();
-                if (!input.disabled) input.click();
+                if (!input.disabled) {
+                    finishCameraCapture();
+                    const cameraStateSaved = input.id !== "qr_camera" || storeCameraExam(examSelect.value);
+                    cameraPending = input.id === "qr_camera";
+                    showFeedback(qrFeedback, input.id === "qr_camera"
+                        ? "Abre a câmara e confirma a fotografia para ler o QR."
+                            + (cameraStateSaved ? "" : " Se a página reiniciar, seleciona novamente a prova e usa «Escolher imagem».")
+                        : "Seleciona uma imagem para ler o QR.", "info");
+                    input.click();
+                }
             });
             input.addEventListener("change", handleImage);
+            input.addEventListener("cancel", () => {
+                if (input.id === "qr_camera") finishCameraCapture();
+                showFeedback(qrFeedback, "Nenhuma imagem selecionada. Tenta novamente.", "info");
+            });
         }
 
         presenceForm.addEventListener("submit", async event => {
@@ -304,10 +396,40 @@
         });
 
         examSelect.addEventListener("change", () => {
+            finishCameraCapture();
             resetQr();
             showFeedback(presenceFeedback, "");
         });
+        function syncRestoredExam() {
+            const controlsDisabled = imageControls.some(([button, input]) => button.disabled || input.disabled);
+            if (examSelect.value && controlsDisabled && typeof window.jsQR === "function") {
+                for (const [button, input] of imageControls) {
+                    button.disabled = input.disabled = false;
+                }
+                showFeedback(qrFeedback, "A prova foi recuperada. Se a fotografia não foi carregada, usa «Escolher imagem».", "info");
+            } else if (!examSelect.value && !controlsDisabled) {
+                resetQr();
+            }
+        }
+        window.addEventListener("pageshow", () => {
+            syncRestoredExam();
+            checkCameraReturn();
+            setTimeout(() => {
+                syncRestoredExam();
+                checkCameraReturn();
+            }, 0);
+        });
+        window.addEventListener("focus", () => {
+            syncRestoredExam();
+            checkCameraReturn();
+        });
+        document.addEventListener("visibilitychange", checkCameraReturn);
+        const restoredCameraExam = restoreCameraExam();
         resetQr();
+        if (restoredCameraExam && typeof window.jsQR === "function") {
+            const stage = restoredCameraExam === "reading" ? "ao ler a fotografia" : "ao abrir a câmara";
+            showFeedback(qrFeedback, `A página foi reiniciada ${stage}. Fotografa na aplicação da câmara e usa «Escolher imagem».`, "info");
+        }
         submitButton.disabled = false;
     </script>
     {% endif %}

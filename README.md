@@ -128,9 +128,7 @@ internos dos serviços. No portal, as páginas de gestão usam os prefixos
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
 aluno e fotografa o QR da capa ou seleciona uma imagem existente. O navegador
-usa a biblioteca jsQR, inicialmente com uma imagem limitada a 1600 píxeis no
-lado maior. Se a leitura falhar, tenta automaticamente outras resoluções,
-contraste em tons de cinzento, suavização e regiões sobrepostas da fotografia.
+usa a biblioteca jsQR. Quando disponível, o navegador tenta primeiro ler uma versão reduzida da fotografia. Se a leitura falhar, tenta outras resoluções, contraste, suavização e regiões sobrepostas. Se o navegador reiniciar ao regressar da câmara, recupera a prova selecionada quando possível.
 O pedido `POST /exam-presence/api/presences` valida a
 inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
@@ -303,7 +301,7 @@ cadernos entregues com páginas em falta recebem `incomplete`. Depois de
 concluir todos os uploads, o administrador pode identificar automaticamente
 os cadernos entregues mas não digitalizados (`lost`). Uma presença registada
 entretanto permite revalidar o mesmo PDF. Após o fecho das presenças, a
-publicação exige a confirmação da exclusão dos cadernos sem titular.
+publicação exige a confirmação da exclusão dos cadernos sem titular. Na página de digitalizações, o administrador pode confirmar em conjunto a análise das páginas não identificadas e as exclusões dos cadernos sem presença.
 Mesmo quando existe um único aluno sem presença, o caderno pode estar vazio;
 a digitalização, por si só, não identifica o seu titular. Por isso, não é feita
 nenhuma associação automática.
