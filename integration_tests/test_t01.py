@@ -35,13 +35,16 @@ class SwappedSheetsT01(ServiceIntegrationTestCase):
         exam = read_db(root, "admin", "SELECT id FROM exams")[0]["id"]
         admin.text(f"/admin/exams/{exam}/enroll", upload=("students.csv", f"student_id\n{ana}\n{bruno}\n".encode(), "text/csv"),
                    final_path="/admin/enrollments/success")
+        admin.request(f"/admin/exams/{exam}/printed.pdf", status=404)
         admin.text(f"/admin/exams/{exam}/order-printing", form={}, final_path="/admin/exams/printing/success")
+        Browser(proxy).login(ana, "/my-exams").request(f"/admin/exams/{exam}/printed.pdf", status=403)
         planned = {row["student_id"]: row["id"] for row in read_db(root, "printing", "SELECT id, student_id FROM resolution_sheets")}
         self.assertEqual(set(planned), {ana, bruno})
         delivered = {ana: planned[bruno], bruno: planned[ana]}
         expected = {delivered[ana]: [3, 0, 4, 2], delivered[bruno]: [2, 1, 3, 2]}
         colors = {planned[ana]: (1, 0, 0), planned[bruno]: (0, 0, 1)}
-        printed = Browser(self.urls["printing"]).request(f"/exams/{exam}/pdf")
+        printed = admin.request(f"/admin/exams/{exam}/printed.pdf")
+        self.assertEqual(printed, Browser(self.urls["printing"]).request(f"/exams/{exam}/pdf"))
         scans, qr = {}, {}
         with pymupdf.open(stream=printed, filetype="pdf") as document:
             self.assertEqual(len(document), 10)

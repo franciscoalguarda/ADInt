@@ -3,6 +3,7 @@ import tempfile
 from datetime import date
 from io import BytesIO
 from pathlib import Path
+from xmlrpc.client import Binary
 
 import pymupdf
 import qrcode
@@ -282,9 +283,22 @@ def create_app(database_url=None, output_dir=None, template_path=DEFAULT_TEMPLAT
         exam_id, course_id = exam
         return {"sheet_id": str(sheet_id), "exam_id": str(exam_id), "course_id": str(course_id)}
 
+    def get_exam_pdf(exam_id):
+        exam_id = parse_identifier(exam_id, "exam_id")
+        try:
+            with session_factory() as session:
+                contents = session.scalar(select(PrintedExam.pdf_file).where(PrintedExam.id == exam_id))
+        except SQLAlchemyError as error:
+            app.logger.exception("Printed exam PDF lookup failed.")
+            raise Fault(-32500, "The printed exam PDF could not be looked up.") from error
+        if contents is None:
+            raise Fault(2, "Printed exam not found.")
+        return Binary(contents)
+
     xmlrpc_handler = XMLRPCHandler("printing_xmlrpc", introspection=False)
     xmlrpc_handler.register_function(handle_print_exam, "print_exam")
     xmlrpc_handler.register_function(get_sheet_exam, "get_sheet_exam")
+    xmlrpc_handler.register_function(get_exam_pdf, "get_exam_pdf")
     xmlrpc_handler.connect(app, "/RPC2")
     xmlrpc_handler.connect(app, "/", endpoint_name="printing_xmlrpc_root")
 

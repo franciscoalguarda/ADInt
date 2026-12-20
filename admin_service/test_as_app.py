@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
 from unittest.mock import ANY, MagicMock, patch
-from xmlrpc.client import Fault, ProtocolError, ServerProxy, dumps
+from xmlrpc.client import Binary, Fault, ProtocolError, ServerProxy, dumps
 
 from itsdangerous import URLSafeTimedSerializer
 from sqlalchemy import func, select
@@ -114,6 +114,24 @@ class AdminServiceTests(unittest.TestCase):
         authenticated = self.client.get("/exams/schedule")
         self.assertEqual(authenticated.status_code, 200)
         self.assertIn("Estatísticas por exame".encode(), authenticated.data)
+
+    def test_printed_pdf_reports_unavailable_and_invalid_rpc_responses(self):
+        exam_id = self.schedule_exam()
+        rpc = self.default_proxy.__enter__.return_value
+        rpc.get_exam_pdf.side_effect = OSError("offline")
+        response = self.client.get(f"/exams/{exam_id}/printed.pdf")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("serviço de impressão está indisponível".encode(), response.data)
+        rpc.get_exam_pdf.side_effect = None
+        for invalid in ("not a PDF", Binary(b"not a PDF")):
+            with self.subTest(invalid=invalid):
+                rpc.get_exam_pdf.return_value = invalid
+                response = self.client.get(f"/exams/{exam_id}/printed.pdf")
+                self.assertEqual(response.status_code, 502)
+                self.assertIn("resposta inválida".encode(), response.data)
+        rpc.get_exam_pdf.side_effect = Fault(-32500, "lookup failed")
+        self.assertEqual(self.client.get(f"/exams/{exam_id}/printed.pdf").status_code, 503)
+        self.assertEqual(self.app.test_client().get(f"/exams/{exam_id}/printed.pdf").status_code, 403)
 
     def test_internal_exam_apis_require_the_authorized_service_credential(self):
         exam_id = self.schedule_exam()

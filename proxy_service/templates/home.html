@@ -37,6 +37,9 @@
                     {% endfor %}
                 </ul>
                 {% endfor %}
+                {% if active_menu.get('description') %}
+                <p>{{ active_menu.description }}</p>
+                {% endif %}
                 {% if can_switch_role %}
                 <a class="ui button" href="{{ url_for('index', choose_role=1) }}">Mudar de papel</a>
                 {% endif %}

@@ -54,6 +54,16 @@ class PrintingServiceTests(unittest.TestCase):
         self.app.extensions["printing_engine"].dispose()
         self.temp_dir.cleanup()
 
+    def test_xmlrpc_returns_stored_pdf_and_reports_invalid_or_missing_exam(self):
+        for exam_id, code in (("bad", 1), ("999", 2)):
+            with self.subTest(exam_id=exam_id), self.assertRaises(Fault) as error:
+                self.proxy.get_exam_pdf(exam_id)
+            self.assertEqual(error.exception.faultCode, code)
+
+        self.proxy.print_exam(12, self.exam_date.isoformat(), TEST_COURSE, [10])
+        result = self.proxy.get_exam_pdf("12")
+        self.assertEqual(result.data, self.client.get("/exams/12/pdf").data)
+
     '''
         Verify that XML-RPC printing saves a cover and four answer pages per
         student, with four copies of the page's QR and a unique sheet ID.

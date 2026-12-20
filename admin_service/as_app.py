@@ -15,10 +15,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from xml.parsers.expat import ExpatError
-from xmlrpc.client import Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
+from xmlrpc.client import Binary, Fault, ProtocolError, ResponseError, SafeTransport, ServerProxy, Transport
 from zoneinfo import ZoneInfo
 
-from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, url_for
+from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from secrets import compare_digest
 from werkzeug.exceptions import HTTPException
@@ -966,6 +966,32 @@ def create_app(database_url=None, printing_rpc_url=None):
         except ValueError as error:
             return render_exams(error=get_error_message(str(error)))
         return redirect(url_for("printing_order_success"))
+
+    @app.get("/exams/<int:exam_id>/printed.pdf")
+    def view_printed_exam_pdf(exam_id):
+        with current_app.extensions["admin_session_factory"]() as session:
+            get_exam_or_404(session, exam_id)
+        try:
+            record_service_event(
+                "printing", "POST", printing_rpc_path(),
+                resource={"type": "exam", "id": str(exam_id)},
+            )
+            with printing_connection(current_app.config["PRINTING_RPC_TIMEOUT"]) as printing:
+                result = printing.get_exam_pdf(str(exam_id))
+        except Fault as error:
+            if error.faultCode == 2:
+                return render_template("layout.html", error="Este exame ainda não foi impresso."), 404
+            current_app.logger.warning("Printed exam PDF lookup failed (XML-RPC fault %s).", error.faultCode)
+            return render_template("layout.html", error="Não foi possível obter o PDF de impressão."), 503
+        except (OSError, ProtocolError, ResponseError, ExpatError, ValueError, TypeError) as error:
+            current_app.logger.warning("Printed exam PDF lookup failed: %s", error)
+            return render_template("layout.html", error="O serviço de impressão está indisponível."), 503
+        if not isinstance(result, Binary) or not isinstance(result.data, bytes) or not result.data.startswith(b"%PDF-"):
+            current_app.logger.warning("Printing returned an invalid exam PDF.")
+            return render_template("layout.html", error="O serviço de impressão devolveu uma resposta inválida."), 502
+        response = send_file(io.BytesIO(result.data), mimetype="application/pdf", download_name=f"exam_{exam_id}.pdf")
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     # Send exam data via XML-RPC, retrying up to three times if enrollments change.
     def send_printing_order(exam_id):

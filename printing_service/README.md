@@ -13,9 +13,9 @@ Na raiz do projeto, com o ambiente virtual `venv`:
 .\venv\Scripts\python.exe printing_service\ps_app.py
 ```
 
-Abrir <http://127.0.0.1:5003> no computador do Printing Service para consultar
-os PDFs de impressão. O Admin comunica com este serviço exclusivamente por
-XML-RPC e o Proxy não encaminha as suas páginas.
+O administrador pode abrir os PDFs no portal, na lista de exames do Admin.
+O Admin obtém-nos do Printing por XML-RPC; o Proxy não contacta diretamente o
+Printing. A página <http://127.0.0.1:5003> continua disponível localmente.
 
 O endpoint XML-RPC é `/RPC2`; o POST na raiz também é aceite por compatibilidade
 com o endereço predefinido no Admin.
@@ -26,7 +26,7 @@ com o endereço predefinido no Admin.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` ou `/exams` | GET | Listagem de exames, número de folhas e páginas e ligação ao PDF atual. |
-| `/RPC2` ou `/` | POST XML-RPC | Receber `print_exam` e consultar o exame e a disciplina de um caderno com `get_sheet_exam`. |
+| `/RPC2` ou `/` | POST XML-RPC | Receber `print_exam`, consultar um caderno com `get_sheet_exam` e obter o PDF com `get_exam_pdf`. |
 | `/exams/<exam_id>/pdf` | GET | Consultar o PDF guardado na base de dados. |
 | `/exams/<exam_id>/pdf/save` | POST | Guardar o PDF atual na pasta de output do serviço. |
 | `/exams/pdf/saved` | GET | Confirmar a gravação e apresentar a listagem. |
@@ -47,6 +47,9 @@ exame, a data no formato `YYYY-MM-DD`, a disciplina como estrutura com
 Os IDs aceitam inteiros ou textos decimais positivos até `9223372036854775807`.
 O Admin envia texto decimal para evitar o limite de 32 bits dos inteiros XML-RPC.
 IDs inválidos, repetidos ou fora do intervalo são rejeitados.
+
+`get_exam_pdf(exam_id)` devolve o PDF guardado como binário XML-RPC. Um ID
+inválido produz a falha `1` e um exame sem impressão a falha `2`.
 
 É possível gerar, atualizar ou voltar a imprimir folhas depois da data do exame,
 incluindo em chamadas XML-RPC diretas. Pedidos sem alterações reutilizam o PDF

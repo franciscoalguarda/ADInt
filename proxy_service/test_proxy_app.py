@@ -795,6 +795,24 @@ class ProxySessionTests(unittest.TestCase):
         self.assertEqual(upstream_request.get_method(), "GET")
         self.assertEqual(upstream_request.get_header("X-forwarded-prefix"), "/admin")
 
+    def test_administrator_menu_links_to_available_workflows(self):
+        self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
+        with patch.object(proxy_app, "time", return_value=10_001):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('<h3 class="ui header">Serviço de administração</h3>', html)
+        self.assertIn('<h3 class="ui header">Serviço de correção</h3>', html)
+        self.assertIn('<a href="/admin/enrollments">Alunos Inscritos</a>', html)
+        self.assertIn('<a href="/admin/exams">Inscrever alunos</a>', html)
+        self.assertIn('<a href="/admin/exams">Pedir a impressão de cadernos</a>', html)
+        self.assertIn('<a href="/admin/dashboard">Consultar estatísticas dos exames</a>', html)
+        self.assertIn('<a href="/correction/">Progresso da correção</a>', html)
+        self.assertIn('<a href="/correction/assignments">Atribuir professores e publicar resultados</a>', html)
+        self.assertNotIn("<li class=\"item\">Inscrever alunos</li>", html)
+        self.assertIn("Para inscrever alunos ou pedir a impressão", html)
+
     def test_administrator_can_open_exam_statistics_dashboard_through_portal(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)
         dashboard = b'<h2>Estatisticas por exame</h2>'
@@ -1260,6 +1278,37 @@ class ProxySessionTests(unittest.TestCase):
         with patch.object(proxy_app, "time", return_value=10_001), patch.object(proxy_app.service_http, "open") as forward:
             self.assertEqual(self.client.get(path).status_code, 403)
             forward.assert_not_called()
+
+    def test_printed_pdf_is_restricted_to_administrator_and_forwarded_to_admin(self):
+        path = "/admin/exams/12/printed.pdf"
+        self.assertEqual(self.client.get(path).status_code, 302)
+        contents = b"%PDF-1.7\x00\xff"
+        pdf = io.BytesIO(contents)
+        pdf.status = 200
+        pdf.headers = {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": "inline; filename=exam_12.pdf",
+            "Content-Length": str(len(contents)),
+        }
+        self.login(self.client, roles=("Administrator",))
+        with (
+            patch.object(proxy_app, "time", return_value=10_001),
+            patch.object(proxy_app.service_http, "open", return_value=pdf) as forward,
+            self.client.get(path) as response,
+        ):
+            self.assertEqual(response.data, contents)
+            self.assertEqual(response.mimetype, "application/pdf")
+            self.assertEqual(response.headers["Content-Disposition"], "inline; filename=exam_12.pdf")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            upstream = forward.call_args.args[0]
+            self.assertTrue(upstream.full_url.endswith("/exams/12/printed.pdf"))
+            self.assertEqual(upstream.get_header("Authorization"), f"Bearer {proxy_app.app.config['ADMIN_PROXY_SECRET']}")
+        for role in ("Professor", "Student", "Exam invigilator"):
+            with self.subTest(role=role):
+                self.login(self.client, roles=(role,))
+                with patch.object(proxy_app, "time", return_value=10_001), patch.object(proxy_app.service_http, "open") as forward:
+                    self.assertEqual(self.client.get(path).status_code, 403)
+                    forward.assert_not_called()
 
     def test_administrator_can_list_scans_and_download_original_pdf(self):
         self.assertEqual(self.login(self.client, roles=("Administrator",)).status_code, 303)

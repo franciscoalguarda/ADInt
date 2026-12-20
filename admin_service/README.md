@@ -120,7 +120,7 @@ confunde indisponibilidade com uma contagem zero.
 O dashboard (`/dashboard`, também acessível pelo Proxy em
 `/admin/dashboard`) mostra uma linha por exame, inclusive quando não há
 inscrições ou outros registos. As cinco métricas aparecem como contagens e
-qualquer valor indisponível é apresentado como tal, com a fonte identificada.
+qualquer valor indisponível é apresentado como tal na respetiva coluna.
 `PDFs por rever` inclui páginas em falta e outros problemas de digitalização
 que exigem revisão. Ao carregar a página, o Admin obtém as inscrições por
 exame localmente e faz uma consulta agregada a cada uma das três fontes,
@@ -132,7 +132,7 @@ de cinco segundos e o Proxy espera até 30 segundos pelo dashboard.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo, atalhos e guia de agendamento, inscrição e impressão. |
-| `/dashboard` | GET | E02: estatísticas por exame e disponibilidade das fontes. |
+| `/dashboard` | GET | E02: estatísticas por exame e indicação das contagens indisponíveis. |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição e impressão. |
 | `/internal/exams/<exam_id>` | GET | Consultar os dados de um exame e as cotações das quatro perguntas em JSON. |
@@ -141,12 +141,17 @@ de cinco segundos e o Proxy espera até 30 segundos pelo dashboard.
 | `/enrollments` | GET | ST_1: listar inscrições e respetivos exames. |
 | `/enrollments/success` | GET | Confirmar a inscrição e apresentar a listagem. |
 | `/exams/<exam_id>/order-printing` | POST | AD_3: pedir a impressão por XML-RPC. |
+| `/exams/<exam_id>/printed.pdf` | GET | Obter o PDF do Printing por XML-RPC e apresentá-lo ao administrador pelo Proxy. |
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão e apresentar os exames. |
 
 A página inicial apresenta as contagens reais de exames e inscrições, cartões
 para as ações principais e um guia das três etapas de preparação de um exame.
 O dashboard lista todos os exames; sem exames, informa que não há dados para
 apresentar.
+
+Na lista de exames, **Abrir PDF** permite consultar o caderno impresso sem
+acesso direto ao Printing. Se ainda não houver impressão, devolve `404`; uma
+falha do Printing devolve `503` e uma resposta inválida devolve `502`.
 
 Os erros de agendamento e inscrição mantêm o utilizador no formulário.
 Os campos de agendamento são preservados; no CSV, é necessário selecionar
@@ -240,22 +245,22 @@ lista de textos decimais. Os IDs continuam a ser inteiros no SQLite; o texto
 permite transportá-los sem o limite de 32 bits dos inteiros XML-RPC.
 
 É necessário inscrever alunos antes de pedir a impressão. Falhas de comunicação,
-erros XML-RPC e rejeições do pedido apresentam mensagens em inglês. Respostas
+erros XML-RPC e rejeições do pedido apresentam mensagens em português. Respostas
 com XML inválido ou sem uma resposta XML-RPC válida também apresentam uma
 mensagem de erro, sem provocar HTTP 500. Após sucesso, a aplicação apresenta
-uma confirmação padrão. Os PDFs podem ser consultados
-no Printing Service, que gera uma capa com `sheet_id:course_id` e quatro
-páginas de resposta com `sheet_id:course_id:question_number` por aluno.
-Consultar `printing_service/README.md` para executar
-esse serviço.
+uma confirmação padrão. O PDF pode ser aberto na lista de exames do portal:
+o Proxy chama o Admin, que o obtém do Printing por XML-RPC. O Printing gera uma
+capa com `sheet_id:course_id` e quatro páginas de resposta com
+`sheet_id:course_id:question_number` por aluno. A página própria do Printing é
+de uso local. Consultar `printing_service/README.md` para executar esse serviço.
 
 As chamadas XML-RPC usam um timeout de 30 segundos para as operações de rede,
 tanto por HTTP como por HTTPS.
 
 Inscrever alunos apenas guarda as inscrições, sem contactar o Printing Service.
 A geração e a atualização do PDF exigem carregar em **Pedir impressão**. Se um PDF
-com dois alunos tiver oito páginas e forem inscritos mais dois, mantém as oito
-páginas até ao próximo pedido de impressão; nesse pedido, passa a dezasseis.
+com dois alunos tiver dez páginas e forem inscritos mais dois, mantém as dez
+páginas até ao próximo pedido de impressão; nesse pedido, passa a vinte.
 As folhas e os QR codes anteriores são preservados. Repetir um pedido sem
 alterações mantém o mesmo PDF.
 

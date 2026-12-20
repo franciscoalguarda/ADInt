@@ -116,6 +116,11 @@ portal pelo Proxy, não a distribuição dos serviços por computadores diferent
 Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
 na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
 Administradores, professores, vigilantes e alunos entram pelo **[portal do Proxy](http://127.0.0.1:5000)**.
+O menu do administrador agrupa as operações por serviço. **Alunos Inscritos** consulta as inscrições
+existentes. Para inscrever alunos ou pedir a impressão, escolhe primeiro o exame
+em **Exames agendados**; os atalhos **Inscrever alunos** e **Pedir a impressão
+de cadernos** abrem a mesma lista. O menu também dá acesso às estatísticas e ao
+progresso da correção.
 
 ## Funcionalidades, páginas e endpoints
 
@@ -159,7 +164,7 @@ impressão chama o Printing Service por XML-RPC.
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Resumo de exames e inscrições, cartões de ação e guia de preparação. |
-| `/dashboard` | GET | E02: cinco contagens por exame e indicação de fontes indisponíveis (via Proxy: `/admin/dashboard`). |
+| `/dashboard` | GET | E02: cinco contagens por exame e indicação de contagens indisponíveis (via Proxy: `/admin/dashboard`). |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição/impressão. |
 | `/exams/success` | GET | Confirmar o agendamento de um exame. |
@@ -168,6 +173,7 @@ impressão chama o Printing Service por XML-RPC.
 | `/internal/student-exams` | GET | ST_1: mostrar ao aluno as suas provas através do Proxy. |
 | `/enrollments/success` | GET | Confirmar a inscrição de alunos. |
 | `/exams/<exam_id>/order-printing` | POST | AD_3: enviar pedido XML-RPC. |
+| `/exams/<exam_id>/printed.pdf` | GET | Abrir o PDF de impressão pelo portal do administrador. |
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão. |
 
 Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
@@ -188,7 +194,8 @@ ou `student_identifier`.
 Para E01, o Admin agrega as inscrições locais e consulta as contagens de
 presenças, digitalizações e cadernos corrigidos nos serviços correspondentes.
 O dashboard E02 apresenta as cinco contagens numa linha por exame, incluindo
-exames sem inscrições, e identifica cada fonte indisponível.
+exames sem inscrições. Quando uma fonte falha, as contagens afetadas mostram
+«Indisponível» em vez de zero.
 
 ### Printing Service
 
@@ -198,9 +205,9 @@ transporta os identificadores como texto decimal para suportar inteiros de
 contém `course_id` e `course_name`. O serviço gera um único PDF com cinco páginas
 por aluno. A capa usa `sheet_id:course_id` e as quatro questões usam
 `sheet_id:course_id:question_number`. A página web
-lista os exames impressos e disponibiliza os PDFs. Esta página é de uso local
-no serviço de impressão (`http://127.0.0.1:5003`). O Admin comunica com o
-Printing exclusivamente por XML-RPC.
+lista os exames impressos e disponibiliza os PDFs. O administrador também pode
+abrir o PDF na lista de exames do portal: o Proxy chama o Admin, que o obtém
+do Printing por XML-RPC. A página própria do Printing é de uso local.
 Pedidos repetidos preservam as folhas e os QR codes existentes. Num novo pedido
 de impressão, novos alunos acrescentam cinco páginas cada um ao PDF; pedidos antigos não
 removem alunos já incluídos. O endpoint XML-RPC permite gerar e voltar a imprimir
@@ -209,7 +216,7 @@ as folhas mesmo depois da data do exame.
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` ou `/exams` | GET | Listagem de exames impressos e ligação aos PDFs. |
-| `/RPC2` | POST XML-RPC | Receber pedidos de impressão. |
+| `/RPC2` | POST XML-RPC | Receber pedidos de impressão e fornecer o PDF ao Admin. |
 | `/exams/<exam_id>/pdf` | GET | Visualizar o PDF do exame no navegador. |
 | `/exams/<exam_id>/pdf/save` | POST | Guardar o PDF atual em `printing_service/output`. |
 | `/exams/pdf/saved` | GET | Confirmar a gravação do PDF e apresentar a listagem. |
@@ -224,6 +231,12 @@ Flask-XML-RPC referida nas aulas. Modelos em
 O Correction valida as digitalizações por caderno, separa as respostas por
 questão e oculta os QR nas imagens de correção. Cada professor só pode
 consultar e corrigir as respostas que lhe foram atribuídas.
+
+**Atenção:** depois da distribuição automática, uma atribuição manual transfere
+todas as respostas pendentes da questão escolhida para o professor selecionado.
+A operação é bloqueada se alguma resposta dessa questão já estiver corrigida.
+Alterar este comportamento para permitir uma reatribuição mais seletiva está
+registado como melhoria pendente.
 
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
@@ -368,12 +381,12 @@ caderno incompleto, recuperação da sincronização após interrupção do Grad
 controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
 ensaios usam as bases temporárias e os serviços reais por HTTP.
 
-**Por concluir ou melhorar:** proteger diretamente as páginas dos serviços que
-ainda dependem do Proxy ou de proteção externa; decidir se o Log deve guardar eventos semânticos de
-alteração de notas; concluir o inventário
-técnico X01. A tabela de correções dos professores também continua a precisar
-de revisão visual. O teste com scanner físico não foi feito. A validação móvel
-usou o Proxy como única entrada de rede; não testámos serviços em computadores
-separados. Os estados detalhados estão no
+**Por concluir ou melhorar:** rever a atribuição manual após a distribuição
+automática; concluir o inventário técnico X01; melhorar a tabela de correções e
+a leitura de QR em imagens difíceis. A auditoria específica de alterações de
+notas fica como melhoria futura. A consola User e o Printing mantêm os acessos
+locais existentes, sem autenticação própria nas respetivas páginas. O teste com
+scanner físico não foi feito. A validação móvel usou o Proxy como única entrada
+de rede; não testámos serviços em computadores separados. Os estados detalhados estão no
 [plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) e as regras
 validadas em [Validações implementadas](docs/validacoes_implementadas.md).

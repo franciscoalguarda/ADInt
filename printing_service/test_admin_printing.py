@@ -61,6 +61,9 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
             def print_exam(self, *args):
                 return self.call("print_exam", args)
 
+            def get_exam_pdf(self, *args):
+                return self.call("get_exam_pdf", args)
+
             def call(self, method, args):
                 self.calls.append((method, args))
                 response = printing_client.post(
@@ -95,6 +98,21 @@ class AdminPrintingIntegrationTests(unittest.TestCase):
         with self.printing_app.extensions["printing_session_factory"]() as session:
             exam = session.get(PrintedExam, 1)
             return exam.pdf_file, {sheet.student_id: sheet.id for sheet in exam.sheets}
+
+    def test_pdf_is_available_to_admin_after_printing_through_xmlrpc(self):
+        listing = self.client.get("/exams", headers={"X-Forwarded-Prefix": "/admin"})
+        self.assertIn(b'href="/admin/exams/1/printed.pdf"', listing.data)
+        response = self.client.get("/exams/1/printed.pdf")
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("ainda não foi impresso".encode(), response.data)
+        self.assertEqual(self.enroll([10]).status_code, 302)
+        self.assertEqual(self.client.post("/exams/1/order-printing").status_code, 302)
+        response = self.client.get("/exams/1/printed.pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertEqual(response.data, self.snapshot()[0])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.proxy.calls[-1], ("get_exam_pdf", ("1",)))
 
     '''
         Verify through real XML-RPC serialization that enrollment alone leaves

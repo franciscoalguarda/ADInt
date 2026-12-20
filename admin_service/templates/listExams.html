@@ -30,6 +30,7 @@
               <form method="post" action="{{ url_for('order_printing', exam_id=exam.id) }}">
                 <button type="submit">Pedir impressão</button>
               </form>
+              <a href="{{ url_for('view_printed_exam_pdf', exam_id=exam.id) }}">Abrir PDF</a>
             </td>
           </tr>
         {% endfor %}

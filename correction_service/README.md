@@ -92,11 +92,17 @@ A tabela mostra a carga por professor e por questão. A contagem inclui resposta
 pendentes e corrigidas. Uma nova submissão distribui apenas respostas livres,
 respeitando as questões a que os professores já estão afetos.
 
-A atribuição manual reserva as respostas sem atribuição automática de uma
-questão para um professor. O limite de uma questão por professor no exame
-aplica-se em conjunto às atribuições manuais e automáticas. Uma atribuição
-idêntica conserva os dados. A troca do professor fica bloqueada a partir
-da primeira resposta avaliada da questão, incluindo uma nota zero.
+A atribuição manual reserva a questão para um professor e transfere para ele
+todas as respostas pendentes dessa questão, incluindo as já distribuídas
+automaticamente. A distribuição automática repetida não repõe os responsáveis
+anteriores. O limite de uma questão por professor no exame aplica-se em conjunto
+às atribuições manuais e automáticas. Uma atribuição idêntica conserva os dados.
+A troca fica bloqueada a partir da primeira resposta avaliada da questão,
+incluindo uma nota zero.
+
+Esta transferência global difere da descrição apresentada no formulário. Uma
+reatribuição mais seletiva está por definir e implementar; até lá, confirma a
+carga de professores antes de guardar uma atribuição manual.
 
 O Correction exige uma assinatura de Administração para as páginas de gestão
 e para descarregar o PDF original. As filas, a consulta dos ficheiros e a

@@ -145,15 +145,19 @@ AUTH_ERRORS = {
 PORTAL_ROLES = {
     "Administrator": {
         "label": "Administrador",
+        "description": "Para inscrever alunos ou pedir a impressão, escolhe um exame em «Exames agendados».",
         "groups": (
             ("Serviço de administração", (
                 ("Consultar estatísticas dos exames", "exam_statistics"),
                 ("Agendar exames", "schedule_exam"),
                 ("Exames agendados", "list_exams"),
-                ("Inscrições de alunos", "list_enrollments"),
+                ("Alunos Inscritos", "list_enrollments"),
+                ("Inscrever alunos", "list_exams"),
+                ("Pedir a impressão de cadernos", "list_exams"),
             )),
             ("Serviço de correção", (
-                ("Atribuir professores à correção", "assign_corrections"),
+                ("Progresso da correção", "correction_home"),
+                ("Atribuir professores e publicar resultados", "assign_corrections"),
                 ("Pedidos de revisão", "list_review_requests"),
                 ("Carregar digitalizações", "upload_scan"),
                 ("Digitalizações e correções", "list_scans"),
@@ -191,6 +195,7 @@ PORTAL_OPERATIONS = {
     "enroll_students": ("/admin/exams/<int:exam_id>/enroll", ("GET", "POST"), ("Administrator",)),
     "enrollments_success": ("/admin/enrollments/success", ("GET",), ("Administrator",)),
     "order_printing": ("/admin/exams/<int:exam_id>/order-printing", ("POST",), ("Administrator",)),
+    "view_printed_exam_pdf": ("/admin/exams/<int:exam_id>/printed.pdf", ("GET",), ("Administrator",)),
     "printing_order_success": ("/admin/exams/printing/success", ("GET",), ("Administrator",)),
     "exam_statistics": ("/admin/dashboard", ("GET",), ("Administrator",)),
     "list_enrollments": ("/admin/enrollments", ("GET",), ("Administrator",)),
@@ -233,6 +238,7 @@ FORWARDED_ROUTES = {
     "student_exams": ("admin", "/internal/student-exams"),
     "enrollments_success": ("admin", "/enrollments/success"),
     "order_printing": ("admin", "/exams/{exam_id}/order-printing"),
+    "view_printed_exam_pdf": ("admin", "/exams/{exam_id}/printed.pdf"),
     "printing_order_success": ("admin", "/exams/printing/success"),
     "exam_statistics": ("admin", "/dashboard"),
     "exam_presence": ("exam-presence", "/"),
@@ -280,7 +286,7 @@ SERVICE_CONFIRMATIONS = {
 
 FILE_ENDPOINTS = {
     "view_original_scan", "view_answer_page",
-    "view_resolution", "scan_validation_csv",
+    "view_resolution", "scan_validation_csv", "view_printed_exam_pdf",
 }
 
 
@@ -882,6 +888,7 @@ def forward_service_request(service, path, *, signed_user_id=None, can_switch_ro
         "schedule_results_publication": 15,
         "list_results": 30,
         "view_resolution": 20,
+        "view_printed_exam_pdf": 40,
         "request_review": 15,
     }.get(request.endpoint, 5)
     if request.method == "POST":
