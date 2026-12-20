@@ -156,13 +156,25 @@ com `capture="environment"` nos navegadores que suportam essa opção.
 Este ensaio não cobriu scanner físico nem a execução dos serviços em máquinas
 separadas. Fotografias de um monitor com efeito moiré falharam no formulário
 antes da melhoria, apesar de reconhecidas pelo leitor do telemóvel. O leitor
-jsQR faz agora até 15 tentativas, terminando na primeira descodificação:
+jsQR faz agora até 17 tentativas, terminando na primeira descodificação:
 resoluções diferentes, ajuste de contraste em tons de cinzento, suavização
 e cinco regiões sobrepostas. As tentativas repetidas à mesma resolução são
 ignoradas. A mudança de prova ou fotografia cancela a leitura em curso.
 O resultado continua sujeito às validações do formato da capa, da disciplina
-e do servidor. Falta repetir o ensaio com as fotografias de monitor e testar
-fotografias em papel.
+e do servidor. Uma fotografia de monitor de 64 megapíxeis foi lida no navegador
+após acrescentar a leitura em resoluções mais baixas. Uma tentativa inicial com
+versão reduzida procura diminuir a memória necessária; em caso de reinício da
+página ao abrir a câmara, o formulário tenta recuperar a prova selecionada e
+sincronizar os controlos quando o navegador restaura a seleção. No Samsung
+Internet, a fotografia foi lida quando escolhida da galeria; a captura direta
+continuou a falhar em algumas tentativas, apesar de os botões já ficarem
+disponíveis após o regresso. Foi acrescentado um aviso para o regresso sem
+fotografia detetado pela página. Se o armazenamento da sessão sobreviver ao
+reinício, a página distingue uma interrupção durante a leitura da fotografia
+de uma interrupção ao abrir a câmara. No Chrome do Galaxy A52s, surgiu um erro
+de falta de memória após uma captura a 64 MP; após reduzir para 16 MP, uma
+tentativa de captura direta funcionou. São necessários mais testes, incluindo
+fotografias de monitor e de papel.
 
 ## Grades Service — Notas por questão
 

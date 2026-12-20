@@ -173,6 +173,8 @@ Porta 5005
 
 O vigilante seleciona a prova e introduz o número de Cartão de Cidadão. Pode fotografar o QR da capa ou escolher uma imagem. A biblioteca jsQR lê a fotografia no navegador e tenta outras resoluções, filtros e regiões quando a primeira leitura falha. O formulário envia os dados por AJAX, sem recarregar a página.
 
+Num ensaio móvel, uma fotografia de monitor foi lida a partir da galeria. A captura direta a 64 MP falhou por falta de memória e funcionou numa tentativa a 16 MP. Melhorar o suporte a fotografias de elevada resolução é uma possível evolução futura do projeto.
+
 O serviço resolve a identidade através do Proxy, confirma a inscrição e a pertença do caderno com o Admin e verifica o prazo de presenças. Cada aluno tem um único caderno por exame e cada caderno tem um único titular. Uma submissão idêntica recupera o registo existente.
 
 <!-- table-width: 61 -->
@@ -300,6 +302,8 @@ Porta 5007
 
 Regista pedidos do navegador ao Proxy, os pedidos de saída do Proxy e as comunicações internas entre serviços, incluindo XML-RPC. A identidade do utilizador autenticado acompanha os pedidos necessários, através de um cabeçalho assinado. Cada evento é armazenado em SQLite e numa linha JSON do ficheiro "events.log", com o mesmo identificador.
 
+Se o Log estiver indisponível, os serviços avisam localmente e continuam a operação; os eventos não entregues durante a falha podem perder-se.
+
 Os cinco elementos exigidos são o cliente, o servidor, o endpoint (método e caminho), o identificador do utilizador responsável e o recurso associado. A identidade e o recurso podem estar ausentes quando o pedido não permite determiná-los. Os dados sensíveis do corpo dos pedidos e as credenciais ficam excluídos dos registos.
 
 <!-- table-width: 61 -->
@@ -343,3 +347,7 @@ O Proxy escuta por omissão em `0.0.0.0` e os serviços internos em `127.0.0.1`.
 ## Fluxo de utilização
 
 O superutilizador cria as contas e associa disciplinas. O administrador agenda uma prova, inscreve alunos e solicita os cadernos. Durante o exame, o vigilante associa os cadernos entregues aos alunos. Após a digitalização, o administrador distribui as respostas. Os professores efetuam a correção, o administrador agenda a publicação e o aluno consulta a nota e o PDF da resolução. Se solicitar revisão, o administrador atribui um relator elegível, que revê as quatro questões.
+
+## Validação e limitações
+
+Passaram 347 testes dos serviços e os dois percursos integrados T01 e T02, executados com bases temporárias. Os testes integrados usam HTTP e páginas rasterizadas; não substituem ensaios com scanner físico nem uma instalação em computadores separados.

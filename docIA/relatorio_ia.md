@@ -10,7 +10,7 @@ MEEC · Aplicações Distribuídas sobre a Internet · Ano letivo 2026/2027
 
 ## 1. Utilização no desenvolvimento
 
-Ao longo do projeto, utilizámos ferramentas de inteligência artificial, nomeadamente o ChatGPT/Codex, como apoio transversal ao desenvolvimento. A sua utilização esteve presente desde a análise do enunciado e organização das tarefas até à implementação, resolução de problemas, revisão do código e preparação da documentação.
+Ao longo do projeto, utilizámos ferramentas de inteligência artificial, nomeadamente o ChatGPT/Codex e o Copilot no VS Code, como apoio transversal ao desenvolvimento. A sua utilização esteve presente desde a análise do enunciado e organização das tarefas até à implementação, resolução de problemas, revisão do código e preparação da documentação.
 
 A IA ajudou-nos a relacionar funcionalidades dos diferentes serviços, a compreender erros e a explorar soluções de implementação. Foi especialmente útil na integração entre serviços através de REST e XML-RPC, na definição de validações no servidor e no desenvolvimento da interface de registo de presenças com JavaScript e AJAX.
 

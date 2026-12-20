@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import shutil
+import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
@@ -72,6 +74,15 @@ class PresencePageTests(unittest.TestCase):
         self.assertIn('id="qr_image" type="file" accept="image/*" hidden', response.text)
         self.assertIn('name="qr" type="hidden"', response.text)
         self.assertIn('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', response.text)
+
+    def test_presence_qr_script_handles_camera_selection_and_retry(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is required for the browser-script test")
+        subprocess.run(
+            [node, str(Path(__file__).with_name("test_presence_qr.js"))],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
 
     def test_presence_page_requires_proxy_and_displays_empty_or_unavailable_list(self):
         with patch.object(ep_app, "request_json") as load:

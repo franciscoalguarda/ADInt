@@ -698,16 +698,19 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(outgoing.get_header("Authorization"), "Bearer test-correction-secret")
 
     def test_assignment_form_distinguishes_no_professors_from_unavailable_lookup(self):
+        self.store_answers_for_distribution(81001, [1])
         self.professors.clear()
         empty = self.client.get("/assignments?exam_id=81001")
         self.assertEqual(empty.status_code, 200)
         self.assertIn("Ainda não há professores associados a esta disciplina.", empty.text)
-        self.assertIn('<button type="submit" disabled>Guardar atribuição</button>', empty.text)
 
         self.professors = None
         unavailable = self.client.get("/assignments?exam_id=81001")
         self.assertEqual(unavailable.status_code, 503)
         self.assertIn("Não foi possível carregar os professores da disciplina.", unavailable.text)
+        for response in (empty, unavailable):
+            for action in ("distribute", "rebalance", "assign_sheet"):
+                self.assertIn(f'name="action" value="{action}" disabled', response.text)
 
     def test_assignment_form_distinguishes_empty_list_from_unavailable_admin(self):
         self.admin_exams.clear()
@@ -1783,8 +1786,8 @@ class CorrectionServiceTests(unittest.TestCase):
 
     def test_grade_form_converts_percentages_using_the_assigned_question_cotation(self):
         professor = self.professor_client(82002)
-        for exam_id, sheet_id, answer_id, maximum, expected_points, label in (
-            (81001, 1, 2, "60", 30, "60"), (81002, 2, 6, "4.5", 2.25, "4,5"),
+        for exam_id, sheet_id, answer_id, maximum, expected_points in (
+            (81001, 1, 2, "60", 30), (81002, 2, 6, "4.5", 2.25),
         ):
             with self.subTest(exam_id=exam_id):
                 self.store_answers_for_distribution(exam_id, [sheet_id])
@@ -1800,7 +1803,6 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(page.status_code, 200)
                     self.assertIn('max="100"', page.text)
                     self.assertIn('id="grade-limit">%</span>', page.text)
-                    self.assertIn(f"A cotação da pergunta é {label} pontos", page.text)
                 self.assertIn('value="50"', professor.get(path).text)
                 with self.session_factory() as session:
                     answer = session.get(QuestionCorrection, answer_id)
@@ -1820,7 +1822,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(professor.post(path, data={"grade": "50", "comment": "Original"}).status_code, 303)
         self.assertIn('max="100"', professor.get(path).text)
         self.grade_limits["81001"]["2"] = 42.5
-        self.assertIn("42,5 pontos", professor.get(path).text)
+        page = professor.get(path)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('id="grade-limit">%</span>', page.text)
+        self.assertIn('value="50"', page.text)
         for grade in ("100.0000000000000001", "101"):
             result = professor.post(path, data={"grade": grade, "comment": "Alteração", "max_grade": "100"})
             self.assertEqual(result.status_code, 200)

@@ -110,9 +110,43 @@ class FailuresAndAccessT02(ServiceIntegrationTestCase):
         self.assertEqual(read_db(root, "correction", "SELECT exam_id FROM exam_publications"), [])
         self.assertIn("4 páginas prontas para correção", self.upload_scan(admin, exam, scans[sheet_b]))
         admin.text("/correction/assignments", form={"exam_id": exam, "action": "distribute"}, final_path="/correction/assignments/success")
-        answers = read_db(root, "correction", "SELECT id, sheet_id, question_number, professor_id FROM question_corrections ORDER BY sheet_id, question_number")
+        answers_query = "SELECT id, sheet_id, question_number, professor_id FROM question_corrections ORDER BY sheet_id, question_number"
+        assignments_query = "SELECT professor_id, question_number FROM professor_assignment WHERE exam_id=? ORDER BY professor_id"
+        answers = read_db(root, "correction", answers_query)
         self.assertEqual(len(answers), 8)
         self.assertEqual({row["professor_id"] for row in answers}, professor_ids)
+
+        print("T02: shared question and conflicting professor assignments", flush=True)
+        shared_question = next(
+            question for question in range(1, 5)
+            if len({row["professor_id"] for row in answers if row["question_number"] == question}) > 1
+        )
+        shared_professors = {
+            row["professor_id"] for row in answers if row["question_number"] == shared_question
+        }
+        same_question_id = min(shared_professors)
+        other_question_id = next(
+            row["professor_id"] for row in answers if row["question_number"] != shared_question
+        )
+        admin.text("/correction/assignments", form={
+            "exam_id": exam, "question_number": shared_question,
+            "professor_id": same_question_id, "action": "rebalance",
+        }, final_path="/correction/assignments/success")
+        answers = read_db(root, "correction", answers_query)
+        self.assertEqual(
+            {row["professor_id"] for row in answers if row["question_number"] == shared_question},
+            shared_professors,
+        )
+        assignments = read_db(root, "correction", assignments_query, (exam,))
+        self.assertIn("Este professor já está atribuído a outra questão deste exame", admin.text(
+            "/correction/assignments", form={
+                "exam_id": exam, "question_number": shared_question,
+                "professor_id": other_question_id, "action": "rebalance",
+            },
+        ))
+        self.assertEqual(read_db(root, "correction", answers_query), answers)
+        self.assertEqual(read_db(root, "correction", assignments_query, (exam,)), assignments)
+
         professors = {identifier: Browser(proxy).login(identifier) for identifier in professor_ids}
 
         print("T02: invalid grade, Grades unavailable, retry and stale deliveries", flush=True)
@@ -158,9 +192,6 @@ class FailuresAndAccessT02(ServiceIntegrationTestCase):
         self.assertEqual(read_db(root, "grades", "SELECT * FROM question_grades"), updated)
         grade_api.request(grade_path, method="PUT", payload={"grade": 5, "revision": "3"}, status=403)
 
-        self.assertIn("Este professor já está atribuído a outra questão deste exame", admin.text("/correction/assignments", form={
-            "exam_id": exam, "question_number": 1, "professor_id": wrong_id,
-        }))
         self.assertIn("têm de estar corrigidos e sincronizados", admin.text("/correction/results/publication", form=release_form, status=422))
         expected = {sheet_a: [3, 0, 4, 2], sheet_b: [2, 1, 3, 2]}
         for answer in answers:

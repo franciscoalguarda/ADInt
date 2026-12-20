@@ -109,6 +109,8 @@ imagem da galeria. O formulário envia os
 dados pelo Proxy. A biblioteca JavaScript de leitura do QR é carregada de
 jsDelivr; o telemóvel precisa de acesso à Internet para a obter. O enunciado
 prevê este fluxo móvel (secção 2.6), não exige um scanner físico ligado ao computador.
+Se a captura direta falhar por falta de memória, reduz a resolução da câmara:
+num Galaxy A52s, uma tentativa a 16 MP funcionou depois de falhas a 64 MP.
 O fluxo foi validado em Android Chrome: o QR foi lido, a presença foi registada
 com resposta HTTP `201` e ficou uma única presença na base de teste. Os serviços
 de aplicação continuaram no computador servidor; este ensaio valida o acesso ao
@@ -135,9 +137,12 @@ internos dos serviços. No portal, as páginas de gestão usam os prefixos
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
 aluno e fotografa o QR da capa ou seleciona uma imagem existente. O navegador
-usa a biblioteca jsQR, inicialmente com uma imagem limitada a 1600 píxeis no
-lado maior. Se a leitura falhar, tenta automaticamente outras resoluções,
-contraste em tons de cinzento, suavização e regiões sobrepostas da fotografia.
+usa a biblioteca jsQR e, quando disponível, tenta primeiro descodificar uma
+versão reduzida da fotografia. Se a leitura falhar, tenta automaticamente outras
+resoluções, contraste em tons de cinzento, suavização e regiões sobrepostas.
+Se o navegador reiniciar a página ao abrir a câmara, a prova selecionada é
+recuperada quando possível e os controlos são sincronizados se o navegador
+restaurar a seleção posteriormente.
 O pedido `POST /exam-presence/api/presences` valida a
 inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
@@ -415,9 +420,16 @@ saídas do Proxy) e F03 (registo das chamadas internas) estão implementados.
 O acesso móvel ao portal e o registo de presença pelo Proxy também foram
 validados.
 
-**Por concluir ou melhorar:** validar a melhoria da leitura de QR com fotografias
-reais, incluindo as fotografias de monitor que falharam antes da alteração e
-fotografias de cadernos em papel. As tentativas automáticas em diferentes
+Na última execução passaram 347 testes dos serviços e os dois percursos
+integrados T01 e T02, com bases temporárias. O T02 inclui a partilha de uma
+questão por professores diferentes e a recusa da atribuição do mesmo professor
+a outra questão no mesmo exame.
+
+**Por concluir ou melhorar:** validar a leitura de QR com mais fotografias de
+monitores e cadernos em papel. Uma fotografia de monitor anteriormente não
+reconhecida foi lida ao ser escolhida da galeria no Samsung Internet; o regresso
+direto da câmara funcionou numa tentativa a 16 MP, mas precisa de mais testes.
+As tentativas automáticas em diferentes
 resoluções, com contraste, suavização e regiões da imagem já estão implementadas. A tabela de
 correções do professor foi simplificada e permite deslocamento horizontal.
 O inventário técnico X01 está documentado neste README e nos contratos de
