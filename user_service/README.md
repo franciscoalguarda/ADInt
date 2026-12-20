@@ -237,9 +237,9 @@ As tabelas inexistentes e os papéis predefinidos são criados no arranque:
 | `courses` | Catálogo com `id` inteiro gerado pelo SQLite e `name` único. |
 | `user_courses` | Associação entre `user_id` e `course_id`, com chave primária composta. |
 
-### Correspondência com o §2.1.1 do enunciado
+### Correspondência com a secção 2.1.1 do enunciado
 
-O §2.1.1 descreve estes quatro campos numa tabela `Users`. O modelo SQLAlchemy
+A secção 2.1.1 descreve estes quatro campos numa tabela `Users`. O modelo SQLAlchemy
 distribui os dados da conta e os papéis pelas tabelas abaixo. O relatório da
 Parte 1 regista a autorização do docente para esta organização. [Enunciado da Parte 2](../refs/26-27-projecto-p2.pdf) · [Relatório da Parte 1](../docs/relatorio_parte1.md#33-modelos-sqlalchemy-e-decisão-de-modelação)
 
@@ -254,31 +254,10 @@ A relação entre utilizadores e papéis é de muitos para muitos, permitindo qu
 um utilizador tenha vários papéis e que um papel pertença a vários utilizadores.
 As chaves estrangeiras são ativadas em cada ligação SQLite, impedindo associações
 a utilizadores ou papéis inexistentes e a remoção direta de registos referenciados.
-Ao abrir uma base anterior, o serviço cria as tabelas de disciplinas em falta e
-remove a antiga coluna `users.course` quando está vazia. Se a tabela
-`user_courses` tiver associações por papel, converte-as em pares únicos de
-conta e disciplina.
-
-## Testes
-
-```powershell
-.\venv\Scripts\python.exe -m unittest discover -s user_service -v
-```
-
-Os testes de criação e importação usam uma base de dados temporária.
-A importação inicial do módulo usa uma base em memória, sem criar ou modificar
-`user_service/users.sqlite`.
-Os testes da A02 verificam a autenticação de uma conta com vários papéis, o
-limite de 64 bits do ID, os pedidos inválidos e a resposta comum para palavra-passe
-incorreta e conta desconhecida.
-Também são verificadas as contagens da página inicial, incluindo utilizadores
-com vários papéis, a preservação dos campos após erros e os redirecionamentos
-de sucesso.
-Os testes de importação verificam os IDs gerados, a preservação dos dados
-existentes e a confirmação quando não há novos utilizadores. Conflitos nos
-dados associados ao mesmo número civil rejeitam todo o lote novo.
-São ainda verificadas as chaves estrangeiras e a rejeição de papéis em falta
-na base de dados, incluindo o rollback de toda a importação CSV.
+No arranque, o serviço cria as tabelas definidas nos modelos e inicializa o
+catálogo com as disciplinas nacionais predefinidas. Durante a criação ou
+importação de contas, os nomes das disciplinas são reutilizados ou acrescentados
+ao catálogo.
 
 ## Estrutura
 
@@ -288,6 +267,5 @@ na base de dados, incluindo o rollback de toda a importação CSV.
   de associação `UserRoles`.
 - [templates/](templates/): páginas HTML e estrutura comum da aplicação.
 - [requirements.txt](requirements.txt): dependências Python do serviço.
-- [test_su_app.py](test_su_app.py): testes automatizados do serviço.
 - [test_users.csv](test_users.csv) contém contas de teste para os quatro papéis,
   incluindo uma conta com vários papéis para experimentar a autenticação REST.

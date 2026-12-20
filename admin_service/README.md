@@ -271,21 +271,4 @@ inscrições atuais da base do Admin, incluindo após reiniciar o serviço.
 
 Reiniciar ambos os serviços depois de atualizar o código.
 
-## Testes
-
-```powershell
-.\venv\Scripts\python.exe -m unittest discover -s admin_service -v
-```
-
-Os testes usam bases de dados temporárias e simulam a comunicação XML-RPC.
-A aplicação criada ao importar o módulo de testes usa uma base em memória,
-sem criar nem modificar `admin_service/admin.sqlite`.
-Verificam validações, importação atómica das novas inscrições, exclusão de duplicados,
-contagem de novas inscrições, preservação dos campos, mensagens
-sem cookies, confirmações, IDs de 64 bits e integridade das inscrições.
-Também cobrem o fecho das inscrições ao minuto, a impressão após o exame e a
-independência das inscrições face ao Printing. Os testes de integração entre
-Admin e Printing estão em `printing_service/test_admin_printing.py` e são
-executados com os testes do Printing Service.
-
 No agendamento, o administrador escolhe duração e tolerância em minutos ou datas e horas diretas. A tabela Exam guarda date, end_date e close_attendance_date, pela ordem date < end_date <= close_attendance_date. A consulta de inscrição devolve o início e o prazo de presenças ao Exam Presence.

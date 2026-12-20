@@ -34,7 +34,6 @@
                aria-describedby="grade-limit grade-limit-help" value="{{ request.form.get('grade', grade_percentage if answer.evaluated else '') }}">
         <span id="grade-limit">{% if maximum is not none %}%{% else %}Cotação indisponível{% endif %}</span>
       </div>
-      <small id="grade-limit-help">{% if maximum is not none %}A cotação da pergunta é {{ maximum|replace('.', ',') }} pontos; a percentagem é convertida para essa escala.{% else %}A percentagem não pode ser convertida enquanto a cotação estiver indisponível.{% endif %}</small>
     </div>
     {% set comment_label = 'Comentários da correção' %}
     {% set comment_text = request.form.get('comment', answer.comment) %}

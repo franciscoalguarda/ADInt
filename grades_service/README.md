@@ -29,7 +29,7 @@ As páginas D13 exigem uma identidade de aluno assinada pelo Proxy com
 `ADMIN_PROXY_SECRET`; para resolver o caderno entregue, usa
 `EXAM_PRESENCE_PROXY_SECRET`. Em execução local, o Proxy cria essas credenciais.
 Em máquinas distintas, configura cada segredo partilhado nos serviços indicados
-nos [contratos](../docs/contratos_servicos_parte2.md). Os endereços dos serviços
+nos [contratos](../docs2/contratos_servicos_parte2.md). Os endereços dos serviços
 podem ser definidos por `GRADES_ADMIN_URL`, `GRADES_EXAM_PRESENCE_URL` e
 `GRADES_CORRECTION_URL`.
 
@@ -140,12 +140,3 @@ gravação incrementa a revisão de cada questão e marca as quatro como revista
 na mesma transação. Repetir um lote idêntico já aplicado devolve `204`; notas
 incompletas dão `409 grades_incomplete` e um lote diferente após uma revisão
 concluída dá `409 review_conflict`.
-
-## Testes
-
-Executar a partir da raiz; os testes usam uma base temporária e não dependem de
-outros serviços:
-
-```powershell
-.\venv\Scripts\python.exe -m unittest grades_service.test_grades_app
-```

@@ -32,7 +32,7 @@ do mesmo pedido no serviço são dispensados para limitar a latência.
 Sem segredo configurado, responde `503`; credenciais ausentes ou incorretas
 recebem `403`.
 
-O JSON contém exatamente os cinco campos definidos no §2.7:
+O JSON contém exatamente os cinco campos definidos na secção 2.7:
 
 ```json
 {
@@ -69,9 +69,3 @@ regista o identificador do aluno no Log sem o enviar ao Correction.
 O identificador do utilizador é `null` quando o ator é desconhecido, por exemplo
 antes da autenticação. O POST ao próprio Log fica excluído, evitando recursão.
 Os pedidos internos autenticados ao Proxy são registados pelo chamador, uma vez.
-
-## Testes
-
-```powershell
-.\venv\Scripts\python.exe -m unittest log_service.test_log_app -v
-```

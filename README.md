@@ -23,7 +23,7 @@ python -m venv venv
 Na mesma cópia local do projeto, as credenciais internas são geradas e
 reutilizadas automaticamente pelos serviços, incluindo o Log e o Exam Presence.
 Os serviços podem ser iniciados em qualquer ordem. Para instalações distribuídas,
-consultar os [contratos entre serviços](docs/contratos_servicos_parte2.md).
+consultar os [contratos entre serviços](docs2/contratos_servicos_parte2.md).
 
 Executar cada comando numa janela diferente a partir da raiz do projeto.
 
@@ -51,7 +51,7 @@ Executar cada comando numa janela diferente a partir da raiz do projeto.
 
 ### Testar a partir de outros dispositivos
 
-O enunciado (§§1.4 e 2.8) define o Proxy como a entrada normal: os utilizadores
+O enunciado (secções 1.4 e 2.8) define o Proxy como a entrada normal: os utilizadores
 acedem ao Proxy, que autentica, verifica o papel e encaminha os pedidos. Os
 serviços são internos; podem estar no mesmo computador ou distribuídos por
 servidores diferentes. O Proxy escuta por omissão em `0.0.0.0`, permitindo
@@ -88,7 +88,7 @@ define a variável correspondente antes de o iniciar:
 
 Numa instalação distribuída, usa o IP privado do computador do serviço e
 configura os URLs dos serviços chamadores e as credenciais partilhadas,
-conforme os [contratos](docs/contratos_servicos_parte2.md).
+conforme os [contratos](docs2/contratos_servicos_parte2.md).
 
 Se escolheres ligar o Proxy exclusivamente ao IP da LAN através de `PROXY_HOST`,
 configura também `ADMIN_PROXY_URL`, `EXAM_PRESENCE_PROXY_URL` e
@@ -108,7 +108,7 @@ câmara traseira do telemóvel e **Escolher imagem** permite selecionar uma
 imagem da galeria. O formulário envia os
 dados pelo Proxy. A biblioteca JavaScript de leitura do QR é carregada de
 jsDelivr; o telemóvel precisa de acesso à Internet para a obter. O enunciado
-prevê este fluxo móvel (§2.6), não exige um scanner físico ligado ao computador.
+prevê este fluxo móvel (secção 2.6), não exige um scanner físico ligado ao computador.
 O fluxo foi validado em Android Chrome: o QR foi lido, a presença foi registada
 com resposta HTTP `201` e ficou uma única presença na base de teste. Os serviços
 de aplicação continuaram no computador servidor; este ensaio valida o acesso ao
@@ -157,7 +157,7 @@ exame, aluno, caderno, número civil e data/hora de registo. O par exame/aluno �
 único e cada caderno tem um único titular.
 
 O inventário das rotas públicas encaminhadas e das APIs internas, incluindo os
-métodos e credenciais, está nos [contratos dos serviços](docs/contratos_servicos_parte2.md).
+métodos e credenciais, está nos [contratos dos serviços](docs2/contratos_servicos_parte2.md).
 
 ### User Service
 
@@ -354,7 +354,7 @@ atualiza o total e identifica o resultado como «Nota de revisão».
 ### Log Service
 
 Implementa F01 e os emissores de F03: recebe eventos autenticados em
-`POST /internal/events`, grava os cinco campos do §2.7 em SQLite e acrescenta
+`POST /internal/events`, grava os cinco campos da secção 2.7 em SQLite e acrescenta
 uma linha JSONL a `log_service\events.log`. O `event_id` identifica o registo
 em ambos os destinos. F03 regista as chamadas internas do Exam Presence, Admin,
 Correction e Grades, incluindo XML-RPC do Admin ao Printing. F02 regista os
@@ -371,33 +371,6 @@ local e continuam a operação.
 Detalhes em [log_service/README.md](log_service/README.md).
 O modelo `LogEvent` (`log_service/log_data.py`) guarda o ID do evento, cliente,
 servidor, método, caminho, utilizador e tipo/ID do recurso, quando disponíveis.
-
-## Testes
-
-Os testes usam bases de dados e diretórios temporários.
-As instâncias criadas ao importar os módulos de teste usam bases em memória,
-sem criar ou alterar os ficheiros SQLite normais dos serviços.
-
-```powershell
-.\venv\Scripts\python.exe -m unittest discover -s user_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s admin_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s printing_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s correction_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s grades_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s proxy_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s exam_presence_service -p "test*.py" -v
-.\venv\Scripts\python.exe -m unittest discover -s log_service -p "test*.py" -v
-```
-
-Os cenários de integração T01 e T02 iniciam os oito serviços em processos separados,
-com portas livres e bases temporárias, e percorrem o portal por HTTP. Simulam
-a digitalização por rasterização dos cadernos gerados e avançam o relógio dos
-serviços durante o ensaio. O T02 também interrompe e reinicia o Grades e o Log
-para verificar o comportamento perante falhas. Podem ser repetidos com:
-
-```powershell
-.\venv\Scripts\python.exe -m unittest integration_tests.test_t01 integration_tests.test_t02 -v
-```
 
 ## Limpar bases de dados, caches e PDFs gerados
 
@@ -440,14 +413,7 @@ dados de teste e páginas rasterizadas; não foi usado um scanner físico. E01
 (contagens por exame), E02 (dashboard por exame), F02 (registo de entradas e
 saídas do Proxy) e F03 (registo das chamadas internas) estão implementados.
 O acesso móvel ao portal e o registo de presença pelo Proxy também foram
-validados. T01 passou com dois alunos, cinco professores e cadernos trocados,
-incluindo as duas revisões, o dashboard e a conferência dos eventos do Log.
-T02 passou com presenças, digitalizações e notas repetidas, QR de outro exame,
-caderno incompleto, recuperação da sincronização após interrupção do Grades,
-controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
-ensaios usam as bases temporárias e os serviços reais por HTTP. Os resultados
-referem-se aos ensaios já realizados, anteriores às últimas alterações das
-digitalizações e atribuições.
+validados.
 
 **Por concluir ou melhorar:** validar a melhoria da leitura de QR com fotografias
 reais, incluindo as fotografias de monitor que falharam antes da alteração e
@@ -455,10 +421,10 @@ fotografias de cadernos em papel. As tentativas automáticas em diferentes
 resoluções, com contraste, suavização e regiões da imagem já estão implementadas. A tabela de
 correções do professor foi simplificada e permite deslocamento horizontal.
 O inventário técnico X01 está documentado neste README e nos contratos de
-serviços. Falta preparar
-o relatório breve de IA (X02) e validar o ZIP de entrega (X03). A consola User e o Printing mantêm os acessos
+serviços. O relatório breve de IA (X02) e o relatório de funcionalidades estão preparados.
+Falta validar o ZIP de entrega (X03). A consola User e o Printing mantêm os acessos
 locais existentes, sem autenticação própria nas respetivas páginas. O teste com
 scanner físico não foi feito. A validação móvel usou o Proxy como única entrada
 de rede; não testámos serviços em computadores separados. Os estados detalhados estão no
 [plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) e as regras
-validadas em [Validações implementadas](docs/validacoes_implementadas.md).
+validadas em [Validações implementadas](docs2/validacoes_implementadas.md).

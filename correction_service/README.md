@@ -330,19 +330,15 @@ intervalo e registos inexistentes devolvem 404.
 `CORRECTION_DATABASE_URL` permite alterar a ligação à base de dados.
 Por omissão, usa-se o SQLite na pasta do serviço.
 
-As novas bases incluem restrições de unicidade para os pares exame/questão e
-exame/professor.
+A atribuição de professores tem uma restrição de unicidade para
+`(exam_id, professor_id)`, permitindo vários professores por questão.
 
-Cada resposta guarda o `sheet_id` e o `question_number` lidos no QR. O par é
-único dentro de cada digitalização. As listagens são ordenadas por digitalização,
-`sheet_id` e questão e apresentam os identificadores locais da digitalização
-e da resposta.
+Cada resposta guarda o `sheet_id` e o `question_number` lidos no QR. A
+combinação `(exam_id, sheet_id, question_number)` é única em toda a base do serviço.
+As listagens do administrador apresentam os identificadores da digitalização e
+da resposta. As listagens do professor apresentam a disciplina e a questão, as
+notas, os comentários e as opções de consulta e correção das respostas atribuídas.
 
 Para experimentar, inicia o serviço com uma base criada após o `clean.py` e
 carrega um PDF gerado pelo Printing atual. O `Exam-resolution.pdf` fornecido
 com o projeto usa os QR da Parte 1.
-
-Os testes usam bases temporárias e inicializam o módulo com uma base em memória,
-sem criar nem modificar `correction_service/corrections.sqlite`. Cobrem páginas
-intercaladas, em falta ou duplicadas, bem como a ocultação dos QR em páginas
-rodadas nas versões PDF e PNG.
