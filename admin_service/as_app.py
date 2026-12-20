@@ -146,7 +146,7 @@ def request_internal_stats(source, service_url, path, key_name, expected_fields,
         }[key_name],
     )
     if not secret:
-        current_app.logger.warning("E01 statistics unavailable: %s credentials are not configured.", source)
+        current_app.logger.warning("Statistics unavailable: %s credentials are not configured.", source)
         return None
 
     authorization = secret
@@ -165,10 +165,10 @@ def request_internal_stats(source, service_url, path, key_name, expected_fields,
             payload = json.load(response)
     except HTTPError as error:
         error.close()
-        current_app.logger.warning("E01 statistics unavailable from %s (HTTP %s).", source, error.code)
+        current_app.logger.warning("Statistics unavailable from %s (HTTP %s).", source, error.code)
         return None
     except (OSError, ValueError, TypeError, HTTPClientError):
-        current_app.logger.warning("E01 statistics unavailable from %s.", source)
+        current_app.logger.warning("Statistics unavailable from %s.", source)
         return None
 
     def valid_counts(counts):
@@ -178,7 +178,7 @@ def request_internal_stats(source, service_url, path, key_name, expected_fields,
     valid = (isinstance(payload, dict) and all(parse_wire_id(identifier) is not None and valid_counts(counts)
              for identifier, counts in payload.items())) if grouped else valid_counts(payload)
     if not valid:
-        current_app.logger.warning("E01 statistics response from %s was invalid.", source)
+        current_app.logger.warning("Statistics response from %s was invalid.", source)
         return None
     return payload
 

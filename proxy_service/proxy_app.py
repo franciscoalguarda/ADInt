@@ -386,7 +386,7 @@ def log_incoming_request():
                 if user_session is not None:
                     user_id = str(user_session.user_id)
         except SQLAlchemyError:
-            app.logger.warning("F02 event actor could not be resolved from the Proxy session.")
+            app.logger.warning("Event actor could not be resolved from the Proxy session.")
 
     g.log_user_id = user_id
     # Authenticated internal callers record their outgoing request themselves.
