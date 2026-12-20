@@ -134,7 +134,9 @@ internos dos serviços. No portal, as páginas de gestão usam os prefixos
 `/my-exams` e os resultados e resoluções em `/grades/results`.
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
-aluno e lê o QR da capa. O pedido `POST /exam-presence/api/presences` valida a
+aluno e fotografa o QR da capa ou seleciona uma imagem existente. O navegador
+usa a biblioteca jsQR numa imagem reduzida, se necessário, a 1600 píxeis no lado
+maior. O pedido `POST /exam-presence/api/presences` valida a
 inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
 | Serviço | Endpoint | Métodos | Funcionalidade |
@@ -307,6 +309,13 @@ concluir todos os uploads, o administrador pode identificar automaticamente
 os cadernos entregues mas não digitalizados (`lost`). Uma presença registada
 entretanto permite revalidar o mesmo PDF. Após o fecho das presenças, a
 publicação exige a confirmação da exclusão dos cadernos sem titular.
+Mesmo quando existe um único aluno sem presença, o caderno pode estar vazio;
+a digitalização, por si só, não identifica o seu titular. Por isso, não é feita
+nenhuma associação automática.
+Uma página com QR ilegíveis fica em revisão no PDF. Os cadernos completos,
+com presença e sem problemas próprios, ficam imediatamente disponíveis para
+atribuição e correção. A análise das páginas não identificadas é confirmada
+antes de concluir as digitalizações e agendar a publicação.
 Um professor pode assinalar um caderno danificado durante a correção. As
 respostas pendentes ficam suspensas até o administrador confirmar o dano ou
 autorizar a retoma da correção, podendo carregar uma nova digitalização da página.
@@ -431,15 +440,18 @@ incluindo as duas revisões, o dashboard e a conferência dos eventos do Log.
 T02 passou com presenças, digitalizações e notas repetidas, QR de outro exame,
 caderno incompleto, recuperação da sincronização após interrupção do Grades,
 controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
-ensaios usam as bases temporárias e os serviços reais por HTTP.
+ensaios usam as bases temporárias e os serviços reais por HTTP. Os resultados
+referem-se aos ensaios já realizados, anteriores às últimas alterações das
+digitalizações e atribuições.
 
-**Por concluir ou melhorar:** avaliar a recuperação de uma presença em falta
-quando existe um único aluno inscrito sem caderno; melhorar a leitura
-de QR em imagens difíceis. A ocultação cobre agora as quatro zonas previstas
-no modelo de impressão, além das caixas detetadas pelo leitor. A tabela de
-correções do professor já foi simplificada, faltando
-confirmar a sua apresentação em ecrãs estreitos. O inventário técnico X01
-está distribuído por este README e pelos contratos de serviços. Falta preparar
+**Por concluir ou melhorar:** tornar a leitura de QR em fotografias mais robusta
+com tentativas automáticas em diferentes resoluções, contraste, suavização e
+regiões da imagem quando a leitura inicial falhar. Nos ensaios com fotografias
+do monitor, o leitor do próprio telemóvel reconheceu alguns QR que o formulário
+não conseguiu ler. Falta testar fotografias de cadernos em papel. A tabela de
+correções do professor foi simplificada e permite deslocamento horizontal.
+O inventário técnico X01 está documentado neste README e nos contratos de
+serviços. Falta preparar
 o relatório breve de IA (X02) e validar o ZIP de entrega (X03). A auditoria específica de alterações de
 notas fica como melhoria futura. A consola User e o Printing mantêm os acessos
 locais existentes, sem autenticação própria nas respetivas páginas. O teste com

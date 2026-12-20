@@ -123,7 +123,7 @@ Uma página sem identificação inequívoca fica em revisão, enquanto os cadern
 
 ### Limites da validação das digitalizações
 
-- A importação valida a existência do caderno e a sua pertença ao exame e consulta a lista de entregas do Exam Presence uma vez por novo PDF. Se não existir presença, o caderno fica retido com uma ocorrência `unknown` e sem respostas disponíveis para correção. Se a consulta de presenças falhar, o upload é recusado com `503`. O mesmo PDF pode ser revalidado quando a presença for registada. Após o fecho das presenças, o administrador pode confirmar a exclusão de um caderno sem titular; essa confirmação é obrigatória para agendar a publicação dos restantes resultados. [Importação e publicação](../correction_service/cs_app.py)
+- A importação valida a existência do caderno e a sua pertença ao exame e consulta a lista de entregas do Exam Presence uma vez por novo PDF. Se não existir presença, o caderno fica retido com uma ocorrência `unknown` e sem respostas disponíveis para correção. Se a consulta de presenças falhar, o upload é recusado com `503`. O mesmo PDF pode ser revalidado quando a presença for registada. Mesmo que exista apenas um aluno inscrito sem presença, o caderno sem titular pode estar vazio e não é associado automaticamente. Após o fecho das presenças, o administrador pode confirmar a exclusão de um caderno sem titular; essa confirmação é obrigatória para agendar a publicação dos restantes resultados. [Importação e publicação](../correction_service/cs_app.py)
 - `ScannedSheet` descreve o estado de cada caderno em cada PDF. `SheetIncident` descreve uma ocorrência por exame e caderno, independentemente do PDF. As questões em falta num caderno entregue e identificável criam `incomplete`. Depois de concluir as digitalizações, o administrador pode gerar `lost` para os cadernos entregues sem scan. A presença de páginas não identificadas exige análise antes desta operação. Quando o QR não permite conhecer o caderno, o problema fica em `ExamCorrectionPdf.review_issues` e a ocorrência específica `damaged` exige identificação administrativa. [Modelos](../correction_service/correction_data.py)
 - O professor atribuído a uma resposta ainda por corrigir pode reportar `damaged` usando o formulário de correção. A ocorrência referencia essa resposta e requer confirmação administrativa. Um dano registado pelo administrador fica confirmado desde o registo. Em ambos os casos, as respostas pendentes do caderno ficam suspensas, incluindo no caso de um pedido direto de gravação ou atribuição. Um novo PDF válido substitui as páginas ainda por corrigir; o administrador autoriza a retoma. As classificações guardadas são preservadas, e após a publicação a ocorrência é mantida com `resolved` para permitir a recuperação individual. [Correção e ocorrências](../correction_service/cs_app.py)
 - A ocultação dos QR cobre as quatro zonas dos cantos previstas pelo modelo de impressão, com tolerância adicional, e todas as caixas detetadas pelo OpenCV. As zonas dos cantos são ocultadas mesmo que o leitor só consiga identificar uma das cópias. O resultado é rasterizado e guardado em PDF e PNG. As respostas antigas também recebem esta proteção ao serem abertas por um professor ou relator. Digitalizações muito deslocadas ou cortadas devem ser verificadas contra o modelo de impressão. [Leitura e anonimização](../correction_service/cs_app.py)
@@ -148,7 +148,11 @@ os serviços de aplicação continuaram no computador servidor. O formulário
 atual separa a seleção de imagem da captura pela câmara traseira, solicitada
 com `capture="environment"` nos navegadores que suportam essa opção.
 Este ensaio não cobriu scanner físico nem a execução dos serviços em máquinas
-separadas.
+separadas. O leitor jsQR usa uma única tentativa com o lado maior da fotografia
+limitado a 1600 píxeis. Fotografias de um monitor com efeito moiré falharam
+no formulário apesar de reconhecidas pelo leitor do telemóvel. A melhoria
+planeada prevê tentativas automáticas de leitura com diferentes resoluções,
+contraste, suavização e regiões da imagem. Falta ensaiar fotografias em papel.
 
 ## Grades Service — Notas por questão
 
