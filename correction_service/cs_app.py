@@ -43,18 +43,19 @@ if __package__:
         MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ExamPublication, ProfessorAssignment, QuestionCorrection,
         QuestionReview, ReviewRequest, ScannedSheet, SheetIncident,
     )
-    from .distribution import distribute_answers
+    from .distribution import distribute_answers, rebalance_question
 else:
     from correction_data import (
         MAX_GRADE_REVISION, Base, ExamCorrectionPdf, ExamPublication, ProfessorAssignment, QuestionCorrection,
         QuestionReview, ReviewRequest, ScannedSheet, SheetIncident,
     )
-    from distribution import distribute_answers
+    from distribution import distribute_answers, rebalance_question
 
 
 QUESTION_NUMBERS = range(1, 5)
 SCAN_PREVIEW_LIMIT = 3
 PAGE_QR_PATTERN = re.compile(r"([1-9][0-9]{0,18}):([1-9][0-9]{0,18})(?::([1-4]))?")
+QR_MASK_VERSION = "ADInt four-corner QR masking v1"
 PENDING_ANSWERS_TOKEN_SALT = "correction.pending-answers"
 CORRECTED_ANSWERS_TOKEN_SALT = "correction.corrected-answers"
 ANSWER_PAGE_TOKEN_SALT = "correction.answer-page"
@@ -342,8 +343,20 @@ def validate_scan_sheet(admin_url, exam_id, sheet_id, qr_course_id):
     raise ScanPageError("scan_validation_unavailable", status=503, sheet_id=sheet_id)
 
 
+def printed_qr_corner_masks(page):
+    # Printing places 72-point QR images 18 points from every corner of
+    # its 612 x 792 template. Cover the full area plus 18 points of tolerance.
+    rect = page.rect
+    template_width, template_height = (792, 612) if rect.width > rect.height else (612, 792)
+    width = rect.width * 108 / template_width
+    height = rect.height * 108 / template_height
+    return [pymupdf.Rect(x, y, x + width, y + height)
+            for x in (rect.x0, rect.x1 - width)
+            for y in (rect.y0, rect.y1 - height)]
+
+
 def anonymize_page(page, masks):
-    for mask in masks:
+    for mask in [*masks, *printed_qr_corner_masks(page)]:
         page.draw_rect(mask, color=None, fill=(0.5, 0.5, 0.5), overlay=True)
     pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), colorspace=pymupdf.csRGB, alpha=False)
     png = pixmap.tobytes("png")
@@ -351,7 +364,22 @@ def anonymize_page(page, masks):
     with pymupdf.open() as masked:
         output_page = masked.new_page(width=page.rect.width, height=page.rect.height)
         output_page.insert_image(output_page.rect, stream=png)
+        masked.set_metadata({"subject": QR_MASK_VERSION})
         return masked.tobytes(garbage=4, deflate=True), png
+
+
+def professor_page_contents(answer, extension):
+    # Older stored answers were masked only where OpenCV detected a QR.
+    # Apply the current policy before serving those pages as well.
+    with pymupdf.open(stream=answer.page_pdf_file, filetype="pdf") as document:
+        if document.metadata.get("subject") == QR_MASK_VERSION:
+            return answer.page_pdf_file if extension == "pdf" else answer.page_png_file
+        page = document[0]
+        if page.rotation:
+            page.remove_rotation()
+        _, masks = read_page_qr_codes(page, cv2.QRCodeDetector())
+        pdf, png = anonymize_page(page, masks)
+        return pdf if extension == "pdf" else png
 
 
 def process_pdf(contents, admin_url, exam_id):
@@ -438,7 +466,8 @@ def load_exam_options(admin_url):
             starts_at = datetime.fromisoformat(exam_date)
             if starts_at.utcoffset() is None:
                 return None
-            exams[exam_id] = {"course_id": course_id, "label": f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}",
+            exams[exam_id] = {"course_id": course_id, "course_name": course_name,
+                              "label": f"{course_name} · {starts_at:%d/%m/%Y} às {starts_at:%H:%M}",
                               "close_attendance_date": row.get("close_attendance_date")}
         return exams
     except HTTPError as error:
@@ -721,7 +750,11 @@ def get_error_message(reason, **details):
         "assignment_changed": "A atribuição desta questão mudou. Tenta novamente.",
         "same_assignment": "Este professor já está atribuído à questão.",
         "professor_already_assigned": "Este professor já está atribuído a outra questão deste exame.",
-        "assignment_locked": "Esta questão já tem respostas corrigidas. A atribuição está bloqueada.",
+        "assignment_locked": "Todas as respostas desta questão já estão corrigidas. A atribuição está bloqueada.",
+        "answer_assignment_locked": "Esta resposta já está corrigida. A atribuição está bloqueada.",
+        "sheet_answer_not_found": "O caderno selecionado não tem uma resposta registada para esta questão.",
+        "invalid_sheet_id": "Seleciona um caderno válido.",
+        "invalid_assignment_action": "Seleciona uma operação de atribuição válida.",
         "no_eligible_professors": "Ainda não há professores associados a esta disciplina.",
         "no_exam_answers": "Carrega a digitalização deste exame antes de atribuir professores.",
         "missing_pdf": "Seleciona um ficheiro PDF.",
@@ -942,13 +975,26 @@ def create_app(database_url=None):
                 break
         return redirect(url_for("index", grades_retried=1), code=303)
 
+    def exam_reservations(session, exam_id):
+        return session.execute(select(ProfessorAssignment.professor_id, ProfessorAssignment.question_number)
+                               .where(ProfessorAssignment.exam_id == exam_id)).all()
+
+    def reserve_group_members(session, exam_id, question, professor_ids):
+        existing = set(session.scalars(select(ProfessorAssignment.professor_id).where(
+            ProfessorAssignment.exam_id == exam_id, ProfessorAssignment.question_number == question,
+        )))
+        for professor_id in sorted(professor_ids - existing):
+            session.add(ProfessorAssignment(exam_id=exam_id, professor_id=professor_id,
+                                            question_number=question))
+
     @app.route("/assignments", methods=["GET", "POST"])
     def assignments():
         exams = load_exam_options(app.config["ADMIN_URL"])
         if exams is None:
             return render_assignments(exams)
         error_message = None
-        automatic = request.form.get("action") == "distribute"
+        action = request.form.get("action", "rebalance")
+        automatic = action == "distribute"
         selected_exam = (request.form if request.method == "POST" else request.args).get("exam_id")
         if request.method == "POST":
             try:
@@ -956,11 +1002,15 @@ def create_app(database_url=None):
                 if str(exam_id) not in exams:
                     raise ValueError("exam_not_scheduled")
                 selected_exam = str(exam_id)
+                if action not in ("distribute", "rebalance", "assign_sheet"):
+                    raise ValueError("invalid_assignment_action")
                 if not automatic:
                     professor_id = positive_identifier(request.form.get("professor_id"), "invalid_professor_id")
                     question = positive_identifier(request.form.get("question_number"), "invalid_question_number")
                     if question not in QUESTION_NUMBERS:
                         raise ValueError("invalid_question_range")
+                    if action == "assign_sheet":
+                        sheet_id = positive_identifier(request.form.get("sheet_id"), "invalid_sheet_id")
             except ValueError as error:
                 error_message = get_error_message(str(error))
         elif selected_exam and selected_exam not in exams:
@@ -982,13 +1032,17 @@ def create_app(database_url=None):
                     .where(ExamCorrectionPdf.exam_id == exam_id)
                     .order_by(QuestionCorrection.question_number, QuestionCorrection.sheet_id, QuestionCorrection.id)
                 ).all()
-                reservations = session.execute(
-                    select(ProfessorAssignment.professor_id, ProfessorAssignment.question_number)
-                    .where(ProfessorAssignment.exam_id == exam_id)
-                ).all()
+                reservations = exam_reservations(session, exam_id)
                 count = distribute_answers(
                     rows, [int(professor["professor_id"]) for professor in professors], reservations,
                 )
+                groups = defaultdict(set)
+                for answer, _ in rows:
+                    owner = answer.professor_id
+                    if owner is not None:
+                        groups[answer.question_number].add(owner)
+                for question, members in groups.items():
+                    reserve_group_members(session, exam_id, question, members)
             if not rows:
                 return render_assignments(
                     exams, selected_exam=selected_exam, professors=professors,
@@ -1005,52 +1059,42 @@ def create_app(database_url=None):
         try:
             with Session.begin() as session:
                 begin_sqlite_write(session)
-                assignment = session.scalar(select(ProfessorAssignment).where(
-                    ProfessorAssignment.exam_id == exam_id,
-                    ProfessorAssignment.question_number == question,
-                ))
-                if assignment is not None and assignment.professor_id == professor_id:
-                    raise ValueError("same_assignment")
-                corrected_answer = session.scalar(select(QuestionCorrection.id).join(
-                    ExamCorrectionPdf,
-                    QuestionCorrection.exam_correction_pdf_id == ExamCorrectionPdf.id,
-                ).where(
-                    ExamCorrectionPdf.exam_id == exam_id,
-                    QuestionCorrection.question_number == question,
-                    QuestionCorrection.evaluated.is_(True),
-                ).limit(1))
-                if corrected_answer is not None:
-                    raise ValueError("assignment_locked")
-                other_assignment = session.scalar(select(ProfessorAssignment.id).where(
-                    ProfessorAssignment.exam_id == exam_id,
-                    ProfessorAssignment.professor_id == professor_id,
-                    ProfessorAssignment.question_number != question,
-                ).limit(1))
+                reservations = exam_reservations(session, exam_id)
                 other_answer = session.scalar(correction_query(QuestionCorrection.id).where(
                     ExamCorrectionPdf.exam_id == exam_id,
                     assigned_professor == professor_id,
                     QuestionCorrection.question_number != question,
                 ).limit(1))
-                if other_assignment is not None or other_answer is not None:
+                if any(owner == professor_id and number != question for owner, number in reservations) or other_answer is not None:
                     raise ValueError("professor_already_assigned")
-                if assignment is None:
-                    session.add(ProfessorAssignment(
-                        exam_id=exam_id, question_number=question, professor_id=professor_id
-                    ))
+                rows = session.execute(correction_query(QuestionCorrection, assigned_professor).where(
+                    QuestionCorrection.exam_id == exam_id, QuestionCorrection.question_number == question,
+                ).order_by(QuestionCorrection.sheet_id)).all()
+                members = {owner for owner, number in reservations if number == question}
+                members.update(owner for _, owner in rows if owner is not None)
+                if action == "assign_sheet":
+                    target = next((answer for answer, _ in rows if answer.sheet_id == sheet_id), None)
+                    if target is None:
+                        raise ValueError("sheet_answer_not_found")
+                    if target.evaluated:
+                        raise ValueError("answer_assignment_locked")
+                    target.professor_id = professor_id
+                    reserve_group_members(session, exam_id, question, members | {professor_id})
                 else:
-                    assignment.professor_id = professor_id
-                session.execute(update(QuestionCorrection).where(
-                    QuestionCorrection.exam_id == exam_id,
-                    QuestionCorrection.question_number == question,
-                    QuestionCorrection.professor_id.is_not(None),
-                    QuestionCorrection.evaluated.is_(False),
-                ).values(professor_id=professor_id))
+                    if members == {professor_id} and all(owner == professor_id for _, owner in rows):
+                        raise ValueError("same_assignment")
+                    if rows and all(answer.evaluated for answer, _ in rows):
+                        raise ValueError("assignment_locked")
+                    members.add(professor_id)
+                    eligible_ids = {int(professor["professor_id"]) for professor in professors}
+                    rebalance_question(rows, members & eligible_ids)
+                    reserve_group_members(session, exam_id, question, members)
         except ValueError as error:
             error_message = get_error_message(str(error))
         except IntegrityError:
             error_message = get_error_message("assignment_changed")
         else:
-            return redirect(url_for("assignments_success"))
+            return redirect(url_for("assignments_success", exam_id=exam_id))
         return render_assignments(exams, selected_exam=selected_exam, professors=professors, error=error_message)
 
     def completed_sheet_ids(session, exam_id, sheet_id=None):
@@ -1194,11 +1238,10 @@ def create_app(database_url=None):
             error = error or get_error_message("professor_list_unavailable")
             status = 503
         workloads = defaultdict(dict)
+        pending_sheets = defaultdict(list)
         unassigned_count = 0
+        has_answers = False
         with Session() as session:
-            rows = session.scalars(select(ProfessorAssignment).order_by(
-                ProfessorAssignment.exam_id, ProfessorAssignment.question_number
-            )).all()
             if selected_exam in (exams or {}):
                 counts = session.execute(
                     correction_query(assigned_professor, QuestionCorrection.question_number, func.count())
@@ -1210,17 +1253,26 @@ def create_app(database_url=None):
                     .order_by(assigned_professor, QuestionCorrection.question_number)
                 )
                 for professor_id, question, count in counts:
+                    has_answers = True
                     if professor_id is None:
                         unassigned_count += count
                     else:
                         workloads[professor_id][question] = count
+                for professor_id, question in exam_reservations(session, int(selected_exam)):
+                    workloads[professor_id].setdefault(question, 0)
+                for sheet_id, question in session.execute(select(
+                    QuestionCorrection.sheet_id, QuestionCorrection.question_number,
+                ).where(QuestionCorrection.exam_id == int(selected_exam),
+                        QuestionCorrection.evaluated.is_(False))
+                    .order_by(QuestionCorrection.sheet_id, QuestionCorrection.question_number)):
+                    pending_sheets[sheet_id].append(question)
         if distributed:
-            success = f"Respostas atribuídas: {distributed}."
+            success = f"Respostas atribuídas ou redistribuídas: {distributed}."
         elif distributed == 0:
             if unassigned_count:
                 error = error or "Faltam professores disponíveis para as questões por atribuir."
             else:
-                success = "Todas as respostas já têm professor."
+                success = "A distribuição já está equilibrada."
         publication_at = None
         if selected_exam in (exams or {}):
             with Session() as session:
@@ -1230,8 +1282,9 @@ def create_app(database_url=None):
         if request.args.get("publication_updated") == "1":
             success = "A data de publicação foi atualizada."
         return render_template(
-            "assignments.html", assignments=rows, exams=exams, selected_exam=selected_exam,
+            "assignments.html", exams=exams, selected_exam=selected_exam,
             professors=professors, workloads=workloads, unassigned_count=unassigned_count,
+            pending_sheets=pending_sheets, has_answers=has_answers,
             professor_names={int(professor["professor_id"]): professor["name"] for professor in professors or ()},
             error=error, success=success, publication_at=publication_at,
         ), status
@@ -1342,6 +1395,10 @@ def create_app(database_url=None):
         if count is not None and count >= 0 and selected_exam in (exams or {}):
             professors = load_professor_options(app, exams[selected_exam]["course_id"])
             return render_assignments(exams, selected_exam=selected_exam, professors=professors, distributed=count)
+        if selected_exam in (exams or {}):
+            professors = load_professor_options(app, exams[selected_exam]["course_id"])
+            return render_assignments(exams, selected_exam=selected_exam, professors=professors,
+                                      success="Atribuição do professor guardada com sucesso.")
         return render_assignments(exams, success="Atribuição do professor guardada com sucesso.")
 
     def save_scan(exam_id, filename, contents):
@@ -1420,15 +1477,12 @@ def create_app(database_url=None):
                 return redirect(url_for("scans_success", scan_id=scan_id, repeated=1 if repeated else None))
         return render_template("uploadScan.html", error=error_message, review=review), status
 
-    assigned_professor = func.coalesce(QuestionCorrection.professor_id, ProfessorAssignment.professor_id)
+    assigned_professor = QuestionCorrection.professor_id
 
     def correction_query(*columns):
         return select(*columns).select_from(QuestionCorrection).join(
             ExamCorrectionPdf, QuestionCorrection.exam_correction_pdf_id == ExamCorrectionPdf.id
-        ).outerjoin(ProfessorAssignment, (
-            (ProfessorAssignment.exam_id == ExamCorrectionPdf.exam_id)
-            & (ProfessorAssignment.question_number == QuestionCorrection.question_number)
-        ))
+        )
 
     def correction_rows(evaluated=None, professor_id=None):
         query = correction_query(QuestionCorrection, ExamCorrectionPdf, assigned_professor).order_by(
@@ -1467,8 +1521,10 @@ def create_app(database_url=None):
         return render_professor_answers(True)
 
     def render_professor_answers(corrected):
+        rows = correction_rows(corrected, professor_id=g.professor_id)
+        exams = (load_exam_options(app.config["ADMIN_URL"]) or {}) if rows else {}
         return render_template(
-            "answers.html", rows=correction_rows(corrected, professor_id=g.professor_id), corrected=corrected,
+            "answers.html", rows=rows, corrected=corrected, exams=exams,
             professor_portal=True,
         )
 
@@ -1729,15 +1785,14 @@ def create_app(database_url=None):
     def answer_page(answer_id, extension):
         if not 0 < answer_id <= 2**63 - 1:
             abort(404)
-        page_file = QuestionCorrection.page_pdf_file if extension == "pdf" else QuestionCorrection.page_png_file
         with Session() as session:
-            query = correction_query(QuestionCorrection).options(undefer(page_file)).where(
+            query = correction_query(QuestionCorrection).options(undefer(QuestionCorrection.page_pdf_file)).where(
                 QuestionCorrection.id == answer_id, assigned_professor == g.professor_id,
             )
             answer = session.scalar(query)
             if answer is None:
                 abort(404)
-            contents = getattr(answer, page_file.key)
+            contents = professor_page_contents(answer, extension)
         return send_file(BytesIO(contents), mimetype="application/pdf" if extension == "pdf" else "image/png",
                          download_name=f"answer-{answer_id}.{extension}")
 
@@ -1745,18 +1800,17 @@ def create_app(database_url=None):
     def review_answer_page(review_id, extension):
             if not 0 < review_id <= 2**63 - 1:
                 abort(404)
-            page_file = QuestionCorrection.page_pdf_file if extension == "pdf" else QuestionCorrection.page_png_file
             with Session() as session:
                 query = select(QuestionCorrection).join(
                     QuestionReview, QuestionReview.question_correction_id == QuestionCorrection.id,
-                ).join(ReviewRequest, QuestionReview.review_request_id == ReviewRequest.id).options(undefer(page_file)).where(
+                ).join(ReviewRequest, QuestionReview.review_request_id == ReviewRequest.id).options(undefer(QuestionCorrection.page_pdf_file)).where(
                     QuestionReview.id == review_id,
                     ReviewRequest.reviewer_id == g.professor_id,
                 )
                 answer = session.scalar(query)
                 if answer is None:
                     abort(404)
-                contents = getattr(answer, page_file.key)
+                contents = professor_page_contents(answer, extension)
             return send_file(
                 BytesIO(contents),
                 mimetype="application/pdf" if extension == "pdf" else "image/png",

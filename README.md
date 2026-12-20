@@ -136,6 +136,24 @@ O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
 aluno e lê o QR da capa. O pedido `POST /exam-presence/api/presences` valida a
 inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
+| Serviço | Endpoint | Métodos | Funcionalidade |
+| --- | --- | --- | --- |
+| Proxy | `/` | GET | Menu do papel ativo ou redirecionamento para a página do aluno/vigilante. |
+| Proxy | `/login` | GET, POST | Autenticação pelo ID de utilizador e palavra-passe. |
+| Proxy | `/session/role` | POST | Selecionar um papel atribuído à conta. |
+| Proxy | `/logout` | POST | Terminar a sessão. |
+| Exam Presence | `/` | GET | EI_1: formulário único de registo de presença. |
+| Exam Presence | `/api/presences` | POST | EI_1: registar a entrega por AJAX. |
+
+O modelo `ProxySession` (`proxy_service/proxy_data.py`) guarda o hash do token,
+o utilizador, os papéis, o papel ativo e a expiração. O modelo
+`StudentExamAttendance` (`exam_presence_service/exam_presence_data.py`) guarda
+exame, aluno, caderno, número civil e data/hora de registo. O par exame/aluno é
+único e cada caderno tem um único titular.
+
+O inventário das rotas públicas encaminhadas e das APIs internas, incluindo os
+métodos e credenciais, está nos [contratos dos serviços](docs/contratos_servicos_parte2.md).
+
 ### User Service
 
 Implementa SU_1–SU_3: listar utilizadores, adicionar um utilizador e importar
@@ -150,9 +168,10 @@ Professor, Exam invigilator e Student. As palavras-passe são guardadas como has
 | `/users/add` | GET, POST | SU_2: adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: importação atómica de utilizadores por CSV. |
 
-Modelos SQLAlchemy em `user_service/user_data.py`: `User`, `Role` e a tabela
-de associação `UserRoles` (`user_roles`). Esta estrutura normalizada suporta
-mais do que um papel por utilizador.
+Modelos SQLAlchemy em `user_service/user_data.py`: `User`, `Role`,
+`StudentIdentity`, `Course`, `UserCourse` e a tabela de associação `UserRoles`
+(`user_roles`). Esta estrutura normalizada suporta mais do que um papel por
+utilizador e associa números civis aos alunos e disciplinas aos alunos e professores.
 
 ### Admin Service
 
@@ -177,7 +196,7 @@ impressão chama o Printing Service por XML-RPC.
 | `/exams/printing/success` | GET | Confirmar o pedido de impressão. |
 
 Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
-`Exam` guarda `id`, `date`, `course_id`, `course`, `enrollment_deadline` e as
+`Exam` guarda `id`, `date`, `end_date`, `close_attendance_date`, `course_id`, `course`, `enrollment_deadline` e as
 [cotações das quatro perguntas](admin_service/README.md#cotações-por-exame).
 O campo `date` contém a data e a hora de início. A propriedade `max_grade`
 calcula a classificação máxima pela soma das cotações.
@@ -231,17 +250,24 @@ Flask-XML-RPC referida nas aulas. Modelos em
 O Correction valida as digitalizações por caderno, separa as respostas por
 questão e oculta os QR nas imagens de correção. Cada professor só pode
 consultar e corrigir as respostas que lhe foram atribuídas.
+Nas filas de respostas por corrigir e corrigidas, apresenta a questão, a
+disciplina, a nota, o comentário e as ações disponíveis. O nome da disciplina
+é obtido do catálogo de exames do Admin.
 
-**Atenção:** depois da distribuição automática, uma atribuição manual transfere
-todas as respostas pendentes da questão escolhida para o professor selecionado.
-A operação é bloqueada se alguma resposta dessa questão já estiver corrigida.
-Alterar este comportamento para permitir uma reatribuição mais seletiva está
-registado como melhoria pendente.
+A atribuição manual permite adicionar um professor ao grupo de uma questão e
+equilibrar as respostas pendentes entre os membros elegíveis, contando as
+respostas já corrigidas na carga de trabalho. Também permite transferir uma
+resposta de um caderno específico. As respostas corrigidas conservam o professor
+original e cada professor fica associado a uma única questão do exame.
+Uma nova digitalização deixa as respostas por atribuir até o administrador
+executar uma atribuição automática ou manual.
+O administrador pode repetir a distribuição automática enquanto houver respostas
+por corrigir, para incorporar novos professores e equilibrar a carga pendente.
 
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Resumo de digitalizações, respostas pendentes, progresso e atalhos de correção. |
-| `/assignments` | GET, POST | AD_4: atribuir manualmente uma questão ou distribuir respostas pelos professores. |
+| `/assignments` | GET, POST | AD_4: distribuição automática, redistribuição por questão e atribuição individual por caderno. |
 | `/results/publication` | GET, POST | Consultar entregas, registar ocorrências e agendar a publicação. |
 | `/reviews` | GET, POST | Consultar pedidos e atribuir cada caderno a um professor relator. |
 | `/grades/retry` | POST | Reenviar as notas pendentes ao Grades. |
@@ -252,6 +278,8 @@ registado como melhoria pendente.
 | `/answers/corrected` | GET | PR_3: listar respostas corrigidas. |
 | `/review-answers` | GET | Listar questões de revisão atribuídas ao professor. |
 | `/review-answers/<id>/correct` | GET, POST | Guardar a segunda correção, sem mostrar a primeira nota/comentário. |
+| `/review-answers/<id>/correct/success` | GET | Confirmar a gravação da revisão. |
+| `/review-answers/<id>/page.pdf` e `/review-answers/<id>/page.png` | GET | Consultar a página anonimizada atribuída ao relator. |
 | `/answers/<id>/correct/success` | GET | Confirmar a gravação de uma correção. |
 | `/scans` | GET | Consultar digitalizações, validações e respostas como administrador. |
 | `/scans/<id>/confirm-review` | POST | Confirmar a análise das páginas não identificadas de uma digitalização. |
@@ -271,6 +299,12 @@ publicação até ser registada uma ocorrência. Se for recuperado depois da
 publicação dos restantes resultados, pode ser digitalizado e corrigido; o seu
 resultado fica disponível após a sincronização das quatro questões.
 
+Limitação conhecida (melhoria da folha do Excel relativa a cadernos sem
+presença): a importação confirma que o QR pertence ao exame e à disciplina,
+mas ainda não confirma a entrega registada no Exam Presence. Um caderno sem
+titular pode entrar na fila de correção e, se estiver incompleto, bloquear a
+publicação. A resolução deste caso está pendente.
+
 ### Grades Service
 
 Depois de guardar a correção localmente, o Correction envia a nota e a revisão
@@ -281,10 +315,20 @@ Se o envio falhar,
 a nota fica pendente e o administrador pode repetir o envio no painel do
 Correction. Consultar o [guia do Grades](grades_service/README.md) para os
 detalhes da credencial `GRADES_CORRECTION_SECRET` e dos erros da API.
+| Endpoint | Métodos | Funcionalidade |
+| --- | --- | --- |
+| `/` ou `/results` | GET | ST_2: consultar os resultados das provas do aluno autenticado. |
+| `/results/<exam_id>/resolution.pdf` | GET | ST_3: obter o PDF com respostas, notas e comentários. |
+| `/results/<exam_id>/review` | POST | Pedir a revisão do caderno. |
+
+O modelo `QuestionGrade` (`grades_service/grades_data.py`) guarda cada nota,
+revisão e indicador de revisão por exame, caderno e questão.
+
 Os resultados ficam ocultos até à publicação efetiva, que é adiada para todo
 o exame enquanto houver notas por sincronizar. O aluno pode pedir uma revisão
-durante sete dias a contar da publicação efetiva; um segundo professor corrige cada questão
-sem ver a nota original. Depois das quatro novas notas sincronizarem, o Grades
+durante sete dias a contar da publicação efetiva; um relator elegível revê as
+quatro questões do caderno sem ver as notas originais. A elegibilidade exclui
+os professores que corrigiram qualquer questão desse caderno. Depois das quatro novas notas sincronizarem, o Grades
 atualiza o total e identifica o resultado como «Nota de revisão».
 
 ### Log Service
@@ -305,6 +349,8 @@ cliente comum `log_service/log_client.py`, que deve acompanhar os serviços numa
 instalação distribuída. Se o Log estiver indisponível, os emissores avisam no log
 local e continuam a operação.
 Detalhes em [log_service/README.md](log_service/README.md).
+O modelo `LogEvent` (`log_service/log_data.py`) guarda o ID do evento, cliente,
+servidor, método, caminho, utilizador e tipo/ID do recurso, quando disponíveis.
 
 ## Testes
 
@@ -381,9 +427,14 @@ caderno incompleto, recuperação da sincronização após interrupção do Grad
 controlos de acesso, revisão e recuperação após interrupção do Log. Ambos os
 ensaios usam as bases temporárias e os serviços reais por HTTP.
 
-**Por concluir ou melhorar:** rever a atribuição manual após a distribuição
-automática; concluir o inventário técnico X01; melhorar a tabela de correções e
-a leitura de QR em imagens difíceis. A auditoria específica de alterações de
+**Por concluir ou melhorar:** resolver cadernos digitalizados sem presença;
+melhorar a leitura
+de QR em imagens difíceis. A ocultação cobre agora as quatro zonas previstas
+no modelo de impressão, além das caixas detetadas pelo leitor. A tabela de
+correções do professor já foi simplificada, faltando
+confirmar a sua apresentação em ecrãs estreitos. O inventário técnico X01
+está distribuído por este README e pelos contratos de serviços. Falta preparar
+o relatório breve de IA (X02) e validar o ZIP de entrega (X03). A auditoria específica de alterações de
 notas fica como melhoria futura. A consola User e o Printing mantêm os acessos
 locais existentes, sem autenticação própria nas respetivas páginas. O teste com
 scanner físico não foi feito. A validação móvel usou o Proxy como única entrada

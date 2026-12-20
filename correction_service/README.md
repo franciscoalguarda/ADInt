@@ -81,34 +81,53 @@ dá `503`. Em ambos os casos, as atribuições existentes são preservadas.
 
 Depois de carregar as digitalizações, seleciona o exame e clica em
 **Atribuir Professores**. Cada professor fica afeto a uma única questão do
-exame. O serviço forma um grupo por questão e distribui as respostas livres
-pelos professores desse grupo, começando por quem tem menos respostas
-atribuídas. Com 100 alunos e 14 professores, duas questões ficam com quatro
+exame. O serviço forma um grupo por questão e equilibra as respostas pendentes
+pelos professores desse grupo, considerando a carga já corrigida. Com 100 alunos e 14 professores, duas questões ficam com quatro
 professores, com 25 respostas cada. As outras duas ficam com três professores,
 com 33 ou 34 respostas cada. Se faltarem professores para formar um grupo,
 as respostas das questões sem grupo ficam livres.
 
 A tabela mostra a carga por professor e por questão. A contagem inclui respostas
-pendentes e corrigidas. Uma nova submissão distribui apenas respostas livres,
-respeitando as questões a que os professores já estão afetos.
+pendentes e corrigidas. Uma nova submissão adiciona os novos professores
+elegíveis aos grupos e redistribui as respostas pendentes, respeitando as
+questões a que os professores já estão afetos. Com 100 alunos, 16 professores
+e nenhuma correção terminada, a carga inicial é de 25 respostas por professor.
+Se forem acrescentados 24 professores e repetida a distribuição, cada um dos
+40 professores fica com 10 respostas. As respostas já corrigidas conservam
+as notas e o professor original.
 
-A atribuição manual reserva a questão para um professor e transfere para ele
-todas as respostas pendentes dessa questão, incluindo as já distribuídas
-automaticamente. A distribuição automática repetida não repõe os responsáveis
-anteriores. O limite de uma questão por professor no exame aplica-se em conjunto
-às atribuições manuais e automáticas. Uma atribuição idêntica conserva os dados.
-A troca fica bloqueada a partir da primeira resposta avaliada da questão,
-incluindo uma nota zero.
+A atribuição manual tem duas operações:
 
-Esta transferência global difere da descrição apresentada no formulário. Uma
-reatribuição mais seletiva está por definir e implementar; até lá, confirma a
-carga de professores antes de guardar uma atribuição manual.
+- **Redistribuir questão** (`action=rebalance`): acrescenta um professor ao
+  grupo existente e equilibra a carga entre professores elegíveis, considerando
+  as respostas já avaliadas e redistribuindo apenas as pendentes. Sempre que
+  possível, conserva as atribuições já existentes para reduzir as transferências.
+- **Atribuir resposta** (`action=assign_sheet`): recebe também `sheet_id` e
+  altera exclusivamente a resposta pendente dessa questão e desse caderno.
+  Uma resposta já avaliada, incluindo uma nota zero, fica bloqueada.
+
+O limite de uma questão por professor no exame aplica-se às operações manuais
+e automáticas. `ProfessorAssignment` guarda os membros por exame e professor,
+incluindo os que fiquem temporariamente sem respostas. Cada resposta é atribuída
+explicitamente em `QuestionCorrection.professor_id` quando o administrador executa
+uma operação de atribuição. As novas digitalizações ficam por atribuir, mesmo
+quando já existe um grupo para a questão. A distribuição automática repetida usa
+os membros existentes e os novos professores elegíveis, mantendo as respostas
+avaliadas e equilibrando as pendentes. Após alterações ao
+modelo, a base SQLite do Correction é recriada com o procedimento de limpeza do
+projeto.
 
 O Correction exige uma assinatura de Administração para as páginas de gestão
 e para descarregar o PDF original. As filas, a consulta dos ficheiros e a
 gravação de notas exigem a assinatura do professor para a operação em causa.
 Um pedido sem assinatura válida recebe `403`. Uma resposta que ainda esteja
 por atribuir ou pertença a outro professor recebe `404`.
+
+As filas de respostas por corrigir e corrigidas mostram a disciplina (consultada
+no catálogo do Admin), a questão, a nota, o comentário e as opções de correção.
+Se a consulta falhar ou o exame não constar do catálogo, a disciplina aparece
+como «Indisponível». A tabela administrativa mantém os identificadores das
+digitalizações, respostas e professores.
 
 Ao abrir ou guardar a correção, o Correction consulta
 `GET /internal/exams/{exam_id}` no Admin. O professor introduz uma
@@ -179,6 +198,22 @@ registada pelo administrador (extraviado, danificado ou incompleto). As páginas
 não identificadas exigem confirmação de análise. O agendamento pode ser alterado
 ou cancelado antes da data e é guardado em UTC.
 
+`ScannedSheet` guarda o resultado da validação de cada caderno num PDF
+específico, incluindo a prontidão para correção e os problemas detetados.
+`SheetIncident` guarda uma decisão administrativa por exame e caderno, mesmo
+quando ainda não existe uma digitalização. Os motivos `lost`, `damaged` e
+`incomplete` são escolhidos pelo administrador, após o fecho das presenças,
+para cadernos com entrega registada. Uma falha de digitalização não cria
+automaticamente uma ocorrência.
+
+Limitação pendente: a importação valida a pertença ao exame no Admin/Printing,
+mas não consulta a presença efetiva. Uma digitalização completa sem presença
+pode gerar respostas por corrigir. Se for incompleta, o agendamento pode ficar
+bloqueado e o formulário de ocorrências não permite resolver esse caderno, pois
+exige uma entrega registada. A melhoria de deteção e tratamento dos cadernos
+sem titular continua por implementar. A eventual associação ao único aluno
+inscrito sem caderno deve ser validada no Exam Presence.
+
 A publicação é adiada enquanto faltarem confirmações das notas dos cadernos
 regulares. Os cadernos com ocorrência por resolver apresentam apenas
 «Resultado indisponível» ao aluno. Podem ser digitalizados posteriormente,
@@ -230,11 +265,16 @@ pode corrigir os comentários antes do envio.
   exame, caderno e questão. Guarda o novo original e disponibiliza apenas as
   respostas novas, preservando as imagens, atribuições e correções existentes.
 - O PDF original é preservado. As páginas usadas para correção são guardadas
-  como PDF e PNG, com os QR codes detetados cobertos a cinzento.
+  como PDF e PNG, com as quatro zonas de QR do modelo de impressão cobertas
+  a cinzento, incluindo uma margem adicional para variações da digitalização.
+  As caixas detetadas pelo OpenCV também são ocultadas. Assim, a cobertura
+  dos cantos não depende de o leitor conseguir detetar as quatro cópias.
   Antes de ocultar os códigos, normaliza-se a rotação das páginas sem alterar
   a sua aparência, para que a cobertura também funcione em páginas rodadas.
   A deteção combina a página completa com regiões sobrepostas e deteção de
   códigos individuais, incluindo códigos repetidos que a análise global pode omitir.
+  As páginas guardadas antes desta alteração recebem a cobertura adicional
+  quando um professor ou relator abre o PDF ou PNG.
 - A percentagem deve ser finita e estar entre 0 e 100. O Correction converte-a
   para pontos usando a cotação da pergunta. O comentário é opcional e tem um
   limite de 1000 caracteres e 10 linhas, na correção inicial e na revisão. O
@@ -253,7 +293,7 @@ intervalo e registos inexistentes devolvem 404.
 | Ficheiro | Conteúdo |
 | --- | --- |
 | `cs_app.py` | Configuração, rotas e processamento dos PDFs. `read_page_qr_codes()` lê os QR e localiza as áreas a ocultar. `group_scan_pages()` agrupa as páginas pelas questões e recolhe problemas de identificação. |
-| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`, `ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`: atribuições, resultados, ocorrências, pedidos e avaliações de revisão. |
+| `correction_data.py` | Modelos `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`, `ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`: atribuições, grupos, resultados, ocorrências, pedidos e avaliações de revisão. |
 | `templates/` | Formulários, listagens e visualização das respostas. |
 
 `CORRECTION_DATABASE_URL` permite alterar a ligação à base de dados.

@@ -1,12 +1,17 @@
 {% if rows %}
   <div class="table-container">
     <table>
-      <thead><tr><th>Questão</th><th>Exame</th><th>Digitalização / resposta</th><th>Professor</th><th>Nota</th><th>Comentário</th><th>Opções</th></tr></thead>
+      <thead><tr><th>Questão</th>{% if professor_portal %}<th>Disciplina</th>{% else %}<th>Exame</th><th>Digitalização / resposta</th><th>Professor</th>{% endif %}<th>Nota</th><th>Comentário</th><th>Opções</th></tr></thead>
       <tbody>{% for answer, source, professor_id in rows %}
         <tr>
-          <td>{{ answer.question_number }}</td><td>{{ source.exam_id }}</td>
-          <td>{{ source.id }} / {{ answer.id }}</td>
-          <td>{{ professor_id if professor_id else 'Por atribuir' }}</td>
+          <td>{{ answer.question_number }}</td>
+          {% if professor_portal %}
+            <td>{{ exams.get(source.exam_id|string, {}).get('course_name', 'Indisponível') }}</td>
+          {% else %}
+            <td>{{ source.exam_id }}</td>
+            <td>{{ source.id }} / {{ answer.id }}</td>
+            <td>{{ professor_id if professor_id else 'Por atribuir' }}</td>
+          {% endif %}
           <td>{{ answer.grade if answer.evaluated else 'Por corrigir' }}</td>
           <td class="comment">{{ answer.comment }}</td>
           <td>

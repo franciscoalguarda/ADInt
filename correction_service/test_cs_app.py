@@ -425,6 +425,7 @@ class CorrectionServiceTests(unittest.TestCase):
             )
             answers = [QuestionCorrection(
                 source=source, sheet_id=sheet, question_number=question, page_pdf_file=b"pdf", page_png_file=b"png",
+                professor_id=({1: 2001, 2: 2002}.get(question) if source is first else 2002),
                 evaluated=evaluated, grade=question - 1 if evaluated else None,
                 grade_percentage=(question - 1) * 4 if evaluated else None,
                 grade_revision=1 if evaluated else 0,
@@ -437,7 +438,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 ProfessorAssignment(exam_id=43, question_number=1, professor_id=2002),
             ))
             session.flush()
-            cells = [f"<td>{answer.exam_correction_pdf_id} / {answer.id}</td>" for answer in answers]
+            cells = [f'href="/answers/{answer.id}/correct"' for answer in answers]
 
         for suffix, purpose, edit_label, visible_rows in (
             ("", "pending-answers", "Corrigir resposta", {2001: {0}, 2002: {1, 4}, 2003: set()}),
@@ -559,7 +560,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.client.get(path, headers=second).status_code, 404)
         self.assertEqual(self.client.get(success, headers=first).status_code, 404)
 
-        self.assign_professor(question_number=1, professor_id=2002)
+        self.assertEqual(self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "2002", "question_number": "1",
+            "action": "assign_sheet", "sheet_id": "1",
+        }).status_code, 302)
         self.assertEqual(self.client.post(path, data=fields, headers=first).status_code, 404)
         invalid = self.client.post(path, data={**fields, "grade": "-1"}, headers=second)
         self.assertEqual(invalid.status_code, 200)
@@ -741,11 +745,11 @@ class CorrectionServiceTests(unittest.TestCase):
             rows = session.scalars(select(ProfessorAssignment)).all()
             self.assertEqual([(row.question_number, row.professor_id) for row in rows], [(1, 82001)])
 
-    def test_manual_reassignment_updates_all_pending_answers_for_question(self):
-        self.store_answers_for_distribution(81001, (41, 42))
+    def test_manual_reassignment_balances_pending_answers_for_question(self):
+        self.store_answers_for_distribution(81001, (41, 42, 43, 44))
         self.professors = [
             {"professor_id": str(identifier), "name": f"Professor {identifier}"}
-            for identifier in range(82001, 82008)
+            for identifier in range(82001, 82005)
         ]
         distributed = self.client.post("/assignments", data={
             "exam_id": "81001", "action": "distribute",
@@ -763,12 +767,12 @@ class CorrectionServiceTests(unittest.TestCase):
                 QuestionCorrection.exam_id == 81001,
                 QuestionCorrection.question_number == 1,
             )).all()
-            assignment = session.scalar(select(ProfessorAssignment).where(
+            members = session.scalars(select(ProfessorAssignment.professor_id).where(
                 ProfessorAssignment.exam_id == 81001,
                 ProfessorAssignment.question_number == 1,
-            ))
-        self.assertEqual(owners, [83000, 83000])
-        self.assertEqual(assignment.professor_id, 83000)
+            )).all()
+        self.assertEqual(Counter(owners), {82001: 2, 83000: 2})
+        self.assertEqual(set(members), {82001, 83000})
 
     def test_manual_reassignment_keeps_corrected_answers_locked(self):
         self.store_answers_for_distribution(81001, (41,))
@@ -789,7 +793,7 @@ class CorrectionServiceTests(unittest.TestCase):
         })
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.", response.text)
+        self.assertIn("Todas as respostas desta questão já estão corrigidas. A atribuição está bloqueada.", response.text)
         with self.session_factory() as session:
             answer = session.scalar(select(QuestionCorrection).where(
                 QuestionCorrection.exam_id == 81001,
@@ -799,7 +803,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 ProfessorAssignment.exam_id == 81001,
                 ProfessorAssignment.question_number == 1,
             ))
-        self.assertIsNone(answer.professor_id)
+        self.assertEqual(answer.professor_id, 82001)
         self.assertEqual(assignment.professor_id, 82001)
 
     def test_assignment_leaves_current_professor_when_lookup_is_unavailable(self):
@@ -833,7 +837,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     "/assignments", data={"exam_id": str(exam_id), "action": "distribute"}, follow_redirects=True,
                 )
                 self.assertEqual(response.status_code, 200)
-                self.assertIn("Respostas atribuídas: 400.", response.text)
+                self.assertIn("Respostas atribuídas ou redistribuídas: 400.", response.text)
                 with self.session_factory() as session:
                     answers = session.scalars(
                         select(QuestionCorrection).join(ExamCorrectionPdf).where(ExamCorrectionPdf.exam_id == exam_id)
@@ -846,6 +850,25 @@ class CorrectionServiceTests(unittest.TestCase):
                     questions_by_professor[answer.professor_id].add(answer.question_number)
                 self.assertTrue(all(len(questions) == 1 for questions in questions_by_professor.values()))
                 self.assertEqual(Counter(answer.question_number for answer in answers), {q: 100 for q in range(1, 5)})
+                if professor_count == 16:
+                    self.professors.extend(
+                        {"professor_id": str(identifier), "name": f"Professor {identifier}"}
+                        for identifier in range(82017, 82041)
+                    )
+                    page = self.client.get(f"/assignments?exam_id={exam_id}")
+                    self.assertIn('value="distribute">Atribuir Professores</button>', page.text)
+                    response = self.client.post("/assignments", data={
+                        "exam_id": str(exam_id), "action": "distribute",
+                    }, follow_redirects=True)
+                    self.assertIn("Respostas atribuídas ou redistribuídas: 240.", response.text)
+                    with self.session_factory() as session:
+                        updated = session.scalars(select(QuestionCorrection).where(
+                            QuestionCorrection.exam_id == exam_id,
+                        )).all()
+                    self.assertEqual(Counter(Counter(answer.professor_id for answer in updated).values()), {10: 40})
+                    for answer in updated:
+                        if answer.professor_id in questions_by_professor:
+                            self.assertIn(answer.question_number, questions_by_professor[answer.professor_id])
 
     def test_automatic_distribution_preserves_assignments_and_limits_professor_access(self):
         self.store_answers_for_distribution(81001, range(1, 5))
@@ -853,10 +876,10 @@ class CorrectionServiceTests(unittest.TestCase):
         self.professors = self.professors[2:6]
         form = {"exam_id": "81001", "action": "distribute"}
         response = self.client.post("/assignments", data=form, follow_redirects=True)
-        self.assertIn("Respostas atribuídas: 12.", response.text)
+        self.assertIn("Respostas atribuídas ou redistribuídas: 12.", response.text)
         with self.session_factory() as session:
             assigned = dict(session.execute(select(QuestionCorrection.id, QuestionCorrection.professor_id)).all())
-        self.assertEqual(Counter(assigned.values()), Counter({None: 4, 82002: 4, 82003: 4, 82004: 4}))
+        self.assertEqual(Counter(assigned.values()), Counter({82001: 4, 82002: 4, 82003: 4, 82004: 4}))
         answer_id = next(identifier for identifier, professor in assigned.items() if professor == 82002)
         manual = self.client.post("/assignments", data={
             "exam_id": "81001", "professor_id": "82002", "question_number": "3",
@@ -876,13 +899,13 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{answer_url}/correct", data={"grade": "0"}, headers=grade_headers).status_code, 303)
 
         repeat = self.client.post("/assignments", data=form, follow_redirects=True)
-        self.assertIn("Todas as respostas já têm professor.", repeat.text)
+        self.assertIn("A distribuição já está equilibrada.", repeat.text)
         self.store_answers_for_distribution(81001, (5,))
         professors, self.professors = self.professors, None
         self.assertEqual(self.client.post("/assignments", data=form).status_code, 503)
         self.professors = professors
         later = self.client.post("/assignments", data=form, follow_redirects=True)
-        self.assertIn("Respostas atribuídas: 3.", later.text)
+        self.assertIn("Respostas atribuídas ou redistribuídas: 4.", later.text)
         with self.session_factory() as session:
             current = dict(session.execute(select(QuestionCorrection.id, QuestionCorrection.professor_id)).all())
             self.assertEqual({identifier: current[identifier] for identifier in assigned}, assigned)
@@ -895,13 +918,13 @@ class CorrectionServiceTests(unittest.TestCase):
         form = {"exam_id": "81001", "action": "distribute"}
 
         first = self.client.post("/assignments", data=form, follow_redirects=True)
-        self.assertIn("Respostas atribuídas: 4.", first.text)
+        self.assertIn("Respostas atribuídas ou redistribuídas: 4.", first.text)
         self.assertIn("Respostas por atribuir: 4.", first.text)
         repeat = self.client.post("/assignments", data=form, follow_redirects=True)
         self.assertIn("Faltam professores disponíveis para as questões por atribuir.", repeat.text)
         self.professors = professors[:4]
         final = self.client.post("/assignments", data=form, follow_redirects=True)
-        self.assertIn("Respostas atribuídas: 4.", final.text)
+        self.assertIn("Respostas atribuídas ou redistribuídas: 4.", final.text)
         self.assertIn("Todas as respostas digitalizadas deste exame já têm professor.", final.text)
         with self.session_factory() as session:
             pairs = session.execute(select(QuestionCorrection.question_number, QuestionCorrection.professor_id)).all()
@@ -1033,30 +1056,37 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(answer.comment, comment)
 
     '''
-        Verify that reassignment before grading updates every answer for the
-        exam question and frees the former professor for another question.
+        Verify that a selective assignment changes only the chosen answer and
+        keeps the former professor in the question group.
     '''
-    def test_professor_can_be_changed_before_any_answer_is_corrected(self):
+    def test_professor_can_be_changed_for_one_pending_sheet(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(8)).status_code, 302)
         self.assign_professor(professor_id=82001)
-        self.assign_professor(professor_id=82005)
-        self.assign_professor(question_number=2, professor_id=82001)
+        response = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82005", "question_number": "1",
+            "action": "assign_sheet", "sheet_id": "2",
+        })
+        self.assertEqual(response.status_code, 302)
+        response = self.client.post("/assignments", data={
+            "exam_id": "81001", "professor_id": "82001", "question_number": "2",
+        })
+        self.assertIn("Este professor já está atribuído a outra questão deste exame.", response.text)
         with self.session_factory() as session:
             assignment = session.scalar(select(ProfessorAssignment).where(
                 ProfessorAssignment.exam_id == 81001,
                 ProfessorAssignment.question_number == 1,
+                ProfessorAssignment.professor_id == 82001,
             ))
-            self.assertEqual(assignment.professor_id, 82005)
+            self.assertEqual(assignment.professor_id, 82001)
         professor = self.professor_client(82005)
-        self.assertIn(b"Professor: 82005.", professor.get("/answers/1/correct").data)
+        self.assertEqual(professor.get("/answers/1/correct").status_code, 404)
         self.assertIn(b"Professor: 82005.", professor.get("/answers/5/correct").data)
 
     '''
-        Verify that any corrected answer, including a zero grade in another
-        scan, blocks reassignment for that exam question while unrelated
-        questions and exams remain assignable.
+        Verify that a corrected answer, including a zero grade in another
+        scan, retains its professor while pending answers can be redistributed.
     '''
-    def test_corrected_answer_locks_professor_for_the_entire_exam_question(self):
+    def test_corrected_answer_retains_professor_after_question_redistribution(self):
         self.assertEqual(self.upload_pdf(self.make_pdf(8)).status_code, 302)
         self.assertEqual(self.upload_pdf(self.make_scan(f"3:7:{question}" for question in range(1, 5))).status_code, 302)
         for question_number, grade, expected_points in ((1, "0", 0), (2, "10", 6)):
@@ -1070,21 +1100,20 @@ class CorrectionServiceTests(unittest.TestCase):
                     "exam_id": "81001", "question_number": str(question_number),
                     "professor_id": str(82010 + question_number),
                 })
-                self.assertEqual(response.status_code, 200)
-                self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
-                self.assertNotIn("Location", response.headers)
+                self.assertEqual(response.status_code, 302)
                 self.assertNotIn("Set-Cookie", response.headers)
                 with self.session_factory() as session:
-                    assignment = session.scalar(select(ProfessorAssignment).where(
-                        ProfessorAssignment.exam_id == 81001,
-                        ProfessorAssignment.question_number == question_number,
-                    ))
-                    self.assertEqual(assignment.professor_id, 82000 + question_number)
                     answer = session.get(QuestionCorrection, answer_id)
+                    self.assertEqual(answer.professor_id, 82000 + question_number)
                     self.assertEqual(answer.grade, expected_points)
                     self.assertEqual(answer.comment, "Original professor correction")
                     self.assertTrue(answer.evaluated)
                     self.assertFalse(session.get(QuestionCorrection, question_number).evaluated)
+                locked = self.client.post("/assignments", data={
+                    "exam_id": "81001", "question_number": str(question_number),
+                    "professor_id": str(82010 + question_number), "action": "assign_sheet", "sheet_id": "3",
+                })
+                self.assertIn("Esta resposta já está corrigida.", locked.text)
         self.assign_professor(question_number=3)
         self.assign_professor(question_number=3, professor_id=82013)
         self.assign_professor(question_number=1, exam_id=81002, professor_id=82001)
@@ -1150,7 +1179,7 @@ class CorrectionServiceTests(unittest.TestCase):
                     self.assertEqual(grading.result(timeout=5).status_code, 303)
                     response = reassignment.result(timeout=5)
                     self.assertEqual(response.status_code, 200)
-                    self.assertIn("Esta questão já tem respostas corrigidas. A atribuição está bloqueada.".encode(), response.data)
+                    self.assertIn("Todas as respostas desta questão já estão corrigidas. A atribuição está bloqueada.".encode(), response.data)
         finally:
             event.remove(engine, "before_cursor_execute", observe_reassignment)
         with self.session_factory() as session:
@@ -1206,6 +1235,9 @@ class CorrectionServiceTests(unittest.TestCase):
     def test_scans_in_portal_only_offer_administrative_actions(self):
         self.assign_professor()
         self.assertEqual(self.upload_pdf(self.make_pdf(4)).status_code, 302)
+        with self.session_factory() as session:
+            self.assertEqual(set(session.scalars(select(QuestionCorrection.professor_id))), {None})
+        self.assign_professor()
         headers = {"X-Forwarded-Prefix": "/correction"}
 
         for path in ("/scans", "/scans/success?scan_id=1"):
@@ -1835,6 +1867,7 @@ class CorrectionServiceTests(unittest.TestCase):
         def reassign_during_lookup(*args):
             with self.session_factory.begin() as session:
                 session.scalar(select(ProfessorAssignment)).professor_id = 82002
+                session.get(QuestionCorrection, 1).professor_id = 82002
             return correction_service.Decimal("40")
 
         with patch.object(correction_service, "load_question_max_grade", side_effect=reassign_during_lookup):
@@ -2082,6 +2115,7 @@ class CorrectionServiceTests(unittest.TestCase):
         self.assertEqual(professor.get(path).status_code, 200)
         with self.session_factory.begin() as session:
             session.delete(session.scalar(select(ProfessorAssignment)))
+            session.get(QuestionCorrection, 1).professor_id = None
         for method in ("GET", "POST"):
             response = professor.open(path, method=method, data={
                 "grade": "20", "comment": "Must not replace the correction",
@@ -2660,6 +2694,7 @@ class CorrectionServiceTests(unittest.TestCase):
                 return response
             self.grade_delivery.side_effect = confirm
             for question in range(1, 5):
+                self.assign_professor(question_number=question)
                 self.assertEqual(self.professor_client(82000 + question).post(
                     f"/answers/{4 + question}/correct", data={"grade": "50"},
                 ).status_code, 303)

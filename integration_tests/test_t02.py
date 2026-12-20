@@ -158,7 +158,7 @@ class FailuresAndAccessT02(ServiceIntegrationTestCase):
         self.assertEqual(read_db(root, "grades", "SELECT * FROM question_grades"), updated)
         grade_api.request(grade_path, method="PUT", payload={"grade": 5, "revision": "3"}, status=403)
 
-        self.assertIn("Esta questão já tem respostas corrigidas", admin.text("/correction/assignments", form={
+        self.assertIn("Este professor já está atribuído a outra questão deste exame", admin.text("/correction/assignments", form={
             "exam_id": exam, "question_number": 1, "professor_id": wrong_id,
         }))
         self.assertIn("têm de estar corrigidos e sincronizados", admin.text("/correction/results/publication", form=release_form, status=422))

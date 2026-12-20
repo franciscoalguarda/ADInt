@@ -17,7 +17,6 @@ def get_pdf_sha256(context):
 class ProfessorAssignment(Base):
     __tablename__ = "professor_assignment"
     __table_args__ = (
-        UniqueConstraint("exam_id", "question_number"),
         UniqueConstraint("exam_id", "professor_id"),
         CheckConstraint("question_number BETWEEN 1 AND 4"),
         CheckConstraint("exam_id > 0 AND professor_id > 0"),

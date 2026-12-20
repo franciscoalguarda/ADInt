@@ -33,17 +33,17 @@
     <button type="submit">Guardar data de publicação</button>
   </form>
   <h3>Distribuição automática</h3>
-  <p>Cada professor corrige uma única questão neste exame. Se faltarem professores, as restantes respostas ficam por atribuir.</p>
+  <p>Cada professor corrige uma única questão neste exame. A distribuição equilibra as respostas por corrigir entre os professores disponíveis, incluindo os que foram atribuídos. As respostas corrigidas mantêm o professor original.</p>
   {% if unassigned_count %}
     <p>Respostas por atribuir: {{ unassigned_count }}.</p>
-  {% elif workloads %}
+  {% elif has_answers %}
     <p>Todas as respostas digitalizadas deste exame já têm professor.</p>
   {% else %}
     <p>Carrega a digitalização deste exame antes de atribuir professores.</p>
   {% endif %}
   <form method="post" action="{{ url_for('assignments') }}">
     <input type="hidden" name="exam_id" value="{{ selected_exam }}">
-    <button type="submit" name="action" value="distribute"{% if not professors or not unassigned_count %} disabled{% endif %}>Atribuir Professores</button>
+    <button type="submit" name="action" value="distribute"{% if not professors or not pending_sheets %} disabled{% endif %}>Atribuir Professores</button>
   </form>
   {% if workloads %}
     <div class="table-container">
@@ -54,7 +54,7 @@
           {% for professor_id, questions in workloads.items() %}
             <tr>
               <td>{{ professor_names.get(professor_id, professor_id) }}</td>
-              {% for number in range(1, 5) %}<td>{{ questions.get(number, 0) }}</td>{% endfor %}
+              {% for number in range(1, 5) %}<td>{{ questions.get(number, '—') }}</td>{% endfor %}
               <td>{{ questions.values()|sum }}</td>
             </tr>
           {% endfor %}
@@ -64,8 +64,7 @@
   {% endif %}
   {% endif %}
   <h3>Atribuição manual</h3>
-  <p>O professor fica responsável pelas respostas sem atribuição automática dessa questão. Podes trocá-lo até ser corrigida a primeira resposta da questão.</p>
-  <form method="post" action="{{ url_for('assignments') }}">
+  {% macro assignment_fields() %}
     <input type="hidden" name="exam_id" value="{{ selected_exam if selected_exam in (exams or {}) else '' }}">
     <label>Professor
       <select name="professor_id" required{% if not professors %} disabled{% endif %}>
@@ -83,18 +82,42 @@
         {% endfor %}
       </select>
     </label>
-    <button type="submit"{% if not professors %} disabled{% endif %}>Guardar atribuição</button>
+  {% endmacro %}
+  <h4>Redistribuir uma questão</h4>
+  <p>Adiciona o professor ao grupo da questão e equilibra as respostas por corrigir. As respostas corrigidas continuam com o professor original.</p>
+  <form method="post" action="{{ url_for('assignments') }}">
+    {{ assignment_fields() }}
+    <button type="submit" name="action" value="rebalance"{% if not professors %} disabled{% endif %}>Redistribuir questão</button>
+  </form>
+  <h4>Atribuir resposta de um caderno</h4>
+  <p>Atribui apenas a resposta selecionada ao professor.</p>
+  <form id="sheet-assignment" method="post" action="{{ url_for('assignments') }}">
+    {{ assignment_fields() }}
+    <label>Caderno
+      <select name="sheet_id" required{% if not pending_sheets %} disabled{% endif %}>
+        <option value="">Seleciona um caderno</option>
+        {% for sheet_id, questions in pending_sheets.items() %}
+          <option value="{{ sheet_id }}" data-questions="{{ questions|join(',') }}"{% if request.form.get('sheet_id') == sheet_id|string %} selected{% endif %}>{{ sheet_id }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit" name="action" value="assign_sheet"{% if not professors or not pending_sheets %} disabled{% endif %}>Atribuir resposta</button>
   </form>
   <script>
     const examForm = document.getElementById("exam-selection");
     examForm.elements.exam_id.addEventListener("change", () => examForm.requestSubmit());
+    const sheetForm = document.getElementById("sheet-assignment");
+    const questionSelect = sheetForm.elements.question_number;
+    const sheetSelect = sheetForm.elements.sheet_id;
+    function filterSheets() {
+      for (const option of sheetSelect.options) {
+        if (!option.value) continue;
+        option.disabled = !option.dataset.questions.split(',').includes(questionSelect.value);
+        option.hidden = option.disabled;
+      }
+      if (sheetSelect.selectedOptions[0]?.disabled) sheetSelect.value = "";
+    }
+    questionSelect.addEventListener("change", filterSheets);
+    filterSheets();
   </script>
-  {% if assignments %}
-    <table>
-      <thead><tr><th>Exame</th><th>Questão</th><th>Professor</th></tr></thead>
-      <tbody>{% for assignment in assignments %}
-        <tr><td>{{ assignment.exam_id }}</td><td>{{ assignment.question_number }}</td><td>{{ assignment.professor_id }}</td></tr>
-      {% endfor %}</tbody>
-    </table>
-  {% endif %}
 {% endblock %}
