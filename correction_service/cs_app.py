@@ -814,6 +814,7 @@ def get_error_message(reason, **details):
         "publication_scan_locked": "Depois de agendar a publicação, só podes digitalizar cadernos com uma ocorrência por resolver.",
         "presence_unavailable": "Não foi possível consultar os cadernos entregues. Tenta novamente.",
         "attendance_not_closed": "Aguarda pelo fim do prazo de registo de presenças antes de agendar a publicação.",
+        "exclusions_attendance_open": "Aguarda pelo fim do prazo de registo de presenças antes de confirmar exclusões.",
         "invalid_incident": "Seleciona um caderno entregue por concluir e um motivo válido.",
         "publication_requires_complete_grades": "Todos os cadernos entregues e identificados têm de estar corrigidos e sincronizados ou ter uma ocorrência registada.",
         "publication_unidentified_pages": "Confirma a análise das páginas não identificadas antes de agendar a publicação.",
@@ -1188,12 +1189,14 @@ def create_app(database_url=None):
                 QuestionCorrection.exam_id == exam_id,
             ).group_by(QuestionCorrection.sheet_id).having(func.count() == len(QUESTION_NUMBERS))))
             unidentified_pending = any(scan.review_issues and not scan.unidentified_pages_confirmed for scan in scans)
+            unidentified_reviewed = any(scan.review_issues for scan in scans) and not unidentified_pending
         delivered = attendance if attendance is not None else set()
         return render_template(
             "publication.html", exam_id=exam_id, closed=closed, delivered=sorted(delivered),
             completed=completed, incidents=incidents, publication=publication, reports=reports,
             scanned=scanned | ready, ready=ready, unknown=sorted(scanned - delivered) if attendance is not None else [],
-            unidentified_pending=unidentified_pending, attendance_available=attendance is not None,
+            unidentified_pending=unidentified_pending, unidentified_reviewed=unidentified_reviewed,
+            attendance_available=attendance is not None,
             error=error or (get_error_message("presence_unavailable") if attendance is None else None),
         ), 503 if attendance is None else status
 
@@ -1225,7 +1228,7 @@ def create_app(database_url=None):
                 return render_publication(exam_id, attendance, closed)
             try:
                 if not closed and action not in ("confirm_damage", "dismiss_damage"):
-                    raise ValueError("invalid_incident")
+                    raise ValueError("exclusions_attendance_open" if action == "confirm_scan_occurrences" else "invalid_incident")
                 with Session.begin() as session:
                     begin_sqlite_write(session)
                     publication = session.get(ExamPublication, exam_id)
@@ -1244,6 +1247,22 @@ def create_app(database_url=None):
                         return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
                     if publication is not None:
                         raise ValueError("publication_locked")
+                    if action == "confirm_scan_occurrences":
+                        scan_id = positive_identifier(request.form.get("scan_id"), "invalid_incident")
+                        source = session.get(ExamCorrectionPdf, scan_id)
+                        if source is None or source.exam_id != exam_id:
+                            raise ValueError("invalid_incident")
+                        sheet_ids = {sheet.sheet_id for sheet in source.sheets} - attendance
+                        incidents = session.scalars(select(SheetIncident).where(
+                            SheetIncident.exam_id == exam_id,
+                            SheetIncident.sheet_id.in_(sheet_ids),
+                            SheetIncident.reason == "unknown",
+                        )).all()
+                        for incident in incidents:
+                            incident.confirmed = True
+                        if source.review_issues:
+                            source.unidentified_pages_confirmed = True
+                        return redirect(url_for("schedule_results_publication", exam_id=exam_id), code=303)
                     if action == "finalize_scans":
                         scans = session.scalars(select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets))
                                                 .where(ExamCorrectionPdf.exam_id == exam_id)).all()
@@ -1742,6 +1761,13 @@ def create_app(database_url=None):
             sources = session.scalars(
                 select(ExamCorrectionPdf).options(selectinload(ExamCorrectionPdf.sheets)).order_by(ExamCorrectionPdf.id)
             ).all()
+            pending_unknown = set(session.execute(select(SheetIncident.exam_id, SheetIncident.sheet_id).where(
+                SheetIncident.reason == "unknown", SheetIncident.confirmed.is_(False),
+            )).all())
+            pending_exclusions = {
+                source.id: sum((source.exam_id, sheet.sheet_id) in pending_unknown for sheet in source.sheets)
+                for source in sources
+            }
             confirmed_scan = None
             ready_count = 0
             reused_count = 0
@@ -1755,7 +1781,7 @@ def create_app(database_url=None):
         return render_template(
             "scans.html", sources=sources, rows=correction_rows(), confirmed_scan=confirmed_scan,
             ready_count=ready_count, reused_count=reused_count, repeated=repeated, scan_summary=scan_summary,
-            damage_blocked=blocked,
+            damage_blocked=blocked, pending_exclusions=pending_exclusions,
             success="Análise das páginas não identificadas confirmada."
             if request.args.get("review_confirmed") == "1" else None,
         )

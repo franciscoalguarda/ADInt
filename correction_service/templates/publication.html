@@ -7,6 +7,9 @@
   {% else %}
     <p>Registo de presenças encerrado.</p>
   {% endif %}
+  {% if unidentified_reviewed %}
+    <p>Análise das páginas não identificadas confirmada pela administração.</p>
+  {% endif %}
   {% set reason_labels = {'lost': 'Extraviado', 'damaged': 'Danificado', 'incomplete': 'Incompleto', 'unknown': 'Sem presença registada'} %}
   {% if closed and not publication and attendance_available %}
     <form method="post" action="{{ url_for('schedule_results_publication') }}">

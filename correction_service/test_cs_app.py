@@ -2437,6 +2437,47 @@ class CorrectionServiceTests(unittest.TestCase):
         }).status_code, 303)
         self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
 
+    def test_scan_occurrence_confirmation_checks_presence_and_scope(self):
+        self.delivered_ids = ["41", "42"]
+        with self.session_factory.begin() as session:
+            source = ExamCorrectionPdf(
+                exam_id=81001, filename="unknown.pdf", pdf_file=b"unknown",
+                needs_review=True,
+                review_issues=[{"reason": "missing_page_qr", "details": {"pdf_page": 1}}],
+                sheets=[
+                    ScannedSheet(sheet_id=sheet_id, ready=False, review_issues=[
+                        {"reason": "missing_presence", "details": {"sheet_id": sheet_id}},
+                    ]) for sheet_id in (42, 82)
+                ],
+            )
+            session.add(source)
+            session.add_all([
+                SheetIncident(exam_id=81001, sheet_id=sheet_id, reason="unknown")
+                for sheet_id in (3, 42, 82)
+            ])
+            session.flush()
+            scan_id = source.id
+
+        data = {"exam_id": "81001", "scan_id": str(scan_id), "action": "confirm_scan_occurrences"}
+        self.assertIn("Confirmar análise e exclusões", self.client.get("/scans").text)
+        self.attendance_closing = "2099-01-01T12:00:00+00:00"
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 422)
+        with self.session_factory() as session:
+            self.assertFalse(session.get(ExamCorrectionPdf, scan_id).unidentified_pages_confirmed)
+            self.assertFalse(session.get(SheetIncident, (81001, 82)).confirmed)
+
+        self.attendance_closing = "2020-01-01T12:00:00+00:00"
+        self.assertEqual(self.client.post("/results/publication", data=data).status_code, 303)
+        with self.session_factory() as session:
+            self.assertTrue(session.get(ExamCorrectionPdf, scan_id).unidentified_pages_confirmed)
+            self.assertTrue(session.get(SheetIncident, (81001, 82)).confirmed)
+            self.assertFalse(session.get(SheetIncident, (81001, 42)).confirmed)
+            self.assertFalse(session.get(SheetIncident, (81001, 3)).confirmed)
+        publication = self.client.get("/results/publication?exam_id=81001")
+        self.assertIn("Análise das páginas não identificadas confirmada", publication.text)
+        self.assertIn("Exclusão confirmada", publication.text)
+        self.assertIn("Presença registada entretanto", publication.text)
+
     def test_publication_date_must_still_be_future_after_acquiring_write_lock(self):
         self.delivered_ids = ["41"]
         self.store_graded_sheet()
