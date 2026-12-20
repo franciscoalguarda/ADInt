@@ -23,7 +23,7 @@ python -m venv venv
 Na mesma cópia local do projeto, as credenciais internas são geradas e
 reutilizadas automaticamente pelos serviços, incluindo o Log e o Exam Presence.
 Os serviços podem ser iniciados em qualquer ordem. Para instalações distribuídas,
-consultar os [contratos entre serviços](docs2/contratos_servicos_parte2.md).
+consultar os [contratos entre serviços](contratos_servicos_parte2.md).
 
 Executar cada comando numa janela diferente a partir da raiz do projeto.
 
@@ -88,7 +88,7 @@ define a variável correspondente antes de o iniciar:
 
 Numa instalação distribuída, usa o IP privado do computador do serviço e
 configura os URLs dos serviços chamadores e as credenciais partilhadas,
-conforme os [contratos](docs2/contratos_servicos_parte2.md).
+conforme os [contratos](contratos_servicos_parte2.md).
 
 Se escolheres ligar o Proxy exclusivamente ao IP da LAN através de `PROXY_HOST`,
 configura também `ADMIN_PROXY_URL`, `EXAM_PRESENCE_PROXY_URL` e
@@ -157,7 +157,7 @@ exame, aluno, caderno, número civil e data/hora de registo. O par exame/aluno �
 único e cada caderno tem um único titular.
 
 O inventário das rotas públicas encaminhadas e das APIs internas, incluindo os
-métodos e credenciais, está nos [contratos dos serviços](docs2/contratos_servicos_parte2.md).
+métodos e credenciais, está nos [contratos dos serviços](contratos_servicos_parte2.md).
 
 ### User Service
 
@@ -420,11 +420,8 @@ reais, incluindo as fotografias de monitor que falharam antes da alteração e
 fotografias de cadernos em papel. As tentativas automáticas em diferentes
 resoluções, com contraste, suavização e regiões da imagem já estão implementadas. A tabela de
 correções do professor foi simplificada e permite deslocamento horizontal.
-O inventário técnico X01 está documentado neste README e nos contratos de
-serviços. O relatório breve de IA (X02) e o relatório de funcionalidades estão preparados.
-Falta validar o ZIP de entrega (X03). A consola User e o Printing mantêm os acessos
+O inventário técnico está documentado neste README e nos contratos de
+serviços. O relatório de IA e o relatório de funcionalidades acompanham a entrega. A consola User e o Printing mantêm os acessos
 locais existentes, sem autenticação própria nas respetivas páginas. O teste com
 scanner físico não foi feito. A validação móvel usou o Proxy como única entrada
-de rede; não testámos serviços em computadores separados. Os estados detalhados estão no
-[plano de tarefas](refs/ADInt_Grupo10_Plano_de_Tarefas_Parte2.xlsx) e as regras
-validadas em [Validações implementadas](docs2/validacoes_implementadas.md).
+de rede; não testámos serviços em computadores separados. As regras de validação estão descritas em [Validações implementadas](validacoes_implementadas.md).

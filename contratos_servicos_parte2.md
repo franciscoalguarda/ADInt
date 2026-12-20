@@ -1,6 +1,6 @@
 # Parte 2 — Identidades e contratos dos serviços
 
-O [enunciado da Parte 2](../refs/26-27-projecto-p2.pdf) exige um identificador único por caderno (secção 1.3) e um registo de presença com o número de identificação civil, o exame, o caderno lido e a data/hora (secção 2.6.1). A secção 2.9 deixa ao grupo a escolha dos tipos de identificador.
+O enunciado da Parte 2 exige um identificador único por caderno (secção 1.3) e um registo de presença com o número de identificação civil, o exame, o caderno lido e a data/hora (secção 2.6.1). A secção 2.9 deixa ao grupo a escolha dos tipos de identificador.
 
 ## Quem atribui e valida cada identificador
 
@@ -28,7 +28,7 @@ Por exemplo, se a conta `1` estiver inscrita no exame `42` e o vigilante lhe ent
 
 ## Convenções dos contratos
 
-As secções 2, 2.8 e 3 do [enunciado](../refs/26-27-projecto-p2.pdf) exigem consultas Pure REST entre serviços, a mediação do Proxy para os utilizadores comuns e a exceção da encomenda de impressão por XML-RPC. A figura da secção 1.4 liga o User Service ao Proxy e à consola do superutilizador. Nesta arquitetura, o Proxy é o único serviço que chama a API REST do User. O superutilizador acede diretamente à consola web do User.
+As secções 2, 2.8 e 3 do enunciado exigem consultas Pure REST entre serviços, a mediação do Proxy para os utilizadores comuns e a exceção da encomenda de impressão por XML-RPC. A figura da secção 1.4 liga o User Service ao Proxy e à consola do superutilizador. Nesta arquitetura, o Proxy é o único serviço que chama a API REST do User. O superutilizador acede diretamente à consola web do User.
 
 Os caminhos `/api/` e `/internal/`, os campos JSON e os estados HTTP abaixo são contratos do Grupo 10; as operações assinaladas como implementadas correspondem ao código disponível. As páginas indicadas como existentes vêm da Parte 1.
 
@@ -92,7 +92,7 @@ Na inscrição rápida, o formulário envia `action=enroll_course`. O Admin usa 
 
 As quatro APIs internas de exames do Admin exigem `Authorization: Bearer <segredo>` do serviço autorizado indicado na tabela. O Exam Presence usa `EXAM_PRESENCE_PROXY_SECRET` e o Correction usa `CORRECTION_PROXY_SECRET`. Uma credencial ausente, inválida ou de um serviço sem acesso devolve `403 forbidden`. Se nenhuma das credenciais aceites estiver configurada, devolve `503 service_unavailable`. As consultas das próprias inscrições continuam a usar o token assinado do aluno.
 
-No detalhe do exame, `question_max_grades` é um objeto JSON com as chaves `"1"`, `"2"`, `"3"` e `"4"`. Cada valor é a cotação máxima da pergunta em formato numérico. O Admin calcula `max_grade` pela soma das quatro cotações e devolve-o como número. As listagens de exames e inscrições mantêm os campos anteriores. [Exemplo de resposta](../admin_service/README.md#consultar-as-cotações-por-rest)
+No detalhe do exame, `question_max_grades` é um objeto JSON com as chaves `"1"`, `"2"`, `"3"` e `"4"`. Cada valor é a cotação máxima da pergunta em formato numérico. O Admin calcula `max_grade` pela soma das quatro cotações e devolve-o como número. As listagens de exames e inscrições mantêm os campos anteriores. [Exemplo de resposta](admin_service/README.md#consultar-as-cotações-por-rest)
 
 O Admin envia ao Printing o ID e o nome da disciplina selecionada no catálogo. O QR da capa permite comparar a disciplina antes de enviar a presença. A consulta ao Admin confirma o exame do caderno, mesmo quando há duas provas da mesma disciplina. O Exam Presence confirma a entrega efetiva, inclusive quando os alunos trocam os cadernos previstos na encomenda.
 

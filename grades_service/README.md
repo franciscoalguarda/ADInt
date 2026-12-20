@@ -29,7 +29,7 @@ As páginas D13 exigem uma identidade de aluno assinada pelo Proxy com
 `ADMIN_PROXY_SECRET`; para resolver o caderno entregue, usa
 `EXAM_PRESENCE_PROXY_SECRET`. Em execução local, o Proxy cria essas credenciais.
 Em máquinas distintas, configura cada segredo partilhado nos serviços indicados
-nos [contratos](../docs2/contratos_servicos_parte2.md). Os endereços dos serviços
+nos [contratos](../contratos_servicos_parte2.md). Os endereços dos serviços
 podem ser definidos por `GRADES_ADMIN_URL`, `GRADES_EXAM_PRESENCE_URL` e
 `GRADES_CORRECTION_URL`.
 

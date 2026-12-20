@@ -1,8 +1,0 @@
-requests
-Flask
-oauthlib
-pyOpenSSL
-Flask-Login
-SQLAlchemy
-Flask-SQLAlchemy
-sqlalchemy_utils

@@ -241,7 +241,7 @@ As tabelas inexistentes e os papéis predefinidos são criados no arranque:
 
 A secção 2.1.1 descreve estes quatro campos numa tabela `Users`. O modelo SQLAlchemy
 distribui os dados da conta e os papéis pelas tabelas abaixo. O relatório da
-Parte 1 regista a autorização do docente para esta organização. [Enunciado da Parte 2](../refs/26-27-projecto-p2.pdf) · [Relatório da Parte 1](../docs/relatorio_parte1.md#33-modelos-sqlalchemy-e-decisão-de-modelação)
+Parte 1 regista a autorização do docente para esta organização. [Relatório da Parte 1](../Relatorio_ADInt_Parte1_Grupo10.pdf)
 
 | Campo do enunciado | Campo ou relação no modelo atual |
 | --- | --- |
