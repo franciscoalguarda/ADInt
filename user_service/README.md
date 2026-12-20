@@ -7,8 +7,8 @@ Implementa as funcionalidades da primeira parte do projeto:
 - **SU_2:** adicionar um utilizador através de um formulário.
 - **SU_3:** importar vários utilizadores através de um ficheiro CSV.
 
-As páginas de gestão da Parte 1 ainda são acessíveis sem autenticação. Na Parte 2,
-a A02 disponibiliza a validação REST das credenciais para o Proxy.
+A consola do superutilizador é acessível diretamente. O serviço disponibiliza
+a validação REST das credenciais para o Proxy.
 
 ## Executar
 
@@ -40,14 +40,14 @@ O serviço é iniciado em modo de desenvolvimento, com `debug=True`.
 | `/list_users/sucess` | GET | Listar utilizadores com a confirmação de adição ou importação. |
 | `/users/add` | GET, POST | SU_2: apresentar o formulário e adicionar um utilizador. |
 | `/users/bulk-add` | GET, POST | SU_3: apresentar o formulário e importar um CSV. |
-| `/internal/professors?course_id={course_id}` | GET | D05: listar os professores associados à disciplina. |
+| `/internal/professors?course_id={course_id}` | GET | Listar os professores associados à disciplina. |
 | `/internal/students?course_id={course_id}` | GET | Listar os IDs internos dos alunos associados à disciplina para a inscrição rápida no Admin. |
 | `/internal/users/eligibility` | POST | Consultar em lote a existência, o papel e a associação à disciplina. |
 
-## Autenticação REST (A02)
+## Autenticação REST
 
-O Proxy vai usar `POST /internal/authenticate` para validar as credenciais no User
-Service. A gestão da sessão do portal pertence à A03. O pedido deve ter
+O Proxy usa `POST /internal/authenticate` para validar as credenciais no User
+Service e gere a sessão do portal. O pedido deve ter
 `Content-Type: application/json` e conter exatamente dois campos.
 
 | Campo | Formato |
@@ -159,8 +159,8 @@ Para importar:
 4. Confirma a mensagem de sucesso e os quatro utilizadores na listagem.
 
 As contas e os números civis de [test_users.csv](test_users.csv) são fictícios.
-O ficheiro contém 30 alunos, 8 professores, 6 professores que também são
-vigilantes, 4 vigilantes e 2 administradores. Há alunos e professores associados
+O ficheiro contém 60 alunos, 49 professores, 20 professores que também são
+vigilantes, 7 vigilantes e 5 administradores. Há alunos e professores associados
 a uma ou a várias disciplinas. Numa base vazia, cada conta recebe o ID da sua
 posição no ficheiro, excluindo o cabeçalho. A palavra-passe de teste segue o
 padrão `teste<ID>`, por exemplo `teste2` para o ID `2`. Os CSV de inscrições do
@@ -189,7 +189,7 @@ de campos e ficheiros com codificação inválida são rejeitados. Linhas vazias
 ignoradas. Uma segunda importação do mesmo ficheiro não adiciona utilizadores
 nem altera os dados dos existentes.
 
-## Consulta de elegibilidade (D02)
+## Consulta de elegibilidade
 
 `POST /internal/users/eligibility` recebe `user_ids` (uma lista de IDs), `role`
 (`Student` ou `Professor`) e `course_id`. Os IDs no JSON são textos decimais
@@ -199,7 +199,7 @@ Uma resposta `200` contém uma lista de objetos com `user_id` e `status`, pela
 ordem pedida. Os estados são `eligible`, `unknown_user`, `missing_role` e
 `missing_course`. Um pedido malformado devolve `400 invalid_request`.
 
-## Lista de professores por disciplina (D05)
+## Lista de professores por disciplina
 
 `GET /internal/professors?course_id=7` exige a credencial `USER_PROXY_SECRET`
 no cabeçalho `Authorization: Bearer`. O pedido aceita um único parâmetro
@@ -224,7 +224,7 @@ Por omissão, o serviço utiliza o ficheiro SQLite `user_service/users.sqlite`.
 O caminho é calculado a partir da localização de `us_app.py`, independentemente
 da pasta a partir da qual o serviço é iniciado.
 `USER_DATABASE_URL` permite configurar outra ligação SQLAlchemy, incluindo
-uma base em memória para inicialização isolada durante os testes.
+uma base em memória.
 
 As tabelas inexistentes e os papéis predefinidos são criados no arranque:
 
@@ -240,8 +240,7 @@ As tabelas inexistentes e os papéis predefinidos são criados no arranque:
 ### Correspondência com a secção 2.1.1 do enunciado
 
 A secção 2.1.1 descreve estes quatro campos numa tabela `Users`. O modelo SQLAlchemy
-distribui os dados da conta e os papéis pelas tabelas abaixo. O relatório da
-Parte 1 regista a autorização do docente para esta organização. [Relatório da Parte 1](../Relatorio_ADInt_Parte1_Grupo10.pdf)
+distribui os dados da conta e os papéis pelas tabelas abaixo, conforme a organização aprovada pelo docente.
 
 | Campo do enunciado | Campo ou relação no modelo atual |
 | --- | --- |

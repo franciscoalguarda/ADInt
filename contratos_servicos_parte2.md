@@ -183,6 +183,8 @@ A secção 2.7 exige os cinco campos, incluindo o identificador do utilizador re
 
 O identificador do utilizador responsável é obtido a partir da sessão do Proxy ou do token de autenticação recebido pelo Correction e pelo Grades. O cabeçalho `X-Log-Actor`, assinado com `LOG_SERVICE_SECRET` e válido durante dez minutos, acompanha os pedidos que precisam de transmitir o ator entre Proxy, Admin, Exam Presence e Correction. O cabeçalho serve exclusivamente para auditoria e as autorizações existentes continuam a ser exigidas. O Grades regista a identidade do aluno diretamente no Log, sem a enviar ao Correction. O caminho exclui query string e fragmento; os identificadores de recursos conhecidos são registados separadamente. O corpo dos pedidos, números civis, palavras-passe, hashes, cookies e PDFs ficam fora dos eventos. Quando o ator é desconhecido, `user_id` é `null`. Os POSTs ao próprio Log ficam excluídos, evitando recursão. Uma falha de recolha gera um aviso local e suspende novas tentativas de log no mesmo pedido do serviço, que continua a operação.
 
+Os pedidos a uma rota inexistente devolvem `404` e, quando existe uma sessão válida, associam o `user_id` ao evento do Log.
+
 ## Operações disponibilizadas no portal
 
 Os caminhos desta tabela são os caminhos dos serviços de destino. O Proxy usa prefixos públicos por serviço, como `/admin` e `/correction`, para distinguir operações com o mesmo caminho. As operações de sessão pertencem ao próprio Proxy. As operações SU_1–SU_3 são acessíveis diretamente pelo superutilizador no User conforme a secção 2.8. As páginas de consulta do Printing são de uso local no serviço, e os pedidos do Admin ao Printing usam exclusivamente XML-RPC, conforme o diagrama da secção 1.4.
@@ -216,46 +218,3 @@ Se o pedido omitir todos os campos de cotação, o Admin atribui 5 valores a cad
 O Correction exige autorização assinada em todas as suas operações web. As páginas de gestão, o PDF original e o relatório de validação exigem a assinatura de Administração. As assinaturas de professor são específicas da operação. O cabeçalho `X-Forwarded-Prefix` serve para gerar os caminhos das páginas do portal.
 
 O número civil introduzido em EI_1 segue do navegador para o Exam Presence pelo Proxy. Para resolver a identidade, o Exam Presence envia-o ao Proxy, que o encaminha para o User. O User devolve apenas o `student_id` na resposta de resolução. A presença conserva o valor exigido na secção 2.6.1. As respostas ao navegador e as consultas do Grades usam as referências da conta, exame e caderno de que cada operação precisa. O professor acede pelo `answer_id` a uma página com o QR ocultado e recebe apenas os campos da sua correção.
-
-## Exemplos de funcionamento
-
-Os percursos seguintes ilustram os dados e as permissões previstos nos contratos. Os identificadores abaixo são exemplos.
-
-### Cadernos trocados
-
-O exame `42` é de Matemática A (`course_id` `7`). A Ana (`1`) e o Bruno (`2`) têm o papel `Student`, estão associados à disciplina e estão inscritos no exame. Cinco professores têm o papel `Professor` e estão associados à mesma disciplina. Cada professor corrige uma única questão e dois professores partilham a primeira questão entre os dois cadernos, permitindo que cada aluno tenha um relator elegível. O Printing emitiu `701` e `702` para o exame `42`.
-
-| Aluno | Caderno previsto na encomenda | Caderno entregue e registado | Notas Q1–Q4 do caderno entregue | Resultado esperado |
-| --- | --- | --- | --- | --- |
-| Ana (`1`) | `701` | `702` | 3, 0, 4, 2 | Nota `9` e PDF do `702` |
-| Bruno (`2`) | `702` | `701` | 2, 1, 3, 2 | Nota `8` e PDF do `701` |
-
-1. O vigilante envia `exam_id`, `civil_id_number` e o texto do QR no campo `qr` em `POST /exam-presence/api/presences`. Neste exemplo, envia `702:7` para a Ana e `701:7` para o Bruno. O Exam Presence extrai o identificador do caderno e o da disciplina, pede ao Proxy que obtenha o `student_id` do User e consulta o Admin para confirmar a inscrição e o caderno. O Admin consulta o Printing por XML-RPC com `get_sheet_exam(sheet_id)`. Cada entrega nova devolve `201` com `exam_id`, `student_id`, `sheet_id` e `registered_at`.
-2. O Correction lê os QR antes de os ocultar, ignora as capas na correção e identifica as quatro questões de cada caderno, mesmo fora de ordem. Cada professor recebe a sua página pelo `answer_id`, com os campos da correção. O Correction sincroniza com o Grades pela referência `(exam_id, sheet_id, question_number)`, com `grade` e `revision`.
-3. Nas duas sessões de aluno, o caminho do PDF tem o mesmo `exam_id`. O Grades obtém a conta da sessão, confirma a inscrição e consulta o Exam Presence por `(exam_id, student_id)`. Recebe `702` para a Ana e `701` para o Bruno. Usa esse ID para escolher as notas e pedir ao Correction o PDF correspondente. A propriedade do caderno vem da entrega registada.
-
-4. Antes da publicação agendada, os resultados e PDFs ficam indisponíveis. Após a publicação, cada aluno vê o total previsto e as quatro páginas do caderno que entregou, incluindo os comentários da correção. Ambos pedem revisão pelo portal e o administrador atribui a cada caderno o professor que não o corrigiu. A nota original permanece visível até à quarta avaliação da revisão. Os totais revistos são 12 para Ana e 11 para Bruno, com os respetivos PDFs atualizados e as notas originais preservadas no Correction.
-5. O dashboard apresenta 2 inscritos, 2 presentes, 2 PDFs completos (um ficheiro por caderno), 0 PDFs por rever e 2 cadernos corrigidos. Os eventos JSONL correspondem aos registos SQLite do Log e identificam os utilizadores responsáveis pelas operações internas.
-
-### QR de outro exame
-
-O vigilante seleciona o exame `42` de Matemática A para a Ana, que está inscrita, e lê o QR `703:7`. O navegador aceita a leitura porque a disciplina `7` coincide com a da prova selecionada. Ao registar a presença, envia `qr: "703:7"`. O Printing informa o Admin de que o caderno `703` pertence ao exame `43`, também da disciplina `7`. O Exam Presence devolve `422` com `{"error":"sheet_exam_mismatch"}` e preserva qualquer presença já registada.
-
-### Tentativa de obter o PDF de outro aluno
-
-1. Na sessão da Ana, `GET /grades/results/42/resolution.pdf` devolve o PDF do `702`. O Grades usa `student_id` `1` do contexto autenticado.
-2. Acrescentar `?student_id=2` ou `?sheet_id=701` ao URL dá `400` com `{"error":"invalid_query"}`. O Grades rejeita o pedido antes de consultar o ficheiro no Correction.
-3. Pedir `GET /correction/internal/exams/42/sheets/701/correction.pdf` ao Proxy dá `404`. O endpoint de PDF do Correction aceita chamadas internas do Grades, depois de este confirmar a inscrição e a entrega. A sessão do aluno dá acesso à operação pública de ST_3.
-
-### Falhas, repetições e recuperação
-
-| Situação | Comportamento do sistema |
-| --- | --- |
-| Presença antes da hora, QR de outro exame e conflitos de associação | Pedidos recusados; repetir uma presença válida devolve o mesmo registo e conserva as duas presenças. |
-| QR de outro exame na digitalização, PDF repetido e página Q4 em falta | O PDF do exame errado é recusado. O reenvio idêntico conserva as respostas e notas. O caderno incompleto fica retido para revisão. A publicação exige a respetiva correção e sincronização ou uma ocorrência válida. |
-| Grades indisponível durante uma correção | A nota fica guardada no Correction por sincronizar. O dashboard indica como indisponível a contagem afetada. Após reiniciar o Grades, o administrador repete o envio no portal. Reenviar uma nota com a mesma versão conserva o registo, uma versão antiga não altera a nota mais recente e um valor diferente com a mesma versão devolve `409`. |
-| Acesso direto ou por URL de outro utilizador | Os serviços protegidos recusam pedidos sem autorização. Um professor só acede às respostas atribuídas e o aluno só consulta os próprios resultados e PDFs. Os endpoints internos não estão disponíveis através do Proxy. |
-| Publicação e revisão | O pedido de revisão anterior à publicação e o pedido repetido são recusados. Um professor que corrigiu o caderno é recusado como relator e o professor elegível pode concluir as quatro avaliações. O Grades apresenta a classificação revista depois da sincronização das quatro questões. |
-| Dashboard e Log | O dashboard apresenta as contagens atuais de inscritos, presenças, PDFs completos, PDFs por rever e cadernos corrigidos. Ao interromper o Log, as operações continuam disponíveis. Depois do reinício, novos eventos são registados e o ficheiro JSONL é reconciliado com SQLite. A tentativa de aceder a uma URL inexistente com sessão válida fica associada ao utilizador autenticado. |
-
-Os pedidos a uma rota inexistente devolvem `404` e, quando existe uma sessão válida, associam o `user_id` ao evento do Log.

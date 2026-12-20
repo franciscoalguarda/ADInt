@@ -22,8 +22,7 @@ python -m venv venv
 
 Na mesma cópia local do projeto, as credenciais internas são geradas e
 reutilizadas automaticamente pelos serviços, incluindo o Log e o Exam Presence.
-Os serviços podem ser iniciados em qualquer ordem. Para instalações distribuídas,
-consultar os [contratos entre serviços](contratos_servicos_parte2.md).
+Os serviços podem ser iniciados em qualquer ordem.
 
 Executar cada comando numa janela diferente a partir da raiz do projeto.
 
@@ -47,7 +46,7 @@ Executar cada comando numa janela diferente a partir da raiz do projeto.
 | Correction Service | <http://127.0.0.1:5004> | `correction_service\corrections.sqlite` |
 | Exam Presence Service | <http://127.0.0.1:5005> | `exam_presence_service\exam_presence.sqlite` |
 | Grades Service | <http://127.0.0.1:5006> | `grades_service\grades.sqlite` |
-| Log Service (F01–F03) | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
+| Log Service | <http://127.0.0.1:5007> | `log_service\log.sqlite`, `log_service\events.log` |
 
 ### Testar a partir de outros dispositivos
 
@@ -87,8 +86,7 @@ define a variável correspondente antes de o iniciar:
 | Log | `LOG_HOST` | `127.0.0.1` |
 
 Numa instalação distribuída, usa o IP privado do computador do serviço e
-configura os URLs dos serviços chamadores e as credenciais partilhadas,
-conforme os [contratos](contratos_servicos_parte2.md).
+configura os URLs dos serviços chamadores e os mesmos valores das credenciais partilhadas nos respetivos serviços.
 
 Se escolheres ligar o Proxy exclusivamente ao IP da LAN através de `PROXY_HOST`,
 configura também `ADMIN_PROXY_URL`, `EXAM_PRESENCE_PROXY_URL` e
@@ -109,11 +107,6 @@ imagem da galeria. O formulário envia os
 dados pelo Proxy. A biblioteca JavaScript de leitura do QR é carregada de
 jsDelivr; o telemóvel precisa de acesso à Internet para a obter. O enunciado
 prevê este fluxo móvel (secção 2.6), não exige um scanner físico ligado ao computador.
-O fluxo foi validado em Android Chrome: o QR foi lido, a presença foi registada
-com resposta HTTP `201` e ficou uma única presença na base de teste. Os serviços
-de aplicação continuaram no computador servidor; este ensaio valida o acesso ao
-portal pelo Proxy, não a distribuição dos serviços por computadores diferentes.
-
 Para preparar uma instalação local vazia, importar [as contas de teste](user_service/test_users.csv)
 na consola do superutilizador em <http://127.0.0.1:5001/users/bulk-add>.
 Administradores, professores, vigilantes e alunos entram pelo **[portal do Proxy](http://127.0.0.1:5000)**.
@@ -156,9 +149,6 @@ o utilizador, os papéis, o papel ativo e a expiração. O modelo
 exame, aluno, caderno, número civil e data/hora de registo. O par exame/aluno é
 único e cada caderno tem um único titular.
 
-O inventário das rotas públicas encaminhadas e das APIs internas, incluindo os
-métodos e credenciais, está nos [contratos dos serviços](contratos_servicos_parte2.md).
-
 ### User Service
 
 Implementa SU_1–SU_3: listar utilizadores, adicionar um utilizador e importar
@@ -188,7 +178,7 @@ impressão chama o Printing Service por XML-RPC.
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` | GET | Resumo de exames e inscrições, cartões de ação e guia de preparação. |
-| `/dashboard` | GET | E02: cinco contagens por exame e indicação de contagens indisponíveis (via Proxy: `/admin/dashboard`). |
+| `/dashboard` | GET | AD_6: cinco contagens por exame e indicação de contagens indisponíveis (via Proxy: `/admin/dashboard`). |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição/impressão. |
 | `/exams/success` | GET | Confirmar o agendamento de um exame. |
@@ -202,7 +192,7 @@ impressão chama o Printing Service por XML-RPC.
 
 Os modelos SQLAlchemy `Exam` e `Enrollment` estão em `admin_service/admin_data.py`.
 `Exam` guarda `id`, `date`, `end_date`, `close_attendance_date`, `course_id`, `course`, `enrollment_deadline` e as
-[cotações das quatro perguntas](admin_service/README.md#cotações-por-exame).
+cotações das quatro perguntas.
 O campo `date` contém a data e a hora de início. A propriedade `max_grade`
 calcula a classificação máxima pela soma das cotações.
 `Enrollment` guarda `exam_id` e `student_id`.
@@ -215,9 +205,9 @@ após o fecho.
 O CSV aceita apenas uma coluna de identificação, `student_id`
 ou `student_identifier`.
 
-Para E01, o Admin agrega as inscrições locais e consulta as contagens de
+O Admin agrega as inscrições locais e consulta as contagens de
 presenças, digitalizações e cadernos corrigidos nos serviços correspondentes.
-O dashboard E02 apresenta as cinco contagens numa linha por exame, incluindo
+O dashboard apresenta as cinco contagens numa linha por exame, incluindo
 exames sem inscrições. Quando uma fonte falha, as contagens afetadas mostram
 «Indisponível» em vez de zero.
 
@@ -333,8 +323,7 @@ O Grades mantém a revisão mais recente de cada questão e calcula o total do
 caderno apenas quando já recebeu as quatro perguntas, contando zero como nota.
 Se o envio falhar,
 a nota fica pendente e o administrador pode repetir o envio no painel do
-Correction. Consultar o [guia do Grades](grades_service/README.md) para os
-detalhes da credencial `GRADES_CORRECTION_SECRET` e dos erros da API.
+Correction. A API de notas exige a credencial `GRADES_CORRECTION_SECRET`, partilhada pelo Grades e pelo Correction.
 | Endpoint | Métodos | Funcionalidade |
 | --- | --- | --- |
 | `/` ou `/results` | GET | ST_2: consultar os resultados das provas do aluno autenticado. |
@@ -353,11 +342,11 @@ atualiza o total e identifica o resultado como «Nota de revisão».
 
 ### Log Service
 
-Implementa F01 e os emissores de F03: recebe eventos autenticados em
+O serviço recebe eventos autenticados em
 `POST /internal/events`, grava os cinco campos da secção 2.7 em SQLite e acrescenta
 uma linha JSONL a `log_service\events.log`. O `event_id` identifica o registo
-em ambos os destinos. F03 regista as chamadas internas do Exam Presence, Admin,
-Correction e Grades, incluindo XML-RPC do Admin ao Printing. F02 regista os
+em ambos os destinos. Os serviços registam as chamadas internas do Exam Presence, Admin,
+Correction e Grades, incluindo XML-RPC do Admin ao Printing. O Proxy regista os
 pedidos do navegador ao Proxy e as chamadas HTTP de saída do Proxy. Os pedidos
 internos autenticados ao Proxy são registados pelo serviço de origem. O POST de
 envio ao próprio Log fica excluído, evitando recursão. Os eventos omitem query
@@ -368,7 +357,6 @@ através de um cabeçalho assinado para auditoria. As chamadas são registadas p
 cliente comum `log_service/log_client.py`, que deve acompanhar os serviços numa
 instalação distribuída. Se o Log estiver indisponível, os emissores avisam no log
 local e continuam a operação.
-Detalhes em [log_service/README.md](log_service/README.md).
 O modelo `LogEvent` (`log_service/log_data.py`) guarda o ID do evento, cliente,
 servidor, método, caminho, utilizador e tipo/ID do recurso, quando disponíveis.
 
@@ -395,7 +383,7 @@ A opção `--service` pode ser repetida para selecionar vários serviços.
 Acrescentar `--dry-run` a qualquer comando para simular sem apagar ficheiros.
 
 A limpeza de bases de dados apaga os dados e os ficheiros auxiliares SQLite.
-O log de eventos F01 também é removido na limpeza normal do Log Service.
+O log de eventos também é removido na limpeza normal do Log Service.
 As caches são as pastas `__pycache__`; o output aplica-se apenas ao Printing
 Service. `--output-only` preserva os PDFs guardados na base de dados e não pode
 ser combinado com `--databases-only` ou com outro serviço.
@@ -403,25 +391,3 @@ ser combinado com `--databases-only` ou com outro serviço.
 O código, o ambiente virtual e o `Exam-template.pdf` são preservados.
 As bases de dados, caches e output são recriados quando necessários.
 Diretórios personalizados com `PRINTING_OUTPUT_DIR` não são limpos.
-
-## Estado da Parte 2
-
-A sincronização das notas, o cálculo da classificação por caderno, a página
-de resultados e o PDF do aluno estão implementados. O percurso integrado desde
-a impressão e o registo da entrega até à publicação e revisão foi testado com
-dados de teste e páginas rasterizadas; não foi usado um scanner físico. E01
-(contagens por exame), E02 (dashboard por exame), F02 (registo de entradas e
-saídas do Proxy) e F03 (registo das chamadas internas) estão implementados.
-O acesso móvel ao portal e o registo de presença pelo Proxy também foram
-validados.
-
-**Por concluir ou melhorar:** validar a melhoria da leitura de QR com fotografias
-reais, incluindo as fotografias de monitor que falharam antes da alteração e
-fotografias de cadernos em papel. As tentativas automáticas em diferentes
-resoluções, com contraste, suavização e regiões da imagem já estão implementadas. A tabela de
-correções do professor foi simplificada e permite deslocamento horizontal.
-O inventário técnico está documentado neste README e nos contratos de
-serviços. O relatório de IA e o relatório de funcionalidades acompanham a entrega. A consola User e o Printing mantêm os acessos
-locais existentes, sem autenticação própria nas respetivas páginas. O teste com
-scanner físico não foi feito. A validação móvel usou o Proxy como única entrada
-de rede; não testámos serviços em computadores separados. As regras de validação estão descritas em [Validações implementadas](validacoes_implementadas.md).

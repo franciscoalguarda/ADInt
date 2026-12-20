@@ -145,24 +145,15 @@ Os dados são guardados no Correction na mesma transação da classificação.
 | Guardar a entrega | Uma associação nova devolve `201` entre a hora de início do exame e o fecho das presenças. Antes do início devolve `409 attendance_not_started` e a partir do fecho devolve `409 attendance_closed`. Uma repetição idêntica devolve `200` com o registo original, mesmo após o fecho. Se o aluno já tiver outro caderno no mesmo exame, devolve `409 student_already_has_sheet`. Se o caderno já estiver associado a outra presença, devolve `409 sheet_already_assigned`. Um erro operacional da base de dados dá `503 attendance_unavailable`. A resposta de sucesso contém os IDs e a data de registo UTC, omite o número civil e inclui `Cache-Control: no-store`. [Gravação e conflitos](exam_presence_service/ep_app.py#L214) |
 | Restrições da base de dados | A tabela exige IDs inteiros positivos para exame, aluno e caderno, um número civil de oito algarismos ASCII e uma data/hora de registo, gerada pela base por omissão. `(exam_id, student_id)` é a chave da presença. `sheet_id` é único em toda a tabela, limitando cada caderno a um titular. [Modelo de presença](exam_presence_service/exam_presence_data.py#L9) |
 
-**Ensaio móvel pela LAN.** Em Android Chrome, com o telemóvel na mesma rede
-privada do computador servidor, foi possível iniciar sessão como Vigilante,
-ler o QR e registar a presença pelo Proxy. O pedido chegou ao Exam Presence
-como `POST /api/presences` e devolveu `201`; a base de teste ficou com uma
-presença para o exame, sem duplicados. Apenas o Proxy ficou acessível pela LAN;
-os serviços de aplicação continuaram no computador servidor. O formulário
-atual separa a seleção de imagem da captura pela câmara traseira, solicitada
-com `capture="environment"` nos navegadores que suportam essa opção.
-Este ensaio não cobriu scanner físico nem a execução dos serviços em máquinas
-separadas. Fotografias de um monitor com efeito moiré falharam no formulário
-antes da melhoria, apesar de reconhecidas pelo leitor do telemóvel. O leitor
-jsQR faz agora até 15 tentativas, terminando na primeira descodificação:
+**Leitura de QR no telemóvel.** O vigilante acede ao formulário de presenças
+pelo Proxy. O formulário separa a seleção de imagem da captura pela câmara
+traseira, solicitada com `capture="environment"` nos navegadores que suportam
+essa opção. O leitor jsQR faz até 15 tentativas, terminando na primeira descodificação:
 resoluções diferentes, ajuste de contraste em tons de cinzento, suavização
 e cinco regiões sobrepostas. As tentativas repetidas à mesma resolução são
 ignoradas. A mudança de prova ou fotografia cancela a leitura em curso.
 O resultado continua sujeito às validações do formato da capa, da disciplina
-e do servidor. Falta repetir o ensaio com as fotografias de monitor e testar
-fotografias em papel.
+e do servidor.
 
 ## Grades Service — Notas por questão
 

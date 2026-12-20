@@ -32,7 +32,7 @@ e Grades, incluindo o utilizador autenticado responsável.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo e de ação, respostas pendentes e progresso da correção. |
-| `/grades/retry` | POST | D11. Reenviar as notas pendentes a partir do painel de administração. |
+| `/grades/retry` | POST | Reenviar as notas pendentes a partir do painel de administração. |
 | `/assignments` | GET, POST | AD_4. Listar a carga de correção, distribuir respostas automaticamente ou atribuir manualmente uma questão. |
 | `/assignments/success` | GET | Confirmar a atribuição e apresentar a listagem de professores. |
 | `/results/publication` | GET, POST | Consultar entregas, registar ocorrências e agendar a publicação. |
@@ -54,9 +54,9 @@ e Grades, incluindo o utilizador autenticado responsável.
 | `/internal/exams/<exam_id>/release-state` | GET | Servir ao Grades o estado de publicação e revisão do exame/caderno. |
 | `/internal/exams/<exam_id>/sheets/<sheet_id>/review-request` | POST | Registar, a pedido do Grades, uma revisão do próprio aluno. |
 | `/internal/exams/<exam_id>/sheets/<sheet_id>/correction.pdf` | GET | Servir ao Grades as quatro respostas anonimizadas com as classificações e comentários finais. |
-| `/internal/exams/<exam_id>/scan-stats` | GET | E01: devolver ao Admin as contagens de PDFs completos e assinalados para revisão. |
+| `/internal/exams/<exam_id>/scan-stats` | GET | Devolver ao Admin as contagens de PDFs completos e assinalados para revisão. |
 
-O endpoint E01 exige a autorização assinada de administrador usada pelas outras
+O endpoint de estatísticas de digitalização exige a autorização assinada de administrador usada pelas outras
 rotas administrativas. Conta cada PDF uma vez: `complete_pdf_count` inclui
 registos sem problemas de revisão; `missing_pages_pdf_count` inclui registos
 assinalados para revisão por página em falta ou outro problema da digitalização.
@@ -143,7 +143,7 @@ modo de leitura e a página devolve `503`. Após uma tentativa de gravação,
 o professor pode usar **Tentar guardar novamente** com a percentagem e o comentário
 que submeteu. A revisão anterior mantém-se até uma gravação válida.
 
-Na D11, o Correction guarda a nota e a respetiva `grade_revision` na mesma
+Ao guardar uma correção, o Correction guarda a nota e a respetiva `grade_revision` na mesma
 transação. A primeira nota, incluindo zero, recebe a revisão 1. Alterar o
 valor aumenta a revisão. Uma alteração apenas ao comentário conserva a
 revisão. `corrected_at` guarda a data UTC da primeira correção válida.

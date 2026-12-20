@@ -36,7 +36,7 @@ em `admin_service/admin.sqlite` e pertence exclusivamente a este serviço.
   aos serviços do dashboard. O ator autenticado é obtido do cabeçalho assinado
   de auditoria. Se a recolha falhar, o Admin avisa no seu log local e continua.
 - `ADMIN_EXAM_PRESENCE_URL`, `ADMIN_CORRECTION_URL` e `ADMIN_GRADES_URL`:
-  endereços dos serviços consultados para as estatísticas E01. Por omissão,
+  endereços dos serviços consultados para as estatísticas por exame. Por omissão,
   usam `http://127.0.0.1:5005`, `http://127.0.0.1:5004` e
   `http://127.0.0.1:5006`, respetivamente.
 - `EXAM_PRESENCE_PROXY_SECRET`, `CORRECTION_PROXY_SECRET` e
@@ -104,7 +104,7 @@ Para a pergunta 2, a chave `"2"` indica o limite de 60 pontos. Um exame
 inexistente ou um ID inválido devolve HTTP 404 com `{"error":"exam_not_found"}`.
 A listagem `GET /internal/exams` fornece a identificação, as datas de início, fim e fecho de presenças e a disciplina de cada exame.
 
-## Estatísticas e dashboard por exame (E01/E02)
+## Estatísticas e dashboard por exame (AD_6)
 
 `load_exam_statistics(exam_id)` agrega a contagem local de inscrições com as
 contagens de presenças, PDFs completos, PDFs assinalados para revisão e
@@ -132,7 +132,7 @@ de cinco segundos e o Proxy espera até 30 segundos pelo dashboard.
 | URL | Métodos | Função |
 | --- | --- | --- |
 | `/` | GET | Cartões de resumo, atalhos e guia de agendamento, inscrição e impressão. |
-| `/dashboard` | GET | E02: estatísticas por exame e indicação das contagens indisponíveis. |
+| `/dashboard` | GET | AD_6: estatísticas por exame e indicação das contagens indisponíveis. |
 | `/exams/schedule` | GET, POST | AD_1: agendar um exame. |
 | `/exams` | GET | Listar exames e aceder às ações de inscrição e impressão. |
 | `/internal/exams/<exam_id>` | GET | Consultar os dados de um exame e as cotações das quatro perguntas em JSON. |
@@ -201,7 +201,7 @@ CSV da disciplina. Cada lote de Matemática A acrescenta alunos diferentes.
 
 | Disciplina | Ficheiros para inscrição |
 | --- | --- |
-| Matemática A | [test_students.csv](test_students.csv) (6), [test_students_extra.csv](test_students_extra.csv) (6) e [test_students_more.csv](test_students_more.csv) (12). |
+| Matemática A | [test_students.csv](test_students.csv) (6) e [test_students_extra.csv](test_students_extra.csv) (6). |
 | Português | [test_students_portuguese.csv](test_students_portuguese.csv) (8). |
 | Física e Química A | [test_students_physics.csv](test_students_physics.csv) (6). |
 

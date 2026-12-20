@@ -1,9 +1,9 @@
 # Log Service
 
-Implementa a API F01 para guardar eventos de acesso em SQLite e num ficheiro
-de texto. F03 envia para esta API as chamadas internas do Exam Presence, Admin,
-Correction e Grades, incluindo a comunicação XML-RPC do Admin com o Printing.
-A instrumentação de entrada e saída própria do Proxy pertence a F02.
+O serviço disponibiliza uma API para guardar eventos de acesso em SQLite e num ficheiro
+de texto. Regista as chamadas internas do Exam Presence, Admin, Correction e Grades,
+incluindo a comunicação XML-RPC do Admin com o Printing. O Proxy regista os pedidos
+do navegador e as suas chamadas de saída.
 
 ## Executar
 
@@ -26,7 +26,7 @@ estiver indisponível, os serviços emitem um aviso local e continuam a operaç�
 O envio tem um tempo limite de um segundo e, após uma falha, os restantes eventos
 do mesmo pedido no serviço são dispensados para limitar a latência.
 
-## API F01
+## API de eventos
 
 `POST /internal/events` exige `Authorization: Bearer <segredo>`. A credencial partilhada é obtida automaticamente em execução local.
 Sem segredo configurado, responde `503`; credenciais ausentes ou incorretas

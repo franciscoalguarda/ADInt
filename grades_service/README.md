@@ -1,7 +1,7 @@
 # Grades Service
 
 Serviço Flask para armazenar notas por exame, caderno e questão e apresentar
-os resultados dos alunos (D10–D13).
+os resultados dos alunos.
 Usa uma base de dados SQLite própria, criada automaticamente em
 `grades.sqlite`; não acede à base de dados do Correction.
 
@@ -19,17 +19,16 @@ define `GRADES_DATABASE_URL` antes de o iniciar.
 
 ## Autenticação
 
-As rotas D10 e D12 só aceitam pedidos do Correction com
+As rotas de gravação e consulta de notas exigem
 `Authorization: Bearer <GRADES_CORRECTION_SECRET>`. O Grades cria essa chave no
 diretório temporário local e o Correction lê-a na mesma cópia do projeto.
 Numa instalação distribuída, configura o mesmo segredo nos dois serviços.
 
-As páginas D13 exigem uma identidade de aluno assinada pelo Proxy com
+As páginas de resultados do aluno exigem uma identidade de aluno assinada pelo Proxy com
 `GRADES_PROXY_SECRET`. Para listar as inscrições, o Grades usa
 `ADMIN_PROXY_SECRET`; para resolver o caderno entregue, usa
 `EXAM_PRESENCE_PROXY_SECRET`. Em execução local, o Proxy cria essas credenciais.
-Em máquinas distintas, configura cada segredo partilhado nos serviços indicados
-nos [contratos](../contratos_servicos_parte2.md). Os endereços dos serviços
+Em máquinas distintas, configura o mesmo valor de cada segredo nos serviços que o utilizam. Os endereços dos serviços
 podem ser definidos por `GRADES_ADMIN_URL`, `GRADES_EXAM_PRESENCE_URL` e
 `GRADES_CORRECTION_URL`.
 
@@ -38,7 +37,7 @@ A credencial do Log é gerada automaticamente em execução local. O serviço us
 Correction. O Log recebe o identificador do aluno autenticado, que permanece
 fora dos pedidos do Grades ao Correction.
 
-## API D10
+## API de notas
 
 `PUT /internal/exams/{exam_id}/sheets/{sheet_id}/questions/{question_number}/grade`
 
@@ -67,7 +66,7 @@ string decimal positiva de 64 bits. A chave persistida é
 O serviço serializa gravações SQLite e aplica a comparação e atualização na
 mesma transação.
 
-## Cálculo do resultado por caderno (D12)
+## Cálculo do resultado por caderno
 
 `GET /internal/exams/{exam_id}/sheets/{sheet_id}/result`
 
@@ -86,7 +85,7 @@ total não representável como número finito devolve `422 grade_total_overflow`
 IDs fora do intervalo devolvem `400 invalid_request`; credenciais inválidas
 devolvem `403`, e falta da credencial configurada devolve `503`.
 
-## Estatísticas de cadernos corrigidos (E01)
+## Estatísticas de cadernos corrigidos
 
 `GET /internal/exams/{exam_id}/grade-stats` exige
 `Authorization: Bearer <GRADES_CORRECTION_SECRET>` e devolve
@@ -96,13 +95,13 @@ consulta é somente de leitura. IDs inválidos devolvem `400 invalid_request`,
 credenciais inválidas `403 forbidden` e segredo não configurado
 `503 service_unavailable`.
 
-O cálculo está implementado em D12. Para consultar resultados, o Grades lista
+Para consultar resultados, o Grades lista
 todas as inscrições devolvidas pelo Admin, associa cada exame à presença
 confirmada no Exam Presence e mostra a classificação apenas quando tem as quatro
 notas. Sem presença, indica que não há entrega registada; com correção
 incompleta, indica as questões em falta.
 
-## Resultados do aluno (D13)
+## Resultados do aluno
 
 `GET /results` apresenta as provas inscritas do aluno identificado pelo token
 assinado do Proxy. O navegador não escolhe o `student_id` nem o `sheet_id`.
