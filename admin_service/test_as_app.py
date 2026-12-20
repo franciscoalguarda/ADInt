@@ -401,7 +401,7 @@ class AdminServiceTests(unittest.TestCase):
             response = self.client.get("/dashboard")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(fetch.call_count, 3)
-        self.assertEqual(re.sub(r"\s+", " ", response.text).count("Indisponível: Presenças"), 3)
+        self.assertEqual(response.text.count('<span class="statistics-unavailable">Indisponível</span>'), 3)
         self.assertRegex(response.text, r'data-metric="complete_pdf_count">\s*1\s*</td>')
 
     def test_internal_student_enrollments_include_only_the_students_exams(self):

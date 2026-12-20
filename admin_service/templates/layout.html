@@ -34,6 +34,9 @@
     {% if show_navigation is not defined or show_navigation %}
     {% block navigation %}
     <nav aria-label="Navegação principal">
+      {% if request.script_root.endswith('/admin') %}
+      <a href="{{ request.script_root.removesuffix('/admin') }}/">Voltar ao portal</a>
+      {% endif %}
       <a href="{{ url_for('index') }}">Início</a>
       <a href="{{ url_for('exam_statistics') }}">Estatísticas por exame</a>
       <a href="{{ url_for('schedule_exam') }}">Agendar exame</a>

@@ -655,11 +655,6 @@ def create_app(database_url=None, printing_rpc_url=None):
         return render_template(
             "examStatistics.html",
             exam_statistics=exam_statistics,
-            unavailable_source_labels={
-                "exam_presence": "Presenças",
-                "correction": "Digitalizações",
-                "grades": "Notas",
-            },
         )
 
     # Display the scheduling form and validate and save submitted exams.

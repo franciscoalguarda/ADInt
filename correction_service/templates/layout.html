@@ -27,8 +27,10 @@
     <header><h1>Serviço de correção</h1></header>
     {% if show_navigation|default(true) %}
     <nav aria-label="Navegação principal">
-      {% if professor_portal %}
+      {% if professor_portal or request.script_root.endswith('/correction') %}
       <a href="{{ request.script_root.removesuffix('/correction') }}/">Voltar ao portal</a>
+      {% endif %}
+      {% if professor_portal %}
       <a href="{{ url_for('pending_answers') }}">Respostas por corrigir</a>
       <a href="{{ url_for('corrected_answers') }}">Respostas corrigidas</a>
       <a href="{{ url_for('list_review_answers') }}">Revisões por corrigir</a>

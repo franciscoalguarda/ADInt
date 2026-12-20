@@ -8,7 +8,7 @@
     .admin-statistics { background: #f4f7fb; }
     .statistics-panel { padding: 1.4rem 1.5rem; border: 1px solid #dce4ee; border-radius: 1rem; background: white; }
     .statistics-panel h2 { margin-top: 0; color: #123963; }
-    .statistics-intro, .statistics-note { color: #596575; font-size: .9rem; }
+    .statistics-intro { color: #596575; font-size: .9rem; }
     .statistics-table { min-width: 900px; }
     .statistics-table caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     .statistics-table thead th { color: #596575; font-size: .82rem; }
@@ -16,9 +16,6 @@
     .statistics-table tbody th small { display: block; color: #596575; font-size: .8rem; font-weight: 400; }
     .statistics-table td { font-variant-numeric: tabular-nums; }
     .statistics-unavailable { color: #8a3c18; font-size: .85rem; font-weight: 600; }
-    .statistics-source-status { font-size: .82rem; }
-    .statistics-source-status--unavailable { color: #8a3c18; }
-    .statistics-note { margin: .75rem 0 0; }
     .statistics-empty { padding: 1rem; border: 1px solid #d0e0f4; border-radius: .65rem; background: #eaf2fc; }
     @media (max-width: 700px) {
       .statistics-panel { padding: 1.1rem; }
@@ -42,7 +39,6 @@
               <th scope="col">PDFs completos</th>
               <th scope="col">PDFs por rever</th>
               <th scope="col">Cadernos corrigidos</th>
-              <th scope="col">Fontes</th>
             </tr>
           </thead>
           <tbody>
@@ -83,24 +79,11 @@
                     {{ statistics.corrected_sheet_count }}
                   {% endif %}
                 </td>
-                <td>
-                  {% if statistics.unavailable_sources %}
-                    <span class="statistics-source-status statistics-source-status--unavailable" role="status">
-                      Indisponível:
-                      {% for source in statistics.unavailable_sources %}
-                        {{ unavailable_source_labels.get(source, source) }}{% if not loop.last %}, {% endif %}
-                      {% endfor %}
-                    </span>
-                  {% else %}
-                    <span class="statistics-source-status" role="status">Todas disponíveis</span>
-                  {% endif %}
-                </td>
               </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <p class="statistics-note">«PDFs por rever» inclui páginas em falta e outros problemas de digitalização que exigem revisão.</p>
     {% else %}
       <p class="statistics-empty">Ainda não há exames agendados para apresentar.</p>
     {% endif %}

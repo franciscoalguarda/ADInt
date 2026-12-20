@@ -29,14 +29,14 @@
                 </form>
                 {% elif active_menu %}
                 <h2 class="ui header">{{ active_menu.label }}</h2>
-                <ul class="ui relaxed divided list" aria-label="Operações">
-                    {% for label, endpoint in active_menu.get('links', ()) %}
+                {% for heading, links in active_menu.get('groups', ()) %}
+                {% if heading %}<h3 class="ui header">{{ heading }}</h3>{% endif %}
+                <ul class="ui relaxed divided list" aria-label="{{ heading or 'Operações' }}">
+                    {% for label, endpoint in links %}
                     <li class="item"><a href="{{ url_for(endpoint) }}">{{ label }}</a></li>
                     {% endfor %}
-                    {% for operation in active_menu.get('operations', ()) %}
-                    <li class="item">{{ operation }}</li>
-                    {% endfor %}
                 </ul>
+                {% endfor %}
                 {% if can_switch_role %}
                 <a class="ui button" href="{{ url_for('index', choose_role=1) }}">Mudar de papel</a>
                 {% endif %}

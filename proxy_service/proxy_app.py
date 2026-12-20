@@ -145,27 +145,29 @@ AUTH_ERRORS = {
 PORTAL_ROLES = {
     "Administrator": {
         "label": "Administrador",
-        "links": (
-            ("Exames agendados", "list_exams"),
-            ("Agendar exames", "schedule_exam"),
-            ("Inscrições de alunos", "list_enrollments"),
-            ("Atribuir professores à correção", "assign_corrections"),
-            ("Pedidos de revisão", "list_review_requests"),
-            ("Carregar digitalizações", "upload_scan"),
-            ("Digitalizações e correções", "list_scans"),
-        ),
-        "operations": (
-            "Inscrever alunos",
-            "Pedir a impressão de cadernos",
-            "Consultar estatísticas dos exames",
+        "groups": (
+            ("Serviço de administração", (
+                ("Consultar estatísticas dos exames", "exam_statistics"),
+                ("Agendar exames", "schedule_exam"),
+                ("Exames agendados", "list_exams"),
+                ("Inscrições de alunos", "list_enrollments"),
+            )),
+            ("Serviço de correção", (
+                ("Atribuir professores à correção", "assign_corrections"),
+                ("Pedidos de revisão", "list_review_requests"),
+                ("Carregar digitalizações", "upload_scan"),
+                ("Digitalizações e correções", "list_scans"),
+            )),
         ),
     },
     "Professor": {
         "label": "Professor",
-        "links": (
-            ("Respostas por corrigir", "list_pending_answers"),
-            ("Respostas corrigidas", "list_corrected_answers"),
-            ("Revisões por corrigir", "list_review_answers"),
+        "groups": (
+            ("Serviço de correção", (
+                ("Respostas por corrigir", "list_pending_answers"),
+                ("Respostas corrigidas", "list_corrected_answers"),
+                ("Revisões por corrigir", "list_review_answers"),
+            )),
         ),
     },
     "Exam invigilator": {
