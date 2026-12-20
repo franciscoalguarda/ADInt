@@ -121,6 +121,14 @@ Em **Digitalizações e correções**, a confirmação mostra quantos problemas 
 
 Uma página sem identificação inequívoca fica em revisão, enquanto os cadernos com quatro questões identificadas, presença e sem problemas próprios seguem imediatamente para correção. Os cadernos associados a QR contraditórios e os que têm questões sem página identificada ficam retidos. O agendamento exige que o administrador confirme a análise das páginas não identificadas; esta confirmação não importa nem corrige respostas. [Listagem de digitalizações](../correction_service/templates/scans.html)
 
+A primeira classificação válida guarda `corrected_at` em `QuestionCorrection`
+e a primeira classificação válida do relator guarda `reviewed_at` em
+`QuestionReview`, ambas em UTC. Os modelos conservam em `previous_grade` a nota
+em pontos imediatamente anterior a uma alteração efetiva da classificação.
+Uma submissão repetida ou uma mudança apenas ao comentário não altera este
+valor. A classificação original permanece disponível durante a revisão.
+Os dados são guardados no Correction na mesma transação da classificação.
+
 ### Limites da validação das digitalizações
 
 - A importação valida a existência do caderno e a sua pertença ao exame e consulta a lista de entregas do Exam Presence uma vez por novo PDF. Se não existir presença, o caderno fica retido com uma ocorrência `unknown` e sem respostas disponíveis para correção. Se a consulta de presenças falhar, o upload é recusado com `503`. O mesmo PDF pode ser revalidado quando a presença for registada. Mesmo que exista apenas um aluno inscrito sem presença, o caderno sem titular pode estar vazio e não é associado automaticamente. Após o fecho das presenças, o administrador pode confirmar a exclusão de um caderno sem titular; essa confirmação é obrigatória para agendar a publicação dos restantes resultados. [Importação e publicação](../correction_service/cs_app.py)
@@ -148,11 +156,15 @@ os serviços de aplicação continuaram no computador servidor. O formulário
 atual separa a seleção de imagem da captura pela câmara traseira, solicitada
 com `capture="environment"` nos navegadores que suportam essa opção.
 Este ensaio não cobriu scanner físico nem a execução dos serviços em máquinas
-separadas. O leitor jsQR usa uma única tentativa com o lado maior da fotografia
-limitado a 1600 píxeis. Fotografias de um monitor com efeito moiré falharam
-no formulário apesar de reconhecidas pelo leitor do telemóvel. A melhoria
-planeada prevê tentativas automáticas de leitura com diferentes resoluções,
-contraste, suavização e regiões da imagem. Falta ensaiar fotografias em papel.
+separadas. Fotografias de um monitor com efeito moiré falharam no formulário
+antes da melhoria, apesar de reconhecidas pelo leitor do telemóvel. O leitor
+jsQR faz agora até 15 tentativas, terminando na primeira descodificação:
+resoluções diferentes, ajuste de contraste em tons de cinzento, suavização
+e cinco regiões sobrepostas. As tentativas repetidas à mesma resolução são
+ignoradas. A mudança de prova ou fotografia cancela a leitura em curso.
+O resultado continua sujeito às validações do formato da capa, da disciplina
+e do servidor. Falta repetir o ensaio com as fotografias de monitor e testar
+fotografias em papel.
 
 ## Grades Service — Notas por questão
 

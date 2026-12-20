@@ -135,8 +135,10 @@ internos dos serviços. No portal, as páginas de gestão usam os prefixos
 
 O vigilante abre `/exam-presence/`, escolhe o exame, indica o número civil do
 aluno e fotografa o QR da capa ou seleciona uma imagem existente. O navegador
-usa a biblioteca jsQR numa imagem reduzida, se necessário, a 1600 píxeis no lado
-maior. O pedido `POST /exam-presence/api/presences` valida a
+usa a biblioteca jsQR, inicialmente com uma imagem limitada a 1600 píxeis no
+lado maior. Se a leitura falhar, tenta automaticamente outras resoluções,
+contraste em tons de cinzento, suavização e regiões sobrepostas da fotografia.
+O pedido `POST /exam-presence/api/presences` valida a
 inscrição e o caderno. Uma repetição idêntica recupera o registo existente.
 
 | Serviço | Endpoint | Métodos | Funcionalidade |
@@ -295,6 +297,9 @@ por corrigir, para incorporar novos professores e equilibrar a carga pendente.
 Modelos SQLAlchemy em `correction_service/correction_data.py`:
 `ProfessorAssignment`, `ExamCorrectionPdf`, `ScannedSheet`, `QuestionCorrection`,
 `ExamPublication`, `SheetIncident`, `ReviewRequest` e `QuestionReview`.
+As respostas guardam a data UTC da primeira correção (`corrected_at`) ou
+revisão formal (`reviewed_at`) e a nota imediatamente anterior (`previous_grade`)
+quando o professor altera uma classificação já guardada.
 
 Depois do fecho das presenças, o administrador consulta os cadernos efetivamente
 entregues. Um caderno entregue mas ainda sem digitalização impede agendar a
@@ -444,16 +449,14 @@ ensaios usam as bases temporárias e os serviços reais por HTTP. Os resultados
 referem-se aos ensaios já realizados, anteriores às últimas alterações das
 digitalizações e atribuições.
 
-**Por concluir ou melhorar:** tornar a leitura de QR em fotografias mais robusta
-com tentativas automáticas em diferentes resoluções, contraste, suavização e
-regiões da imagem quando a leitura inicial falhar. Nos ensaios com fotografias
-do monitor, o leitor do próprio telemóvel reconheceu alguns QR que o formulário
-não conseguiu ler. Falta testar fotografias de cadernos em papel. A tabela de
+**Por concluir ou melhorar:** validar a melhoria da leitura de QR com fotografias
+reais, incluindo as fotografias de monitor que falharam antes da alteração e
+fotografias de cadernos em papel. As tentativas automáticas em diferentes
+resoluções, com contraste, suavização e regiões da imagem já estão implementadas. A tabela de
 correções do professor foi simplificada e permite deslocamento horizontal.
 O inventário técnico X01 está documentado neste README e nos contratos de
 serviços. Falta preparar
-o relatório breve de IA (X02) e validar o ZIP de entrega (X03). A auditoria específica de alterações de
-notas fica como melhoria futura. A consola User e o Printing mantêm os acessos
+o relatório breve de IA (X02) e validar o ZIP de entrega (X03). A consola User e o Printing mantêm os acessos
 locais existentes, sem autenticação própria nas respetivas páginas. O teste com
 scanner físico não foi feito. A validação móvel usou o Proxy como única entrada
 de rede; não testámos serviços em computadores separados. Os estados detalhados estão no

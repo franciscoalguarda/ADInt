@@ -119,6 +119,8 @@ class QuestionCorrection(Base):
     page_png_file = deferred(Column(LargeBinary, nullable=False))
     evaluated = Column(Boolean, nullable=False, default=False)
     grade = Column(Float, nullable=True)
+    previous_grade = Column(Float, nullable=True)
+    corrected_at = Column(DateTime, nullable=True)
     grade_percentage = Column(Float, nullable=True)
     grade_revision = Column(Integer, nullable=False, default=0)
     synced_grade_revision = Column(Integer, nullable=False, default=0)
@@ -163,5 +165,7 @@ class QuestionReview(Base):
         Integer, ForeignKey("question_corrections.id", ondelete="CASCADE"), nullable=False,
     )
     grade = Column(Float, nullable=True)
+    previous_grade = Column(Float, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
     grade_percentage = Column(Float, nullable=True)
     comment = Column(Text, nullable=False, default="")

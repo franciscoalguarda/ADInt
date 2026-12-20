@@ -119,23 +119,87 @@
             }
         }
 
-        async function readQr(file) {
+        function enhanceQrImage(imageData, smooth) {
+            const { data, width, height } = imageData;
+            const gray = new Uint8ClampedArray(width * height);
+            for (let i = 0; i < gray.length; i++) {
+                const offset = i * 4;
+                gray[i] = 0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2];
+            }
+
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const i = y * width + x;
+                    let value = gray[i];
+                    if (smooth && x > 0 && x < width - 1 && y > 0 && y < height - 1) {
+                        value = (4 * value + gray[i - 1] + gray[i + 1]
+                            + gray[i - width] + gray[i + width]) / 8;
+                    }
+                    // Increase the separation between dark and light QR modules.
+                    const contrast = (value - 128) * 1.5 + 128;
+                    const offset = i * 4;
+                    data[offset] = data[offset + 1] = data[offset + 2] = contrast;
+                }
+            }
+        }
+
+        async function readQr(file, version) {
             const imageUrl = URL.createObjectURL(file);
+            const canvas = document.createElement("canvas");
             try {
                 const image = new Image();
                 image.src = imageUrl;
                 await image.decode();
 
-                const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
-                const scale = Math.min(1, maxImageSide / longestSide);
-                const canvas = document.createElement("canvas");
-                canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-                canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-                const context = canvas.getContext("2d");
-                context.drawImage(image, 0, 0, canvas.width, canvas.height);
-                const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-                return window.jsQR(data, canvas.width, canvas.height)?.data;
+                const width = image.naturalWidth;
+                const height = image.naturalHeight;
+                const fullImage = { x: 0, y: 0, width, height };
+                const regionWidth = Math.ceil(width * 0.6);
+                const regionHeight = Math.ceil(height * 0.6);
+                // Overlapping regions retain detail lost when resizing a whole page.
+                const regions = [
+                    [0, 0], [width - regionWidth, 0],
+                    [0, height - regionHeight], [width - regionWidth, height - regionHeight],
+                    [Math.floor((width - regionWidth) / 2), Math.floor((height - regionHeight) / 2)],
+                ].map(([x, y]) => ({ x, y, width: regionWidth, height: regionHeight }));
+
+                const attempts = [
+                    [fullImage, maxImageSide, "original"],
+                    [fullImage, 1000, "original"],
+                    [fullImage, 2400, "original"],
+                    [fullImage, maxImageSide, "contrast"],
+                    [fullImage, maxImageSide, "smooth"],
+                    ...regions.map(region => [region, maxImageSide, "original"]),
+                    ...regions.map(region => [region, maxImageSide, "smooth"]),
+                ];
+                const context = canvas.getContext("2d", { willReadFrequently: true });
+                const tried = new Set();
+                for (const [region, limit, filter] of attempts) {
+                    // Yield between attempts so a new photograph or exam cancels the reading.
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    if (version !== scanVersion) return;
+
+                    const scale = Math.min(1, limit / Math.max(region.width, region.height));
+                    const targetWidth = Math.max(1, Math.round(region.width * scale));
+                    const targetHeight = Math.max(1, Math.round(region.height * scale));
+                    const key = `${region.x}:${region.y}:${region.width}:${region.height}:${targetWidth}:${targetHeight}:${filter}`;
+                    if (tried.has(key)) continue;
+                    tried.add(key);
+
+                    canvas.width = targetWidth;
+                    canvas.height = targetHeight;
+                    context.imageSmoothingQuality = "high";
+                    context.drawImage(image, region.x, region.y, region.width, region.height,
+                        0, 0, targetWidth, targetHeight);
+                    const imageData = context.getImageData(0, 0, targetWidth, targetHeight);
+                    if (filter !== "original") {
+                        enhanceQrImage(imageData, filter === "smooth");
+                    }
+                    const payload = window.jsQR(imageData.data, targetWidth, targetHeight)?.data;
+                    if (payload) return payload;
+                }
             } finally {
+                canvas.width = canvas.height = 0;
                 URL.revokeObjectURL(imageUrl);
             }
         }
@@ -156,7 +220,7 @@
 
             let payload;
             try {
-                payload = await readQr(file);
+                payload = await readQr(file, version);
             } catch {
                 if (version === scanVersion) {
                     showFeedback(qrFeedback, "Não foi possível ler a imagem. Seleciona outra ou fotografa novamente.", "negative");

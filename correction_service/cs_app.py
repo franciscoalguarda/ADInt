@@ -556,6 +556,10 @@ def apply_answer_grade(answer, grade_text, comment, limit):
         if answer.grade_revision >= MAX_GRADE_REVISION:
             return get_error_message("grade_revision_exhausted")
         answer.grade_revision += 1
+    if grade != answer.grade:
+        answer.previous_grade = answer.grade
+    if answer.corrected_at is None:
+        answer.corrected_at = current_utc_time()
     answer.grade = grade
     answer.grade_percentage = percentage
     answer.comment = comment
@@ -1942,6 +1946,10 @@ def create_app(database_url=None):
                         except ValueError as error:
                             error_message = get_error_message(str(error))
                     if error_message is None:
+                        if grade != review.grade:
+                            review.previous_grade = review.grade
+                        if review.reviewed_at is None:
+                            review.reviewed_at = current_utc_time()
                         review.grade = grade
                         review.grade_percentage = percentage
                         review.comment = comment

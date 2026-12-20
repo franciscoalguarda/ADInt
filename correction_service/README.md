@@ -146,7 +146,11 @@ que submeteu. A revisão anterior mantém-se até uma gravação válida.
 Na D11, o Correction guarda a nota e a respetiva `grade_revision` na mesma
 transação. A primeira nota, incluindo zero, recebe a revisão 1. Alterar o
 valor aumenta a revisão. Uma alteração apenas ao comentário conserva a
-revisão. A nota está pendente de envio enquanto `grade_revision` for superior
+revisão. `corrected_at` guarda a data UTC da primeira correção válida.
+Quando a nota em pontos muda, `previous_grade` conserva o valor imediatamente
+anterior, incluindo zero. A primeira classificação deixa esse campo vazio.
+Editar apenas o comentário ou repetir a mesma nota preserva ambos os atributos.
+A nota está pendente de envio enquanto `grade_revision` for superior
 a `synced_grade_revision`, que representa a última revisão confirmada pelo Grades.
 O valor enviado ao Grades é a nota convertida em pontos; a percentagem fica
 guardada no Correction para voltar a apresentar a correção. Depois de guardar,
@@ -244,7 +248,11 @@ O Grades confirma inscrição e presença antes de pedir revisão do caderno. O
 Correction guarda o pedido pelo par exame/caderno e atribui um professor relator
 da disciplina, diferente dos quatro corretores originais do caderno. O relator
 revê as quatro questões em páginas anonimizadas. As notas e comentários originais
-ficam em QuestionCorrection e os revistos em QuestionReview.
+ficam em QuestionCorrection e os revistos em QuestionReview. Cada questão da
+revisão tem `reviewed_at`, a data UTC da primeira avaliação pelo relator, e
+`previous_grade`, a nota da revisão anterior à última alteração, se existir.
+A primeira nota do relator mantém esse campo vazio porque a classificação
+original permanece em QuestionCorrection.
 
 Quando as quatro questões estão revistas, o Correction prepara e guarda o PDF
 revisto em ReviewRequest e envia as notas por PUT
